@@ -101,6 +101,13 @@ type SessionManager interface {
 	// session. Idempotent: calling twice without a Resume in between is a
 	// no-op.
 	MarkDisconnected(id string)
+	// Attach records a live Keepalive stream on the session and cancels any
+	// pending reap. The returned detach func must be called when the stream
+	// ends; when the LAST attached stream detaches, the grace reaper is armed.
+	// A reaper that fires while a stream is attached is a no-op, so a stale
+	// stream's late close can never reap a session a newer stream is keeping
+	// alive. ok=false if the session is unknown.
+	Attach(id string) (detach func(), ok bool)
 	// ReapIf releases all fds of, and removes, every session for which pred
 	// returns true; returns the count reaped. Called by the ops reload path to
 	// evict revoked principals/serials without a restart. pred receives the
@@ -149,7 +156,16 @@ type SessionManagerOptions struct {
 	// fds are released. Used to drop the session's write-delegations so a dead
 	// holder does not orphan a subtree. Must be non-blocking / fast.
 	OnReap func(sessionID string)
+	// MaxOpenFiles caps the fds one session may hold open (an authenticated
+	// client could otherwise Open without Release until the server process
+	// hits EMFILE for EVERY client). 0 uses DefaultMaxOpenFilesPerSession.
+	MaxOpenFiles int
 }
+
+// DefaultMaxOpenFilesPerSession is the per-session open-fd cap. Generous for
+// one mount (the kernel's per-process soft limit is commonly 1024) while
+// bounding what a single client can pin.
+const DefaultMaxOpenFilesPerSession = 16384
 
 // DefaultGracePeriod is how long the server retains a disconnected client's
 // session (fds + idempotency cache) before reaping it, so a brief network drop
@@ -174,12 +190,15 @@ type sessionImpl struct {
 	replies   *lru.Cache[string, any]
 	sf        singleflight.Group
 	metrics   SessionMetrics // never nil; manager injects its sink
+	maxFiles  int            // per-session open-fd cap (> 0)
 	// reaped is set true by whichever claim site wins the authoritative
 	// sessions.LoadAndDelete (grace expiry, ReapIf, Stop) BEFORE it drains the
 	// fd table. RegisterFile checks it so an in-flight handler that grabbed this
 	// *sessionImpl via Get before the reap cannot re-populate the table after
 	// ReleaseAll has drained it (CQ-M1).
 	reaped atomic.Bool
+	// attached counts live Keepalive streams (see SessionManager.Attach).
+	attached atomic.Int32
 }
 
 func (s *sessionImpl) ID() string        { return s.id }
@@ -205,7 +224,10 @@ func (s *sessionImpl) RegisterFile(volume, path string, file nodefs.File) uint64
 	//
 	// fd 0 is the sentinel for "rejected": real fds start at 1 (fdNum.Add(1)),
 	// and the controller maps fd 0 to EBADF on the next fd-op (CQ-M1).
-	if s.reaped.Load() {
+	if s.reaped.Load() || s.files.Size() >= s.maxFiles {
+		// Reaped, or at the per-session fd cap (approximate under concurrency
+		// — it bounds the table, it is not an exact quota). The controller
+		// maps fd 0 to EMFILE for a successful open.
 		if file != nil {
 			file.Release()
 		}
@@ -298,6 +320,7 @@ type sessionManagerImpl struct {
 	metrics              SessionMetrics
 	onReap               func(sessionID string)
 	wg                   sync.WaitGroup
+	maxFiles             int
 }
 
 func NewSessionManager(opts SessionManagerOptions) SessionManager {
@@ -313,7 +336,12 @@ func NewSessionManager(opts SessionManagerOptions) SessionManager {
 	if m == nil {
 		m = noopSessionMetrics{}
 	}
+	maxFiles := opts.MaxOpenFiles
+	if maxFiles <= 0 {
+		maxFiles = DefaultMaxOpenFilesPerSession
+	}
 	return &sessionManagerImpl{
+		maxFiles:             maxFiles,
 		sessions:             xsync.NewMapOf[string, *sessionImpl](),
 		reapers:              xsync.NewMapOf[string, *pendingReap](),
 		grace:                grace,
@@ -336,9 +364,16 @@ func (m *sessionManagerImpl) Create(principal, serial string) (string, error) {
 		files:     xsync.NewMapOf[uint64, *FileEntry](),
 		replies:   replies,
 		metrics:   m.metrics,
+		maxFiles:  m.maxFiles,
 	}
 	m.sessions.Store(id, sess)
 	m.metrics.SessionsActiveInc()
+	// Arm the grace reaper immediately: a session is only kept alive by an
+	// attached Keepalive stream (which Resumes it). Previously the reaper was
+	// armed only when a Keepalive stream CLOSED, so a session that never
+	// opened one (a client that died right after Create, or a Create loop)
+	// lived forever with its fds and idempotency cache.
+	m.MarkDisconnected(id)
 	return id, nil
 }
 
@@ -360,6 +395,25 @@ func (m *sessionManagerImpl) Resume(id string) (bool, error) {
 		reaper.cancel()
 	}
 	return true, nil
+}
+
+func (m *sessionManagerImpl) Attach(id string) (func(), bool) {
+	sess, ok := m.sessions.Load(id)
+	if !ok {
+		return nil, false
+	}
+	sess.attached.Add(1)
+	if reaper, ok := m.reapers.LoadAndDelete(id); ok {
+		reaper.cancel()
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if sess.attached.Add(-1) == 0 {
+				m.MarkDisconnected(id)
+			}
+		})
+	}, true
 }
 
 func (m *sessionManagerImpl) MarkDisconnected(id string) {
@@ -388,6 +442,11 @@ func (m *sessionManagerImpl) MarkDisconnected(id string) {
 			// raced and won the LoadAndDelete, abort without touching the
 			// session.
 			if _, ok := m.reapers.LoadAndDelete(sess.id); !ok {
+				return
+			}
+			if sess.attached.Load() > 0 {
+				// A Keepalive stream (re)attached after this reaper was armed
+				// (e.g. a stale stream's close raced a new stream's attach).
 				return
 			}
 			// The sessions LoadAndDelete is the single authoritative release

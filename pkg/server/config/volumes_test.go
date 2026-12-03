@@ -27,6 +27,32 @@ func (s *VolumeConfigSuite) TestDefaultsToSquash() {
 	s.Equal(MappingModeSquash, c.Mapping.Mode)
 }
 
+func (s *VolumeConfigSuite) TestDefaultSquashTargetIsNobody() {
+	c, err := NewVolumeConfig(s.viperFrom("name: photos\npath: /srv/photos\n"))
+	s.Require().NoError(err)
+	s.Equal(NobodyID, c.Mapping.Uid)
+	s.Equal(NobodyID, c.Mapping.Gid)
+
+	c, err = NewVolumeConfig(s.viperFrom("name: p\npath: /srv/p\nmapping:\n  mode: squash\n"))
+	s.Require().NoError(err)
+	s.Equal(NobodyID, c.Mapping.Uid, "squash block without uid defaults to nobody, not root")
+}
+
+// TestRootMappingRequiresOptIn: mapping clients to uid/gid 0 gives them root
+// on the volume when the server runs as root, so it must be explicit.
+func (s *VolumeConfigSuite) TestRootMappingRequiresOptIn() {
+	_, err := NewVolumeConfig(s.viperFrom("name: r\npath: /srv/r\nmapping:\n  mode: squash\n  uid: 0\n  gid: 0\n"))
+	s.Require().Error(err)
+	s.Contains(err.Error(), "allow_root")
+
+	_, err = NewVolumeConfig(s.viperFrom("name: r\npath: /srv/r\nmapping:\n  mode: static\n  users:\n    alice: {uid: 1001}\n"))
+	s.Require().Error(err, "static user with omitted gid resolves to gid 0")
+
+	c, err := NewVolumeConfig(s.viperFrom("name: r\npath: /srv/r\nmapping:\n  mode: squash\n  uid: 0\n  gid: 0\n  allow_root: true\n"))
+	s.Require().NoError(err)
+	s.Equal(uint32(0), c.Mapping.Uid)
+}
+
 func (s *VolumeConfigSuite) TestParsesStaticTable() {
 	v := s.viperFrom(`
 name: appliance

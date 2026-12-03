@@ -103,6 +103,7 @@ issuing fresh `Open` calls.
 |----------------------------|----------|---------|----------------------------------------------------------------------------------------------------------|
 | grace\_period              | duration | 60s     | How long a disconnected session (fds + idempotency cache) is retained before reaping. Must be >= 1s.    |
 | idempotency\_cache\_size   | int      | 4096    | Per-session LRU capacity for request-id deduplication. 0 uses the default. Raise if sustained write concurrency — in-flight plus retried mutations — approaches a few thousand. |
+| max\_open\_files           | int      | 16384   | Maximum fds one client session may hold open; further opens fail with `EMFILE`. Bounds what a single client can pin. 0 uses the default. |
 
 `grace_period` should be **>= the client's `rpc.retry_window`** (default
 60 s) so that a disconnect which the client is retrying transparently
@@ -449,7 +450,7 @@ volumes:
       anon_uid: 65534
 ```
 
-If you don't include `mapping`, the volume gets `mode: squash` with `uid: 0` / `gid: 0` — pick something else unless you mean it.
+If you don't include `mapping`, the volume gets `mode: squash` with `uid: 65534` / `gid: 65534` (nobody); a `squash` block without `uid`/`gid` defaults to nobody too. Mapping clients to root (`uid`/`gid` 0, in `squash` or for any `static` user) is refused at startup unless the mapping sets `allow_root: true` — on a server running as root that gives every mapped client full root power over the volume (bypassing permissions, chown, setuid binaries).
 
 #### Admin capabilities (`dac_read_search`, `dac_override`)
 

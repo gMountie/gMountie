@@ -51,8 +51,9 @@ podSecurityContext:
   fsGroup: 1000
 
 # Hardened default: non-root, all capabilities dropped. NOTE: this disables
-# the identity/AssumeUser feature — the system/static/passthrough volume
-# mapping modes need the server to run as root with the capability set below
+# per-request identity enforcement (the server cannot switch thread
+# credentials) — the system/static/passthrough volume mapping modes need the
+# server to run as root with the capability set below
 # (see docs/design/security-and-transport.md). To enable identity mapping,
 # replace this block with the commented preset:
 #

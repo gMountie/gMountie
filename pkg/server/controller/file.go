@@ -151,6 +151,9 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 		reply := &proto.OpenReply{Status: fserr.FromErrno(syscall.Errno(s))}
 		if s == fuse.OK {
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
+			if reply.Fd == 0 {
+				reply.Status = proto.FsError_FS_EMFILE // per-session fd cap (or session reaped)
+			}
 		}
 		return reply, nil
 	})
@@ -173,6 +176,12 @@ func (r *RpcFileServerImpl) Create(ctx context.Context, request *proto.CreateReq
 		reply := &proto.CreateReply{Status: fserr.FromErrno(syscall.Errno(s))}
 		if s == fuse.OK {
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
+			if reply.Fd == 0 {
+				// The file WAS created; only the fd was refused. Report EMFILE
+				// (the client sees open(O_CREAT) fail with "too many open files").
+				reply.Status = proto.FsError_FS_EMFILE
+				return reply, nil
+			}
 			reply.Grant = grantFor(r.arbiter, request.SessionId, id.Principal, request.Volume, request.Delegation)
 			if attr, gst := fs.GetAttr(request.Path, createContext(ctx, request.Caller)); gst.Ok() {
 				reply.Attributes = toProtoAttr(attr, &id)

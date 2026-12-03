@@ -35,6 +35,20 @@ func (s *MetricsTestSuite) TestRpcErrorsCounter() {
 	s.Assert().Equal(1, int(testutil.ToFloat64(s.m.RpcErrors.WithLabelValues("photos", "Read", "Unavailable"))))
 }
 
+// TestUnknownVolumesShareOneLabel: volume labels come from client requests
+// before validation; random names must not mint new series.
+func (s *MetricsTestSuite) TestUnknownVolumesShareOneLabel() {
+	s.m.SetKnownVolumes([]string{"photos"})
+	s.m.RequestDurationObserve("photos", "GetAttr", 0.1)
+	for _, v := range []string{"rand-1", "rand-2", "rand-3"} {
+		s.m.RequestDurationObserve(v, "GetAttr", 0.1)
+		s.m.AuthzDenialInc(v, "acl_denied")
+	}
+	s.m.RequestDurationObserve("", "Create", 0.1) // volume-less RPCs keep ""
+	s.Equal(3, testutil.CollectAndCount(s.m.RequestDuration), "photos + _unknown + \"\"")
+	s.Equal(3, int(testutil.ToFloat64(s.m.AuthzDenials.WithLabelValues(UnknownVolumeLabel, "acl_denied"))))
+}
+
 func (s *MetricsTestSuite) TestRequestDurationObserves() {
 	s.m.RequestDurationObserve("photos", "Read", 0.123)
 	s.Assert().Equal(1, testutil.CollectAndCount(s.m.RequestDuration))

@@ -92,6 +92,11 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 	}
 
 	m := metrics.NewMetrics()
+	volNames := make([]string, 0, len(cfg.Volumes))
+	for _, v := range cfg.Volumes {
+		volNames = append(volNames, v.Name)
+	}
+	m.SetKnownVolumes(volNames) // bound label cardinality to configured volumes
 	// Register against the default registerer so the existing /metrics
 	// scrape handler picks them up. Register (not MustRegister)
 	// tolerates already-registered collectors so the same default
@@ -134,6 +139,7 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 		Metrics:              m,
 		GracePeriod:          cfg.Server.Session.GracePeriod,
 		IdempotencyCacheSize: cfg.Server.Session.IdempotencyCacheSize,
+		MaxOpenFiles:         cfg.Server.Session.MaxOpenFiles,
 		OnReap:               arbiter.ReleaseSession,
 	})
 	bus := io.NewLocalEventBus(io.EventBusOptions{
