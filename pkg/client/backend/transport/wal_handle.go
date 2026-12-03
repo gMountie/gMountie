@@ -195,23 +195,24 @@ func (wh *walHandle) takeWriteErr() proto.FsError {
 //   - small writes append to the coalescer; a full batch is flushed immediately
 //   - failed batch flushes are stickily recorded so the next Flush surfaces them
 func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
-	wh.sendMu.Lock()
-	defer wh.sendMu.Unlock()
 	wh.dirty.Store(true)
 	if h := wh.coalescer; h == nil {
 		// Coalescing disabled (threshold 0): straight to the wire.
 		return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
 	}
-	// Big write: drain pending first, then send big directly.
+	// Big write: drain pending first (under sendMu, so a concurrent drain can't
+	// reorder it), then send big directly WITHOUT the lock — the big payload
+	// never touched the coalescer, and holding sendMu across it would
+	// serialize every write on the fd behind one large RPC.
 	if len(data) >= wh.threshold {
-		if pending := wh.coalescer.Drain(); pending != nil {
-			if _, st := wh.b.streamingWrite(wh.leaf, pending.Data, pending.Offset, uuid.NewString()); st != proto.FsError_FS_OK {
-				wh.recordWriteErr(st)
-				return 0, st
-			}
+		if st := wh.drainCoalescer(); st != proto.FsError_FS_OK {
+			wh.recordWriteErr(st)
+			return 0, st
 		}
 		return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
 	}
+	wh.sendMu.Lock()
+	defer wh.sendMu.Unlock()
 	// Small write: append to coalescer; flush batch if returned.
 	if batch := wh.coalescer.Append(data, off); batch != nil {
 		if _, st := wh.b.streamingWrite(wh.leaf, batch.Data, batch.Offset, uuid.NewString()); st != proto.FsError_FS_OK {
@@ -365,9 +366,14 @@ func (b *BackendClient) unregisterWriter(wh *walHandle) {
 // another fd) or a SetAttr (ftruncate/futimens) would reach the server BEFORE
 // those bytes: reads return — and the cache keeps — pre-write data, and a
 // truncate is overtaken by an older buffered write that resurrects truncated
-// bytes. A failed drain is recorded stickily on its handle (surfaced by that
-// handle's next Flush), exactly like a failed coalesced batch flush.
-func (b *BackendClient) drainPathWriters(path string) {
+// bytes. Each handle with pending bytes is FLUSHED (one fused WriteAndFlush,
+// which also marks it clean) rather than just drained: its later close-time
+// Flush then skips the RPC, so the drain costs no extra round-trip overall
+// (a plain streaming Write here added one RPC per file to `cp -a`, whose
+// futimens arrives while the file's bytes are still buffered). A failed flush
+// is recorded stickily on its handle (surfaced by that handle's next Flush),
+// exactly like a failed coalesced batch flush.
+func (b *BackendClient) drainPathWriters(ctx context.Context, path string) {
 	b.writersMu.Lock()
 	set := b.writers[path]
 	if len(set) == 0 {
@@ -380,7 +386,10 @@ func (b *BackendClient) drainPathWriters(path string) {
 	}
 	b.writersMu.Unlock()
 	for _, wh := range handles {
-		if st := wh.drainCoalescer(); st != proto.FsError_FS_OK {
+		if !wh.coalescer.HasPending() {
+			continue
+		}
+		if st := wh.flush(ctx); st != proto.FsError_FS_OK {
 			wh.recordWriteErr(st)
 		}
 	}

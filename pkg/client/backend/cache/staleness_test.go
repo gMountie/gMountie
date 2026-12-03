@@ -157,6 +157,29 @@ func (s *StalenessSuite) TestRenameOverClearsDiskChunks() {
 	s.False(ok, "renamed directory's descendant disk chunks must be cleared")
 }
 
+// TestTrustSurvivesMemoryEviction: an attr/listing trusted in the live epoch
+// and then evicted from the memory tier (the LRU is shared with data chunks, so
+// a large read evicts cold metadata) must reload trusted — no revalidation RPC.
+func (s *StalenessSuite) TestTrustSurvivesMemoryEviction() {
+	p, err := persist.Open(persist.Options{Root: s.T().TempDir()})
+	s.Require().NoError(err)
+	be := s.newBackend(p)
+	be.validity.markGlobalVerified()
+	s.inner.EXPECT().Stat(mock.Anything, "f").Return(&backend.Attr{Version: 5}, proto.FsError_FS_OK).Once()
+	_, st := be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	be.attr.st.removeKey("f")                  // memory eviction; disk copy remains
+	_, st = be.Stat(context.Background(), "f") // strict mock: no GetAttrIfChanged/Stat allowed
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	be.validity.markGlobalUnverified() // a transition still forces revalidation
+	be.attr.st.removeKey("f")
+	s.inner.EXPECT().GetAttrIfChanged(mock.Anything, "f", uint64(5)).Return(nil, true, proto.FsError_FS_OK).Once()
+	_, st = be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+}
+
 func TestStalenessSuite(t *testing.T) {
 	suite.Run(t, new(StalenessSuite))
 }

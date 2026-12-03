@@ -34,13 +34,14 @@ func (s *WriterDrainSuite) TestReadOnAnotherFdDrainsBufferedWriteFirst() {
 
 	var mu sync.Mutex
 	var order []string
-	wstub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 3, Status: proto.FsError_FS_OK}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).
-		RunAndReturn(func(context.Context, ...grpc.CallOption) (grpc.ClientStreamingClient[proto.WriteFrame, proto.WriteReply], error) {
+	var flushed []byte
+	s.fileClient.EXPECT().WriteAndFlush(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, r *proto.WriteAndFlushRequest, _ ...grpc.CallOption) (*proto.WriteAndFlushReply, error) {
 			mu.Lock()
 			order = append(order, "write")
+			flushed = append([]byte(nil), r.Data...)
 			mu.Unlock()
-			return wstub, nil
+			return &proto.WriteAndFlushReply{Status: proto.FsError_FS_OK, Written: uint32(len(r.Data))}, nil
 		}).Once()
 	rstub := newBackendReadStreamStub(s.T(),
 		&proto.ReadFrame{Data: []byte("new"), Status: proto.FsError_FS_OK},
@@ -60,8 +61,11 @@ func (s *WriterDrainSuite) TestReadOnAnotherFdDrainsBufferedWriteFirst() {
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Equal("new", string(dest[:n]))
 	s.Equal([]string{"write", "read"}, order, "buffered write must reach the server before the read")
-	s.Require().Len(wstub.frames, 1)
-	s.Equal("new", string(wstub.frames[0].Data))
+	s.Equal("new", string(flushed))
+
+	// The drain flushed the writer (fused WriteAndFlush), so its close-time
+	// Flush is free: no second RPC (Once above enforces it).
+	s.Equal(proto.FsError_FS_OK, s.backend.Flush(context.Background(), writer))
 }
 
 func (s *WriterDrainSuite) TestReleasedWriterIsNotDrained() {
@@ -70,7 +74,7 @@ func (s *WriterDrainSuite) TestReleasedWriterIsNotDrained() {
 	_, st := s.backend.Write(context.Background(), writer, 0, []byte("x"))
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	// No streaming Write expectation: a strict mock fails if drained.
-	s.backend.drainPathWriters("/test/path")
+	s.backend.drainPathWriters(context.Background(), "/test/path")
 	s.fileClient.AssertNumberOfCalls(s.T(), "Write", 0)
 }
 

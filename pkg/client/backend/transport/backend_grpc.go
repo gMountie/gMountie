@@ -711,7 +711,7 @@ func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.Set
 	// ftruncate/futimens/chmod must not be overtaken by buffered writes that
 	// were acked earlier (a later flush would resurrect truncated bytes or
 	// bump mtime past the requested value).
-	b.drainPathWriters(path)
+	b.drainPathWriters(ctx, path)
 	res, st := mutatePath(b, ctx, "SetAttr",
 		func(ctx context.Context, requestID string) (*proto.SetAttrReply, error) {
 			return b.client.Fs().SetAttr(ctx, &proto.SetAttrRequest{
@@ -834,7 +834,7 @@ func (b *BackendClient) Read(ctx context.Context, fh backend.FileHandle, off int
 	}
 	// Read-your-writes across fds: buffered small writes on this path were
 	// already acked to the kernel, so they must reach the server first.
-	b.drainPathWriters(h.path)
+	b.drainPathWriters(ctx, h.path)
 	if h.readahead != nil {
 		n, full := h.readahead.Serve(dest, off)
 		if full {

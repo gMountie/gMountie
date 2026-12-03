@@ -170,9 +170,11 @@ RTTs for the workload of many small sequential writes to the same file (e.g.
 stdio `fwrite` with a small buffer, or tar writing fixed-size member chunks).
 Buffered writes are acknowledged to the kernel before they reach the server, so
 the transport keeps a per-path index of open coalescing handles: a `Read` (from
-any fd) or `SetAttr` (ftruncate/futimens/chmod) on the path first drains every
-open handle's buffer, so reads see acknowledged writes and a truncate is never
-overtaken by an older buffered write. A per-handle send lock keeps such
+any fd) or `SetAttr` (ftruncate/futimens/chmod) on the path first flushes every
+open handle that has buffered bytes (one fused `WriteAndFlush`, which also marks
+it clean so its close-time flush is free — no extra RPC overall), so reads see
+acknowledged writes and a truncate or `cp -a`'s futimens is never overtaken by
+an older buffered write. A per-handle send lock keeps such
 cross-goroutine drains ordered with the handle's own writes.
 
 ### 2.6 Kernel writeback cache (opt-in)

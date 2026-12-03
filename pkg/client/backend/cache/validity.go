@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"sync/atomic"
 )
 
@@ -36,13 +38,24 @@ const (
 // entry is trusted.
 type validityTracker struct {
 	state    atomic.Int32  // validityState (stream live?) — metrics / tests
-	epoch    atomic.Uint64 // current trust epoch; starts at 1 so a zero stamp is never current
+	epoch    atomic.Uint64 // current trust epoch; random non-zero per-mount base, so a zero or foreign stamp is never current
 	trustAll atomic.Bool
 }
 
+// newValidityTracker starts the epoch at a random per-mount base. Epochs are
+// persisted with cached entries (so an entry trusted in the live epoch stays
+// trusted after a memory-tier eviction + disk reload); the random base makes a
+// stamp written by a PREVIOUS mount practically never equal to a live epoch,
+// so a previous mount's disk tier is never trusted without revalidation.
 func newValidityTracker() *validityTracker {
 	v := &validityTracker{}
-	v.epoch.Store(1)
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	base := binary.LittleEndian.Uint64(b[:]) &^ (1<<32 - 1) // room for 2^32 transitions
+	if base == 0 {
+		base = 1 << 32
+	}
+	v.epoch.Store(base)
 	return v
 }
 

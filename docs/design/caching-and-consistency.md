@@ -246,10 +246,17 @@ Entries loaded from the disk tier carry no epoch (0) and are never trusted until
 revalidated.
 
 ```
-[constructed] epoch 1, stream not yet live
+[constructed] random per-mount epoch base, stream not yet live
 first HEARTBEAT on a stream → epoch+1 (pre-stream entries revalidate once)
 stream drops               → epoch+1 (entries revalidate once per access)
 ```
+
+The server sends a HEARTBEAT immediately when a subscription is registered
+(then periodically), so the live epoch starts ~1 RTT after mount and entries
+cached after that are never revalidated. Epoch stamps are persisted with
+attr/dir entries, so an entry evicted from the memory tier and reloaded from
+disk keeps its trust within the same epoch; the random per-mount base means a
+previous mount's stamps never match.
 
 An earlier design flipped a single global "verified" flag on the first
 HEARTBEAT and trusted *every* cached entry from then on — including a previous
@@ -313,7 +320,7 @@ and keeps it open in a background goroutine (`subscribeConsumer`).
 | `MUTATED` | Write, SetAttr, SetXAttr, Allocate, Create, Mkdir | Invalidate attr + all data chunks for `path`; invalidate dir + attr for `parent(path)` |
 | `DELETED` | Unlink, Rmdir | Invalidate attr + all data chunks for `path`; invalidate dir + attr for `parent(path)`; add negative attr for `path` |
 | `RENAMED` | Rename | Invalidate attr + data for both old and new paths; invalidate dirs + attrs for both parents; add negative attr for `old` |
-| `HEARTBEAT` | Per-volume ticker (server-side, every 10 s by default) | No path; no cache change. The first HEARTBEAT on a new stream starts a new trust epoch (§4.2) |
+| `HEARTBEAT` | Sent once immediately on subscribe, then by a per-volume ticker (server-side, every 10 s by default) | No path; no cache change. The first HEARTBEAT on a new stream starts a new trust epoch (§4.2) |
 
 The HEARTBEAT has two roles: connection keepalive and "you have seen all
 mutations up to this point." The client only treats the stream as live after

@@ -88,6 +88,13 @@ func (c *WriteCoalescer) Append(data []byte, off int64) *CoalescedWrite {
 	return nil
 }
 
+// HasPending reports whether any bytes are buffered.
+func (c *WriteCoalescer) HasPending() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hasData
+}
+
 // Drain returns the pending buffer (as a copy) and clears the coalescer.
 // Returns nil if the buffer is empty. Callers use this on Flush, Release,
 // and Fsync to push any pending bytes before the file-state RPC.

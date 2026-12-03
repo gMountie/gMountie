@@ -81,6 +81,9 @@ func (c *dirCache) restamp(path string, epoch uint64) {
 	}
 	if de, _ := e.value.(*dirEntry); de != nil {
 		de.epoch.Store(epoch)
+		if c.st.putter != nil {
+			c.st.putter(path, de, e.size) // keep the trust across a disk reload
+		}
 	}
 }
 
@@ -115,7 +118,8 @@ func dirEntrySize(path string, de *dirEntry) int {
 // persistedDir is the on-disk shape of a cached listing.
 type persistedDir struct {
 	Entries   []backend.DirEntry
-	ExpiresAt int64 // unix nanos
+	ExpiresAt int64  // unix nanos
+	Epoch     uint64 // trust epoch (see persistedAttr.Epoch)
 }
 
 // newDirCacheWithPersist constructs a dirCache that fronts the persist
@@ -138,11 +142,12 @@ func newDirCacheWithPersist(acct *accountant, dirTTL time.Duration, now func() t
 			return nil, 0, false
 		}
 		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt)}
+		de.epoch.Store(pd.Epoch) // trusted only if still the live epoch
 		return de, dirEntrySize(key, de), true
 	}
 	putter := func(key string, value any, _ int) {
 		de, _ := value.(*dirEntry) // dir store only holds *dirEntry
-		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano()}
+		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano(), Epoch: de.epoch.Load()}
 		var buf bytes.Buffer
 		if err := gob.NewEncoder(&buf).Encode(pd); err != nil {
 			return

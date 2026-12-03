@@ -37,6 +37,14 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 	// an empty value (no metadata) simply disables the skip for this stream.
 	events, busDone, cancel := r.bus.Subscribe(request.Volume, sessionIDFromContext(ctx))
 	defer cancel()
+	// Immediate heartbeat: the subscription is registered, so every mutation
+	// from here on will be delivered. Telling the client now (instead of at
+	// the next periodic tick, up to subscribe_heartbeat_interval later) starts
+	// its live trust epoch right away, so entries it caches after mount don't
+	// each need a revalidation once the first periodic heartbeat arrives.
+	if err := stream.Send(&proto.SubscribeEvent{Kind: proto.SubscribeEvent_HEARTBEAT}); err != nil {
+		return err
+	}
 	fctx := createContext(ctx, request.Caller)
 	for {
 		select {

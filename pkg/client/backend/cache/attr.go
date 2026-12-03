@@ -123,8 +123,8 @@ func (c *attrCache) putNegativeAt(path string, epoch uint64) {
 }
 
 // restamp marks the cached entry for path (if any) as trusted in epoch — a
-// revalidation just confirmed it unchanged. In place (atomic), no re-put: the
-// persisted form carries no epoch, so there is nothing to write through.
+// revalidation just confirmed it unchanged. In place (atomic), then written
+// through so a later disk reload keeps the trust.
 func (c *attrCache) restamp(path string, epoch uint64) {
 	e := c.st.get(path)
 	if e == nil {
@@ -132,6 +132,9 @@ func (c *attrCache) restamp(path string, epoch uint64) {
 	}
 	if ae, _ := e.value.(*attrEntry); ae != nil {
 		ae.epoch.Store(epoch)
+		if c.st.putter != nil {
+			c.st.putter(path, ae, e.size)
+		}
 	}
 }
 
@@ -234,6 +237,7 @@ type persistedAttr struct {
 	Negative  bool
 	ExpiresAt int64 // unix nanos
 	Version   uint64
+	Epoch     uint64 // trust epoch (validityTracker); 0 in pre-epoch caches
 }
 
 // newAttrCacheWithPersist constructs an attrCache that fronts the
@@ -261,15 +265,17 @@ func newAttrCacheWithPersist(acct *accountant, attrTTL, negativeTTL time.Duratio
 		if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&pa); err != nil {
 			return nil, 0, false
 		}
-		// Epoch 0: a disk-loaded entry is never trusted until revalidated —
-		// it may predate events this client missed while not subscribed.
-		ae := newAttrEntry(pa.Attr, pa.Negative, time.Unix(0, pa.ExpiresAt), 0)
+		// The persisted epoch is trusted only if it is the LIVE epoch (an entry
+		// evicted from memory and reloaded within the same epoch). A previous
+		// mount's epochs never match (random per-mount base), so its entries
+		// revalidate once.
+		ae := newAttrEntry(pa.Attr, pa.Negative, time.Unix(0, pa.ExpiresAt), pa.Epoch)
 		return ae, attrEntrySize(key, ae), true
 	}
 	putter := func(key string, value any, _ int) {
 		ae, _ := value.(*attrEntry) // store only holds *attrEntry
 
-		pa := persistedAttr{Attr: ae.attr, Negative: ae.negative, ExpiresAt: ae.expiresAt.UnixNano()}
+		pa := persistedAttr{Attr: ae.attr, Negative: ae.negative, ExpiresAt: ae.expiresAt.UnixNano(), Epoch: ae.epoch.Load()}
 		var buf bytes.Buffer
 		if err := gob.NewEncoder(&buf).Encode(pa); err != nil {
 			return

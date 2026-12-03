@@ -37,6 +37,15 @@ func (s *ValidityTrackerSuite) TestZeroStampNeverTrusted() {
 // first-heartbeat-trusts-everything bug: an entry stamped before the stream
 // became live (or before a reconnect) may have missed events, so it must not
 // be trusted after markGlobalVerified.
+// TestPreviousMountEpochsNeverMatch: epochs are persisted with entries, so a
+// new mount must not be able to land on an epoch a previous mount used.
+func (s *ValidityTrackerSuite) TestPreviousMountEpochsNeverMatch() {
+	prev := newValidityTracker()
+	cur := newValidityTracker()
+	s.NotEqual(prev.currentEpoch(), cur.currentEpoch())
+	s.False(cur.trusted(prev.currentEpoch()))
+}
+
 func (s *ValidityTrackerSuite) TestStreamLiveDoesNotTrustPriorEntries() {
 	v := newValidityTracker()
 	before := v.currentEpoch()
