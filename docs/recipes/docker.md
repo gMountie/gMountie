@@ -35,7 +35,7 @@ name: gmountie
 
 services:
   server:
-    image: ghcr.io/gmountie/gmountie-server:${GMOUNTIE_IMAGE_TAG:-latest}
+    image: ghcr.io/gmountie/gmountie-server:${GMOUNTIE_IMAGE_TAG:?set GMOUNTIE_IMAGE_TAG in .env (see .env.example)}
     user: "1000:1000"
     command: ["--config", "/config.yaml"]
     depends_on:
@@ -87,10 +87,10 @@ volumes:
       gid: 1000
 ```
 
-And an optional `.env` for port + tag overrides:
+And a `.env` with the image tag (required — pin the newest [release](https://github.com/gMountie/gMountie/releases)) plus port overrides:
 
 ```bash title=".env"
-GMOUNTIE_IMAGE_TAG=latest
+GMOUNTIE_IMAGE_TAG=v0.28.0-alpha.0
 GRPC_PORT=9449
 METRICS_PORT=9090
 ```
