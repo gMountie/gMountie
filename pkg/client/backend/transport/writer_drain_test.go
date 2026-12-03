@@ -78,6 +78,24 @@ func (s *WriterDrainSuite) TestReleasedWriterIsNotDrained() {
 	s.fileClient.AssertNumberOfCalls(s.T(), "Write", 0)
 }
 
+// TestDrainIgnoresCallerCancellation: the drained bytes belong to another
+// handle and were already acked; an interrupted reader must not abort them.
+func (s *WriterDrainSuite) TestDrainIgnoresCallerCancellation() {
+	writer := s.newWriter()
+	_, st := s.backend.Write(context.Background(), writer, 0, []byte("keep"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	var gotCtxErr error
+	s.fileClient.EXPECT().WriteAndFlush(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(ctx context.Context, r *proto.WriteAndFlushRequest, _ ...grpc.CallOption) (*proto.WriteAndFlushReply, error) {
+			gotCtxErr = ctx.Err()
+			return &proto.WriteAndFlushReply{Status: proto.FsError_FS_OK, Written: uint32(len(r.Data))}, nil
+		}).Once()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the triggering op was interrupted
+	s.backend.drainPathWriters(ctx, "/test/path")
+	s.NoError(gotCtxErr, "drain RPC must not inherit the caller's cancellation")
+}
+
 func TestWriterDrainSuite(t *testing.T) {
 	suite.Run(t, new(WriterDrainSuite))
 }

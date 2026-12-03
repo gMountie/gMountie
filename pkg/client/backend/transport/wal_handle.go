@@ -385,11 +385,17 @@ func (b *BackendClient) drainPathWriters(ctx context.Context, path string) {
 		handles = append(handles, wh)
 	}
 	b.writersMu.Unlock()
+	// The buffered bytes belong to OTHER handles (possibly other processes)
+	// and were already acked to them; flush empties the coalescer before its
+	// RPC, so a cancellation of THIS caller's op (a FUSE interrupt of an
+	// unrelated read/chmod) must not be able to abort it. Detach from the
+	// caller's cancellation; the RPC retry window still bounds it.
+	dctx := context.WithoutCancel(ctx)
 	for _, wh := range handles {
 		if !wh.coalescer.HasPending() {
 			continue
 		}
-		if st := wh.flush(ctx); st != proto.FsError_FS_OK {
+		if st := wh.flush(dctx); st != proto.FsError_FS_OK {
 			wh.recordWriteErr(st)
 		}
 	}
