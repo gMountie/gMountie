@@ -53,6 +53,7 @@ type cachedBackend struct {
 	validity   *validityTracker
 	subscriber *subscribeConsumer
 	subCancel  context.CancelFunc
+	subDone    chan struct{} // closed when the subscriber goroutine exits
 	// oracle is the optional delegation oracle. When non-nil, cached attrs for a
 	// delegated path are served without a GetAttrIfChanged RTT — the delegation
 	// guarantee (recall-before-change) makes revalidation redundant. Nil oracle
@@ -120,7 +121,11 @@ func NewCachedBackend(inner backend.FileSystemBackend, cfg Config, p *persist.Pe
 		ctx, cancel := context.WithCancel(context.Background())
 		b.subCancel = cancel
 		b.subscriber = newSubscribeConsumer(client, volume, &subscribeBackendAdapter{b}, b.validity, rec)
-		go b.subscriber.run(ctx)
+		b.subDone = make(chan struct{})
+		go func() {
+			defer close(b.subDone)
+			b.subscriber.run(ctx)
+		}()
 	}
 	// else: SubscribeEnabled=true but no client (test scenarios or future
 	// offline mode) — tracker stays unverified; gating logic applies.
@@ -133,6 +138,10 @@ func NewCachedBackend(inner backend.FileSystemBackend, cfg Config, p *persist.Pe
 func (b *cachedBackend) Close() error {
 	if b.subCancel != nil {
 		b.subCancel()
+		// Wait for the subscriber to exit BEFORE closing the persist tier: an
+		// event it is still applying invalidates disk entries, and doing that
+		// on a closed bbolt DB is a data race (caught by -race in e2e).
+		<-b.subDone
 	}
 	var errs []error
 	// Flush the data cache's async persist worker BEFORE closing the persist
