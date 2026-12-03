@@ -43,6 +43,13 @@ volumes:
   # Add or edit volumes here. Each exposes a server directory under a name.
   - name: shared
     path: %q
+    # Every client acts as this uid/gid on the volume (only enforced when the
+    # server runs as root). Pick your own user's ids to own the files;
+    # mapping to 0 requires allow_root: true.
+    mapping:
+      mode: squash
+      uid: 65534
+      gid: 65534
 `
 
 // buildFirstRunConfig generates the first-run server config. It returns the
@@ -110,6 +117,9 @@ var serveCmd = &cobra.Command{
 			if err := os.MkdirAll(dataDir, 0o700); err != nil {
 				return errors.Wrapf(err, "create default volume dir %s", dataDir)
 			}
+			if err := chownToSquashTarget(dataDir); err != nil {
+				return err
+			}
 
 			plaintext, generated, err := buildFirstRunConfig(dataDir)
 			if err != nil {
@@ -162,6 +172,21 @@ func applyServeVerbose(cfg *serverConfig.Config, verbose bool) {
 		cfg.Log = &log.LogConfig{}
 	}
 	cfg.Log.Level = "debug"
+}
+
+// chownToSquashTarget hands the first-run volume dir to the default squash
+// identity (nobody) when the server runs as root. A root server enforces
+// identity per operation, so clients act as nobody on the volume; a 0700
+// root-owned dir would make every operation fail with EACCES. (A non-root
+// server does not switch identity and keeps its own ownership.)
+var chownToSquashTarget = func(dir string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	if err := os.Chown(dir, int(serverConfig.NobodyID), int(serverConfig.NobodyID)); err != nil {
+		return errors.Wrapf(err, "chown default volume dir %s to the squash identity", dir)
+	}
+	return nil
 }
 
 func init() {

@@ -6,10 +6,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 
 ### ⚠ Breaking changes
 
-- **Default identity mapping is no longer root.** A volume with no `mapping` block (or a `squash` block without `uid`/`gid`) now squashes to nobody (`65534`) instead of `uid 0`/`gid 0`. Mapping clients to root — `squash` to 0, or any `static` user with an omitted/zero `uid`/`gid` — is refused at startup unless the mapping sets `allow_root: true`. On a server running as root the old default gave every authenticated client root on the volume.
 - **Client cache format v3.** Cached chunks now record the server attr version they were read under; existing disk caches are wiped on first open.
-- **Wire (from #182, server-first upgrade):** `RecallAck` gained `done`/`fserr` (abort signalling) and the server arbitrates reads and `Apply` against delegations. Upgrade servers before clients.
-- **Compose requires an explicit image tag.** `GMOUNTIE_IMAGE_TAG` has no `latest` default anymore (only stable releases move `latest`, so it pointed at an old build).
 
 ### Fixes — client cache (default on)
 
@@ -20,6 +17,21 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 - **Read-your-writes across fds and correct `ftruncate`/`futimens` ordering.** Small coalesced writes are acknowledged before reaching the server; reads and `SetAttr` on the path now flush them first (no extra RPCs — `cp -a` RPC counts are unchanged, and its preserved mtime is no longer clobbered by a later flush).
 - Stale re-insert of a chunk sampled before a concurrent invalidation (memory tier) closed; cache directory and chunk files are now private to the user (0700/0600).
 - The server sends a heartbeat as soon as a subscription is registered, so a fresh mount trusts its cache within one RTT (npm install: ~2000 fewer revalidation RPCs).
+- `gmountie serve` first run on a root server: the generated volume directory is handed to the default squash identity (nobody) and the mapping is written explicitly.
+- Release workflow: the tag is pushed before GoReleaser publishes (see v0.29.0-alpha.0 note).
+
+## [v0.29.0-alpha.0] — 2026-12-03
+
+> **Note:** the artifacts and image were built from commit `283548a`, but the
+> `v0.29.0-alpha.0` git tag was created by GitHub at `31a718e` (master moved
+> during the release run; fixed in the release workflow). The Helm chart for
+> this version was not published.
+
+### ⚠ Breaking changes
+
+- **Default identity mapping is no longer root.** A volume with no `mapping` block (or a `squash` block without `uid`/`gid`) now squashes to nobody (`65534`) instead of `uid 0`/`gid 0`. Mapping clients to root — `squash` to 0, or any `static` user with an omitted/zero `uid`/`gid` — is refused at startup unless the mapping sets `allow_root: true`. **Upgrading a root-run server whose volumes had no mapping:** either add `mapping: {mode: squash, uid: <owner uid>, gid: <owner gid>}` (recommended), or `allow_root: true` to keep the old behaviour, or `chown -R 65534:65534` the volume.
+- **Wire (from #182): upgrade servers before clients.** `RecallAck` gained `done`/`fserr` (abort signalling) and the server arbitrates reads and `Apply` against delegations.
+- **Compose requires an explicit image tag.** `GMOUNTIE_IMAGE_TAG` has no `latest` default anymore (only stable releases move `latest`, so it pointed at an old build).
 
 ### Fixes — server hardening
 
