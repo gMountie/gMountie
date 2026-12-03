@@ -15,7 +15,10 @@ import (
 // no-BC stance applies — release notes document the wipe).
 // v2: ChunkRef encoding switched from gob to fixed 28-byte big-endian
 // (16B hash + 4B size + 8B version) — no gob type-descriptor overhead.
-const formatVersion uint64 = 2
+// v3: ChunkRef.Version is now populated and enforced on read (chunks are
+// version-checked against the file's trusted attr version); v2 caches carry
+// Version=0 for every chunk, so they are wiped rather than mass-invalidated.
+const formatVersion uint64 = 3
 
 // Bucket name constants. Sibling files use these directly; external
 // packages reach them via typed methods.
@@ -108,5 +111,5 @@ func wipeChunksFor(root string) error {
 	if err := os.RemoveAll(chunks); err != nil {
 		return errors.Wrap(err, "wipe chunks dir")
 	}
-	return os.MkdirAll(chunks, 0o755)
+	return os.MkdirAll(chunks, 0o700)
 }

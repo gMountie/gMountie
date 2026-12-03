@@ -200,6 +200,101 @@ func (s *CacheSubscribeFSSuite) TestRestartRevalidatesAfterMutation() {
 		"after restart with mutated file, cached stale chunks must be replaced by fresh bytes via GetAttrIfChanged revalidation")
 }
 
+// TestRestartRevalidatesAfterHeartbeat is TestRestartRevalidatesAfterMutation
+// WITHOUT the 60 s heartbeat crutch: the second boot waits until the Subscribe
+// stream is live (several heartbeats) before reading. The first heartbeat used
+// to mark the whole cache trusted — including the previous mount's disk tier —
+// so the stale v1 chunks were served. Entries from before the stream went live
+// must still revalidate once.
+func (s *CacheSubscribeFSSuite) TestRestartRevalidatesAfterHeartbeat() {
+	const volName = "sub-revalidate-hb"
+	cacheDir := s.T().TempDir()
+	boot := func() (*utils.AppTestingContext, string) {
+		c, err := utils.NewAppTestingContext(
+			utils.WithBasicAuth("test", "test"),
+			utils.WithExistingVolume(volName, s.serverDataDir),
+			utils.WithCache(s.cacheCfg(cacheDir)),
+			utils.WithHeartbeatInterval(100*time.Millisecond),
+		)
+		s.Require().NoError(err)
+		s.Require().NoError(c.Start())
+		s.Require().NoError(c.MountVolumeErr(c.GetVolumes()[0]))
+		return c, c.GetVolumes()[0].GetMountPath()
+	}
+
+	ctx, mp := boot()
+	defer ctx.Close() //nolint:errcheck
+	v1 := []byte("v1-original-bytes")
+	s.Require().NoError(os.WriteFile(filepath.Join(mp, "rv.txt"), v1, 0o644))
+	got1, err := os.ReadFile(filepath.Join(mp, "rv.txt"))
+	s.Require().NoError(err)
+	s.Require().Equal(v1, got1)
+	s.Require().NoError(ctx.Close())
+
+	v2 := []byte("v2-mutated-while-offline")
+	s.Require().NoError(os.WriteFile(filepath.Join(s.serverDataDir, "rv.txt"), v2, 0o644))
+
+	ctx2, mp2 := boot()
+	defer ctx2.Close()      //nolint:errcheck
+	time.Sleep(time.Second) // ≫ heartbeat interval: the stream is live and verified
+	got2, err := os.ReadFile(filepath.Join(mp2, "rv.txt"))
+	s.Require().NoError(err)
+	s.Assert().Equal(v2, got2, "a live Subscribe stream must not make the previous mount's cache trusted")
+}
+
+// TestPushInvalidatesDeleteAndRenameAcrossClients: unlink and rename by one
+// client must push-invalidate another client's cached entries. The server's
+// per-subscriber access filter used to check existence of the already-removed
+// path, so every delete/rename event was dropped and peers served the removed
+// entries until AttrTTL (1 h here) expired.
+func (s *CacheSubscribeFSSuite) TestPushInvalidatesDeleteAndRenameAcrossClients() {
+	const volName = "sub-push-del"
+	cacheDir := s.T().TempDir()
+	ctx, err := utils.NewAppTestingContext(
+		utils.WithBasicAuth("test", "test"),
+		utils.WithExistingVolume(volName, s.serverDataDir),
+		utils.WithCache(s.cacheCfg(filepath.Join(cacheDir, "a"))),
+		utils.WithHeartbeatInterval(100*time.Millisecond),
+	)
+	s.Require().NoError(err)
+	s.Require().NoError(ctx.Start())
+	defer ctx.Close() //nolint:errcheck
+	s.Require().NoError(ctx.MountVolumeErr(ctx.GetVolumes()[0]))
+	mpA := ctx.GetVolumes()[0].GetMountPath()
+	s.Require().NoError(os.WriteFile(filepath.Join(mpA, "del.txt"), []byte("d"), 0o644))
+	s.Require().NoError(os.WriteFile(filepath.Join(mpA, "old.txt"), []byte("r"), 0o644))
+
+	sibCacheCfg := s.cacheCfg(filepath.Join(cacheDir, "b"))
+	sibCtx, err := ctx.NewSiblingClient(&sibCacheCfg)
+	s.Require().NoError(err)
+	defer sibCtx.Close() //nolint:errcheck
+	volB, err := utils.NewTestVolumeWithExistingSrc(volName, s.serverDataDir)
+	s.Require().NoError(err)
+	s.Require().NoError(sibCtx.SingleVolumeMounter.Mount(volName, volB.GetMountPath()))
+	defer sibCtx.SingleVolumeMounter.Unmount(volName) //nolint:errcheck
+	mpB := volB.GetMountPath()
+
+	// B caches both entries (and the root listing).
+	_, err = os.ReadFile(filepath.Join(mpB, "del.txt"))
+	s.Require().NoError(err)
+	_, err = os.ReadFile(filepath.Join(mpB, "old.txt"))
+	s.Require().NoError(err)
+	time.Sleep(500 * time.Millisecond) // B's stream live: cached entries trusted
+
+	s.Require().NoError(os.Remove(filepath.Join(mpA, "del.txt")))
+	s.Require().NoError(os.Rename(filepath.Join(mpA, "old.txt"), filepath.Join(mpA, "new.txt")))
+
+	s.Require().Eventually(func() bool {
+		_, err := os.Stat(filepath.Join(mpB, "del.txt"))
+		return os.IsNotExist(err)
+	}, 5*time.Second, 50*time.Millisecond, "B must see the unlink via Subscribe push")
+	s.Require().Eventually(func() bool {
+		_, errOld := os.Stat(filepath.Join(mpB, "old.txt"))
+		got, errNew := os.ReadFile(filepath.Join(mpB, "new.txt"))
+		return os.IsNotExist(errOld) && errNew == nil && string(got) == "r"
+	}, 5*time.Second, 50*time.Millisecond, "B must see the rename via Subscribe push")
+}
+
 // TestDeletedWhileOfflineSurfacesENOENT exercises the deletion branch of
 // revalidation: a file cached positively before shutdown is deleted from
 // the server's backing directory while the client is down. On restart the

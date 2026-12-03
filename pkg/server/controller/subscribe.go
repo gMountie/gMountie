@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"path"
 	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"golang.org/x/sys/unix"
 )
 
 // Subscribe is the server-streaming RPC for cache-invalidation push.
@@ -58,25 +60,51 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 
 // accessibleToPrincipal reports whether the bound principal can see the
 // event's path(s). Heartbeats carry no path and always pass. Rename
-// requires access to BOTH old and new paths — otherwise we'd leak that a
-// rename happened between two paths the subscriber can't see, or expose
-// a partially-visible rename whose semantics they couldn't reconstruct.
-// F_OK (existence) is the right granularity: the kernel checks search
-// (X) on every component, which matches "could this principal have
-// observed this path through a normal stat".
+// requires access to BOTH sides — otherwise we'd leak that a rename
+// happened between two paths the subscriber can't see, or expose a
+// partially-visible rename whose semantics they couldn't reconstruct.
+//
+// A path that still exists is checked with F_OK (existence): the kernel
+// checks search (X) on every component, which matches "could this
+// principal have observed this path through a normal stat". A path that
+// is already GONE when the event is filtered — a delete, or the old side
+// of a rename — can no longer be resolved (ENOENT), so it is checked as
+// "could the principal look up names in its parent directory" (X_OK on
+// the parent). Checking the vanished leaf itself dropped every delete and
+// rename event, so peers never got push-invalidated for unlink/rmdir/
+// rename and served the removed entries until their TTL expired.
 func accessibleToPrincipal(boundFS pathfs.FileSystem, ev serverio.Event, fctx *fuse.Context) bool {
-	if ev.Kind == serverio.KindHeartbeat {
+	switch ev.Kind {
+	case serverio.KindHeartbeat:
 		return true
-	}
-	if !boundFS.Access(ev.Path, syscall.F_OK, fctx).Ok() {
-		return false
-	}
-	if ev.Kind == serverio.KindRenamed && ev.NewPath != "" {
-		if !boundFS.Access(ev.NewPath, syscall.F_OK, fctx).Ok() {
+	case serverio.KindDeleted:
+		return canLookupIn(boundFS, parentDir(ev.Path), fctx)
+	case serverio.KindRenamed:
+		if !canLookupIn(boundFS, parentDir(ev.Path), fctx) {
 			return false
 		}
+		if ev.NewPath != "" && !boundFS.Access(ev.NewPath, syscall.F_OK, fctx).Ok() {
+			return false
+		}
+		return true
+	default:
+		return boundFS.Access(ev.Path, syscall.F_OK, fctx).Ok()
 	}
-	return true
+}
+
+// canLookupIn reports whether the principal may resolve names inside dir.
+func canLookupIn(boundFS pathfs.FileSystem, dir string, fctx *fuse.Context) bool {
+	return boundFS.Access(dir, unix.X_OK, fctx).Ok()
+}
+
+// parentDir returns the volume-relative parent of p ("" for a top-level
+// entry, i.e. the volume root), matching the path convention events use.
+func parentDir(p string) string {
+	d := path.Dir(p)
+	if d == "." {
+		return ""
+	}
+	return d
 }
 
 func toPBEvent(ev serverio.Event) *proto.SubscribeEvent {

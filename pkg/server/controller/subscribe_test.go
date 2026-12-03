@@ -257,4 +257,65 @@ func (s *SubscribeStreamSuite) TestRenameRequiresBothPathsAccessible() {
 	s.joinSubscribe(cancel, done)
 }
 
+// TestDeleteAndRenameOfVanishedPathsReachSubscriber is the regression for the
+// filter that checked existence of the already-deleted path (ENOENT) and so
+// dropped EVERY delete and rename event: peers were never push-invalidated
+// for unlink/rmdir/rename. The vanished paths are not "allowed" here (as on a
+// real filesystem, where resolving them fails); only their parent directory
+// and the rename target are.
+func (s *SubscribeStreamSuite) TestDeleteAndRenameOfVanishedPathsReachSubscriber() {
+	bus, waitRegistered := s.newSignallingBus()
+	defer bus.Close()
+	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/dir": true, "/dir/new": true})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := newStubSubscribeStream(ctx)
+	done := make(chan error, 1)
+	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
+	waitRegistered()
+
+	bus.Emit("vol-test", "/dir/gone", 0, serverio.KindDeleted, "")
+	bus.EmitRename("vol-test", "/dir/old", "/dir/new", 1, "")
+
+	s.Require().Eventually(func() bool {
+		var del, ren bool
+		for _, ev := range snapshotSent(stream) {
+			del = del || (ev.Kind == proto.SubscribeEvent_DELETED && ev.Path == "/dir/gone")
+			ren = ren || (ev.Kind == proto.SubscribeEvent_RENAMED && ev.Path == "/dir/old")
+		}
+		return del && ren
+	}, 2*time.Second, 5*time.Millisecond, "delete and rename of vanished paths must be delivered")
+	s.joinSubscribe(cancel, done)
+}
+
+// TestDeleteInHiddenDirIsFiltered: a delete in a directory the principal
+// cannot search must not leak.
+func (s *SubscribeStreamSuite) TestDeleteInHiddenDirIsFiltered() {
+	bus, waitRegistered := s.newSignallingBus()
+	defer bus.Close()
+	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := newStubSubscribeStream(ctx)
+	done := make(chan error, 1)
+	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
+	waitRegistered()
+
+	bus.Emit("vol-test", "/private/gone", 0, serverio.KindDeleted, "")
+	bus.Emit("vol-test", "", 0, serverio.KindHeartbeat, "") // ordering sentinel
+
+	s.Require().Eventually(func() bool {
+		for _, ev := range snapshotSent(stream) {
+			if ev.Kind == proto.SubscribeEvent_HEARTBEAT {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 5*time.Millisecond, "sentinel heartbeat never arrived")
+	for _, ev := range snapshotSent(stream) {
+		s.NotEqual(proto.SubscribeEvent_DELETED, ev.Kind, "delete in an unsearchable dir must be filtered")
+	}
+	s.joinSubscribe(cancel, done)
+}
+
 func TestSubscribeStreamSuite(t *testing.T) { suite.Run(t, new(SubscribeStreamSuite)) }

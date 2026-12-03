@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"encoding/gob"
+	"sync/atomic"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -13,6 +14,7 @@ import (
 type dirEntry struct {
 	entries   []backend.DirEntry
 	expiresAt time.Time
+	epoch     atomic.Uint64 // trust epoch (see attrEntry.epoch)
 }
 
 type dirCache struct {
@@ -35,27 +37,51 @@ func newDirCache(acct *accountant, dirTTL time.Duration, now func() time.Time, r
 // expiry. Returned slice is a copy; callers may not mutate the cached
 // view.
 func (c *dirCache) get(path string) ([]backend.DirEntry, bool) {
+	out, hit, _ := c.lookup(path)
+	return out, hit
+}
+
+// lookup is get plus the listing's trust epoch.
+func (c *dirCache) lookup(path string) ([]backend.DirEntry, bool, uint64) {
 	e := c.st.get(path)
 	if e == nil {
-		return nil, false
+		return nil, false, 0
 	}
 	de, _ := e.value.(*dirEntry) // dir store only holds *dirEntry
 	// dirTTL=0 means "never expire on time alone"; Subscribe push or
 	// explicit invalidation are the only eviction signals in that mode.
 	if c.dirTTL > 0 && c.now().After(de.expiresAt) {
 		c.st.remove(path)
-		return nil, false
+		return nil, false, 0
 	}
 	out := make([]backend.DirEntry, len(de.entries))
 	copy(out, de.entries)
-	return out, true
+	return out, true, de.epoch.Load()
 }
 
+// put caches a listing with no trust stamp (tests).
 func (c *dirCache) put(path string, entries []backend.DirEntry) {
+	c.putAt(path, entries, 0)
+}
+
+// putAt caches a listing stamped with trust epoch.
+func (c *dirCache) putAt(path string, entries []backend.DirEntry, epoch uint64) {
 	stored := make([]backend.DirEntry, len(entries))
 	copy(stored, entries)
 	de := &dirEntry{entries: stored, expiresAt: c.now().Add(c.dirTTL)}
+	de.epoch.Store(epoch)
 	c.st.put(path, de, dirEntrySize(path, de))
+}
+
+// restamp marks the cached listing for path (if any) trusted in epoch.
+func (c *dirCache) restamp(path string, epoch uint64) {
+	e := c.st.get(path)
+	if e == nil {
+		return
+	}
+	if de, _ := e.value.(*dirEntry); de != nil {
+		de.epoch.Store(epoch)
+	}
 }
 
 func (c *dirCache) invalidate(path string) { c.st.remove(path) }

@@ -27,61 +27,55 @@ func (s *ValidityTrackerSuite) TestMarkUnverifiedTransitions() {
 	s.Assert().Equal(stateUnverified, v.globalState())
 }
 
-func (s *ValidityTrackerSuite) TestPerPathMarking() {
+func (s *ValidityTrackerSuite) TestZeroStampNeverTrusted() {
 	v := newValidityTracker()
-	s.Assert().False(v.isPathVerified("a"))
-	v.markPathVerified("a", v.currentEpoch())
-	s.Assert().True(v.isPathVerified("a"))
-	s.Assert().False(v.isPathVerified("b"))
+	s.Assert().False(v.trusted(0), "an unstamped (disk-loaded) entry is never trusted")
+	s.Assert().True(v.trusted(v.currentEpoch()))
 }
 
-func (s *ValidityTrackerSuite) TestPathFlagsClearedOnGlobalUnverified() {
+// TestStreamLiveDoesNotTrustPriorEntries is the regression for the
+// first-heartbeat-trusts-everything bug: an entry stamped before the stream
+// became live (or before a reconnect) may have missed events, so it must not
+// be trusted after markGlobalVerified.
+func (s *ValidityTrackerSuite) TestStreamLiveDoesNotTrustPriorEntries() {
 	v := newValidityTracker()
-	v.markPathVerified("a", v.currentEpoch())
+	before := v.currentEpoch()
+	v.markGlobalVerified()
+	s.Assert().False(v.trusted(before), "pre-heartbeat stamp must revalidate once")
+	s.Assert().True(v.trusted(v.currentEpoch()))
+}
+
+func (s *ValidityTrackerSuite) TestStreamDropInvalidatesStamps() {
+	v := newValidityTracker()
+	v.markGlobalVerified()
+	live := v.currentEpoch()
 	v.markGlobalUnverified()
-	// After going unverified globally, per-path stamps from the previous
-	// epoch must not survive — otherwise stale chunks could be served on
-	// the next reconnect cycle.
-	s.Assert().False(v.isPathVerified("a"))
+	s.Assert().False(v.trusted(live))
+	gap := v.currentEpoch()
+	v.markGlobalVerified() // reconnect
+	s.Assert().False(v.trusted(gap), "stamps from the disconnect gap revalidate after reconnect")
 }
 
-// TestStaleStampDoesNotSurviveUnverify is the CQ-M2 regression: a stamp
-// captured in epoch 0 must not remain authoritative after markGlobalUnverified
-// advances the epoch. Deterministic — no goroutines.
-func (s *ValidityTrackerSuite) TestStaleStampDoesNotSurviveUnverify() {
+func (s *ValidityTrackerSuite) TestTrustAllTrustsEverything() {
 	v := newValidityTracker()
-	v.markPathVerified("p", v.currentEpoch()) // stamp at epoch 0
-	v.markGlobalUnverified()                  // epoch -> 1
-	s.Assert().False(v.isPathVerified("p"),
-		"a stamp from before the unverify flip must not stay authoritative")
+	v.markTrustAll()
+	s.Assert().True(v.trusted(0))
+	v.markGlobalUnverified()
+	s.Assert().True(v.trusted(0), "Subscribe-disabled mode is TTL-only")
 }
 
-// TestLateStampFromOldEpochNotAuthoritative models the lost-update race
-// directly: a revalidation goroutine captured the epoch, then a
-// markGlobalUnverified landed, then the goroutine finally stamped. Because the
-// stamp carries the OLD captured epoch (not a fresh load), it must not become
-// authoritative in the new epoch. (Under the pre-fix code the stamp survived
-// because markPathVerified loaded no epoch and markGlobalUnverified's clear had
-// already run before this late Store.)
-func (s *ValidityTrackerSuite) TestLateStampFromOldEpochNotAuthoritative() {
-	v := newValidityTracker()
-	captured := v.currentEpoch() // 0, as a FUSE-op goroutine would at revalidate start
-	v.markGlobalUnverified()     // epoch -> 1 while the goroutine is mid-flight
-	v.markPathVerified("p", captured)
-	s.Assert().False(v.isPathVerified("p"),
-		"a late stamp carrying a stale captured epoch must not be authoritative")
-}
-
-func (s *ValidityTrackerSuite) TestConcurrentFlipRace() {
+func (s *ValidityTrackerSuite) TestConcurrentTransitionsRace() {
 	v := newValidityTracker()
 	var wg sync.WaitGroup
 	for i := 0; i < 100; i++ {
-		wg.Add(2)
+		wg.Add(3)
 		go func() { defer wg.Done(); v.markGlobalVerified() }()
 		go func() { defer wg.Done(); v.markGlobalUnverified() }()
+		go func() { defer wg.Done(); _ = v.trusted(v.currentEpoch()) }()
 	}
 	wg.Wait()
-	// No assertion; passing under -race is the test.
 }
 
-func TestValidityTrackerSuite(t *testing.T) { suite.Run(t, new(ValidityTrackerSuite)) }
+func TestValidityTrackerSuite(t *testing.T) {
+	suite.Run(t, new(ValidityTrackerSuite))
+}

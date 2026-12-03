@@ -166,7 +166,15 @@ func (s *store) put(key string, value any, size int) {
 // resurrecting a chunk on disk. The write-through runs outside the store lock so
 // a slow disk write does not block reads.
 func (s *store) putGen(key string, value any, size int, gen uint64) {
-	s.insertMem(key, value, size)
+	e := s.insertMem(key, value, size)
+	if s.genOf != nil && s.genOf(key) != gen {
+		// An invalidation ran after the caller sampled these bytes (it bumps the
+		// generation BEFORE removing from memory). Undo our insert — only if it
+		// is still our entry — and skip the persist: re-inserting a
+		// pre-invalidation sample would serve stale bytes with no TTL to heal it.
+		s.removeIfSame(key, e)
+		return
+	}
 	switch {
 	case s.asyncCh != nil:
 		// Async write-back: hand the (fsync-heavy) putter to the background
@@ -189,14 +197,14 @@ func (s *store) putGen(key string, value any, size int, gen uint64) {
 // lower tier, so re-persisting it is pointless and, under a racing
 // invalidation, unsafe (it could resurrect a just-removed chunk).
 func (s *store) putMemoryOnly(key string, value any, size int) {
-	s.insertMem(key, value, size)
+	_ = s.insertMem(key, value, size)
 }
 
 // insertMem inserts or replaces the entry in the memory tier and updates the
 // accountant. If a prior entry existed it is removed from the accountant first
 // (so bytes don't double-count). The accountant work runs outside the store
 // lock. Shared by put/putGen/putMemoryOnly.
-func (s *store) insertMem(key string, value any, size int) {
+func (s *store) insertMem(key string, value any, size int) *entry {
 	e := &entry{key: key, value: value, size: size, remove: s.removeKey}
 	s.mu.Lock()
 	prior, hadPrior := s.entries[key]
@@ -206,6 +214,21 @@ func (s *store) insertMem(key string, value any, size int) {
 		s.acct.remove(prior)
 	}
 	s.acct.insert(e)
+	return e
+}
+
+// removeIfSame removes key from the memory tier only if it still maps to e (a
+// concurrent newer insert is left alone). Never touches the lower tier.
+func (s *store) removeIfSame(key string, e *entry) {
+	s.mu.Lock()
+	cur, ok := s.entries[key]
+	if ok && cur == e {
+		delete(s.entries, key)
+	}
+	s.mu.Unlock()
+	if ok && cur == e {
+		s.acct.remove(e)
+	}
 }
 
 // startAsyncPersist enables async write-back for this store: put() enqueues the

@@ -112,7 +112,7 @@ func NewCachedBackend(inner backend.FileSystemBackend, cfg Config, p *persist.Pe
 		// cache globally verified at construction so reads never pay an
 		// extra GetAttrIfChanged RTT — the relaxed TTL is the sole
 		// eviction signal in this mode, matching Sub-spec C behaviour.
-		b.validity.markGlobalVerified()
+		b.validity.markTrustAll()
 	} else if client != nil && volume != "" {
 		// Subscribe enabled and a real gRPC client is available: start
 		// the push-invalidation goroutine. The validity tracker stays
@@ -171,7 +171,9 @@ func (a *subscribeBackendAdapter) invalidateXAttr(p string) {
 	a.b.xattr.invalidate(p)
 	a.b.getxattr.invalidate(p)
 }
-func (a *subscribeBackendAdapter) putNegative(p string)       { a.b.attr.putNegative(p) }
+func (a *subscribeBackendAdapter) putNegative(p string) {
+	a.b.attr.putNegativeAt(p, a.b.validity.currentEpoch()) // server-pushed truth
+}
 func (a *subscribeBackendAdapter) invalidateSubtree(p string) { a.b.invalidateSubtree(p) }
 
 // InvalidateSubtree is the exported entry point for the delegation.CacheInvalidator
@@ -226,6 +228,7 @@ type revalidateResult struct {
 	enoent      bool          // path is gone on the server
 	freshAttrs  *backend.Attr // new attrs when version changed
 	fallback    bool          // revalidation RPC itself failed; caller falls through to inner
+	epoch       uint64        // trust epoch captured before the RPC; stamp freshAttrs with it
 }
 
 // revalidate calls GetAttrIfChanged on inner and interprets the result,
@@ -243,21 +246,25 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 		return revalidateResult{fallback: true}
 	}
 	if notMod {
-		b.validity.markPathVerified(path, epoch)
+		// Unchanged: the cached attr (and a listing for a dir path) is trusted
+		// for the rest of this epoch.
+		b.attr.restamp(path, epoch)
+		b.dir.restamp(path, epoch)
 		b.rec.CacheRevalidationInc("not_modified")
-		return revalidateResult{notModified: true}
+		return revalidateResult{notModified: true, epoch: epoch}
 	}
 	// Version changed or path gone: flush all three caches for this path.
 	b.attr.invalidate(path)
 	b.data.invalidatePath(path)
+	b.dir.invalidate(path)
 	b.dir.invalidate(pathParent(path))
 	if st == proto.FsError_FS_ENOENT {
-		b.attr.putNegative(path)
+		b.attr.putNegativeAt(path, epoch)
 		b.rec.CacheRevalidationInc("enoent")
-		return revalidateResult{enoent: true}
+		return revalidateResult{enoent: true, epoch: epoch}
 	}
 	b.rec.CacheRevalidationInc("changed")
-	return revalidateResult{freshAttrs: attrs}
+	return revalidateResult{freshAttrs: attrs, epoch: epoch}
 }
 
 // --- Read path ---
@@ -279,15 +286,14 @@ func (b *cachedBackend) cachedAttrLookup(
 	key string,
 	fromInner func() (*backend.Attr, proto.FsError),
 ) (*backend.Attr, proto.FsError) {
-	cached, hit, pos := b.attr.get(key)
+	cached, hit, pos, stamp := b.attr.lookup(key)
 	if !hit {
 		return fromInner()
 	}
-	// Fast path: globally verified, this path already revalidated this epoch, or
-	// the path is currently delegated (recall-before-change guarantee makes a
-	// GetAttrIfChanged RTT redundant until the delegation is dropped).
-	if b.validity.globalState() == stateVerified ||
-		b.validity.isPathVerified(key) ||
+	// Fast path: the entry was fetched or revalidated in the current trust
+	// epoch, or the path is currently delegated (recall-before-change guarantee
+	// makes a GetAttrIfChanged RTT redundant until the delegation is dropped).
+	if b.validity.trusted(stamp) ||
 		(b.oracle != nil && b.oracle.IsDelegated(key)) {
 		if pos {
 			return cached, proto.FsError_FS_OK
@@ -309,7 +315,7 @@ func (b *cachedBackend) cachedAttrLookup(
 	case r.enoent:
 		return nil, proto.FsError_FS_ENOENT
 	case r.freshAttrs != nil:
-		b.attr.putPositive(key, r.freshAttrs)
+		b.attr.putPositiveAt(key, r.freshAttrs, r.epoch)
 		return r.freshAttrs, proto.FsError_FS_OK
 	default: // fallback: revalidation RPC itself failed
 		return fromInner()
@@ -325,11 +331,12 @@ func (b *cachedBackend) Stat(ctx context.Context, p string) (*backend.Attr, prot
 // statFromInner fetches attrs from inner and populates the attr cache.
 func (b *cachedBackend) statFromInner(ctx context.Context, p string) (*backend.Attr, proto.FsError) {
 	b.rec.CacheMissInc("attr")
+	epoch := b.validity.currentEpoch() // before the RPC (see validityTracker.currentEpoch)
 	a, st := b.Inner.Stat(ctx, p)
 	if st == proto.FsError_FS_OK && a != nil {
-		b.attr.putPositive(p, a)
+		b.attr.putPositiveAt(p, a, epoch)
 	} else if st == proto.FsError_FS_ENOENT {
-		b.attr.putNegative(p)
+		b.attr.putNegativeAt(p, epoch)
 	}
 	return a, st
 }
@@ -344,22 +351,22 @@ func (b *cachedBackend) Lookup(ctx context.Context, parent, name string) (*backe
 // lookupFromInner fetches from inner and populates the attr cache.
 func (b *cachedBackend) lookupFromInner(ctx context.Context, parent, name, full string) (*backend.Attr, proto.FsError) {
 	b.rec.CacheMissInc("attr")
+	epoch := b.validity.currentEpoch()
 	a, st := b.Inner.Lookup(ctx, parent, name)
 	if st == proto.FsError_FS_OK && a != nil {
-		b.attr.putPositive(full, a)
+		b.attr.putPositiveAt(full, a, epoch)
 	} else if st == proto.FsError_FS_ENOENT {
-		b.attr.putNegative(full)
+		b.attr.putNegativeAt(full, epoch)
 	}
 	return a, st
 }
 
 func (b *cachedBackend) ListDir(ctx context.Context, p string) ([]backend.DirEntryPlus, proto.FsError) {
-	if entries, hit := b.dir.get(p); hit {
-		// Gate on validity: revalidate the directory's own attr to check for
-		// freshness. Use the dir path as the revalidation key. A delegated path
-		// skips revalidation for the same reason as cachedAttrLookup.
-		if b.validity.globalState() == stateVerified ||
-			b.validity.isPathVerified(p) ||
+	if entries, hit, stamp := b.dir.lookup(p); hit {
+		// Gate on validity: a listing fetched or revalidated this epoch is
+		// trusted; otherwise revalidate the directory's own attr. A delegated
+		// path skips revalidation for the same reason as cachedAttrLookup.
+		if b.validity.trusted(stamp) ||
 			(b.oracle != nil && b.oracle.IsDelegated(p)) {
 			return plusFromEntries(entries), proto.FsError_FS_OK
 		}
@@ -398,6 +405,7 @@ func (b *cachedBackend) ListDir(ctx context.Context, p string) ([]backend.DirEnt
 // entries, and populates the dir cache.
 func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backend.DirEntryPlus, proto.FsError) {
 	b.rec.CacheMissInc("dir")
+	epoch := b.validity.currentEpoch()
 	entries, st := b.Inner.ListDir(ctx, p)
 	if st == proto.FsError_FS_OK {
 		// Prime the attr cache (standard positive TTL, same as Stat) from each
@@ -409,7 +417,7 @@ func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backe
 		for i, e := range entries {
 			stripped[i] = e.DirEntry
 			if e.Attr != nil {
-				b.attr.putPositive(joinPath(p, e.Name), e.Attr)
+				b.attr.putPositiveAt(joinPath(p, e.Name), e.Attr, epoch)
 			}
 			if e.XattrListed {
 				// Cache the names (empty == "no xattrs"), so the kernel's per-file
@@ -421,7 +429,7 @@ func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backe
 		// the attr cache only (one source of truth — duplicating them in the
 		// listing would drift on per-path invalidation), and the persisted gob
 		// format stays unchanged.
-		b.dir.put(p, stripped)
+		b.dir.putAt(p, stripped, epoch)
 	}
 	return entries, st
 }
@@ -457,26 +465,17 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 	if !ok {
 		return b.Inner.Read(ctx, fh, off, dest)
 	}
-	// Gate data reads on validity: if unverified (and neither the path has been
-	// revalidated this epoch nor a delegation grants skip authority), revalidate
-	// the file's attr first. A version change invalidates data chunks so the
-	// miss path below will refetch from inner.
-	if b.validity.globalState() != stateVerified &&
-		!b.validity.isPathVerified(ch.path) &&
-		(b.oracle == nil || !b.oracle.IsDelegated(ch.path)) {
-		cached, _, _ := b.attr.get(ch.path)
-		knownVersion := uint64(0)
-		if cached != nil {
-			knownVersion = cached.Version
-		}
-		r := b.revalidate(ctx, ch.path, knownVersion)
-		if r.enoent {
-			return 0, proto.FsError_FS_ENOENT
-		}
-		// On freshAttrs: revalidate already invalidated data chunks; the chunk
-		// lookup below will miss and fall through to inner — correct.
-		// On notModified / fallback: continue to existing chunk-loop path.
+	// Pin the file's trusted attrs (served from the attr cache when trusted
+	// this epoch, else one revalidation/stat). Cached chunks are served only if
+	// they were read under this exact Version, and a short (EOF) chunk only if
+	// it ends at this exact Size — so a missed invalidation can never surface
+	// stale bytes. Without a trusted attr (e.g. the path was unlinked while
+	// open) the cache is bypassed entirely.
+	cur, ast := b.Stat(ctx, ch.path)
+	if ast != proto.FsError_FS_OK || cur == nil {
+		return b.Inner.Read(ctx, ch.inner, off, dest)
 	}
+	ver, size := cur.Version, int64(cur.Size)
 	chunkSize := int64(b.cfg.ChunkSizeBytes)
 	// Decide once per FUSE read whether this is a sequential stream: if so, a
 	// miss over-reads a span of chunks in one sustained inner Read RPC instead
@@ -494,7 +493,14 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 			want = int(chunkSize) - insideOff
 		}
 		// Try cache first.
-		cached := b.data.get(ch.path, chunkIndex)
+		cached, cver := b.data.getV(ch.path, chunkIndex)
+		if cached != nil && (cver != ver ||
+			(int64(len(cached)) < chunkSize && chunkStart+int64(len(cached)) != size)) {
+			// Read under a different file version, or a short tail chunk that no
+			// longer marks EOF (the file grew): stale. Drop the path's chunks.
+			b.data.invalidatePath(ch.path)
+			cached = nil
+		}
 		if cached != nil {
 			if insideOff >= len(cached) {
 				// EOF mid-stream: insideOff is past the cached chunk's end
@@ -571,7 +577,7 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 			}
 			cbuf := make([]byte, ce-cs)
 			copy(cbuf, buf[cs:ce])
-			b.data.putGen(ch.path, chunkIndex+j, cbuf, spanGen)
+			b.data.putGen(ch.path, chunkIndex+j, cbuf, spanGen, ver)
 		}
 		// Chunks cached; wake any waiters so they serve from cache.
 		if finishSpan != nil {
@@ -626,6 +632,7 @@ func (b *cachedBackend) Access(ctx context.Context, p string, mode uint32) proto
 // immediate Lookup on the new link is a cache hit; nil attrs (server stat
 // failed) leave the entry invalidated so the next Stat refetches.
 func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*backend.Attr, proto.FsError) {
+	epoch := b.validity.currentEpoch()
 	a, st := b.Inner.Symlink(ctx, target, linkPath)
 	if st != proto.FsError_FS_OK {
 		return nil, st
@@ -636,7 +643,7 @@ func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*
 	b.attr.invalidate(linkPath)
 	b.access.invalidate(linkPath)
 	if a != nil {
-		b.attr.putPositive(linkPath, a)
+		b.attr.putPositiveAt(linkPath, a, epoch)
 	}
 	return a, proto.FsError_FS_OK
 }
@@ -726,6 +733,7 @@ func (b *cachedBackend) Open(ctx context.Context, p string, flags uint32) (backe
 
 func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
 	full := joinPath(parent, name)
+	epoch := b.validity.currentEpoch()
 	h, a, st := b.Inner.Create(ctx, parent, name, flags, mode)
 	if st != proto.FsError_FS_OK {
 		return nil, nil, st
@@ -745,7 +753,7 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 	// this path invalidates the getxattr cache, so this can't go stale.
 	b.getxattr.put(full, securityCapabilityXAttr, nil, proto.FsError_FS_ENO_XATTR)
 	if a != nil {
-		b.attr.putPositive(full, a)
+		b.attr.putPositiveAt(full, a, epoch)
 	}
 	return newCachedHandle(h, full), a, proto.FsError_FS_OK
 }
@@ -764,9 +772,7 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 		// Evicting here turned a 1 GB Finder copy into ~28k GetAttr RPCs (Linux
 		// hides it behind the kernel attr cache; FUSE-T does not). Release
 		// reconciles with the server's authoritative attrs.
-		if b.attr.bumpSize(ch.path, off+int64(n)) {
-			b.validity.markPathVerified(ch.path, b.validity.currentEpoch())
-		}
+		b.attr.bumpSize(ch.path, off+int64(n), b.validity.currentEpoch())
 	}
 	return n, proto.FsError_FS_OK
 }
@@ -798,9 +804,7 @@ func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off
 		// Same optimistic-update rationale as Write: allocation can grow the
 		// file, so bump the cached size and keep the entry verified rather than
 		// evicting it. Release reconciles with the server.
-		if b.attr.bumpSize(ch.path, int64(off+size)) {
-			b.validity.markPathVerified(ch.path, b.validity.currentEpoch())
-		}
+		b.attr.bumpSize(ch.path, int64(off+size), b.validity.currentEpoch())
 	}
 	return proto.FsError_FS_OK
 }
@@ -832,6 +836,7 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 // attr cache from the reply attrs (like Create); nil attrs (server stat
 // failed) just drop any negative-cached entry so the next Stat refetches.
 func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*backend.Attr, proto.FsError) {
+	epoch := b.validity.currentEpoch()
 	a, st := b.Inner.Mkdir(ctx, p, mode)
 	if st != proto.FsError_FS_OK {
 		return nil, st
@@ -842,7 +847,7 @@ func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*back
 	b.attr.invalidate(p) // drop any negative-cached entry for the just-created path
 	b.access.invalidate(p)
 	if a != nil {
-		b.attr.putPositive(p, a)
+		b.attr.putPositiveAt(p, a, epoch)
 	}
 	return a, proto.FsError_FS_OK
 }
@@ -859,7 +864,7 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	parent := pathParent(p)
 	b.dir.invalidate(parent)
 	b.attr.invalidate(parent) // Rmdir changes the parent's mtime
-	b.attr.putNegative(p)
+	b.attr.putNegativeAt(p, b.validity.currentEpoch())
 	return proto.FsError_FS_OK
 }
 
@@ -875,7 +880,7 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	parent := pathParent(p)
 	b.dir.invalidate(parent)
 	b.attr.invalidate(parent) // Unlink changes the parent's mtime
-	b.attr.putNegative(p)
+	b.attr.putNegativeAt(p, b.validity.currentEpoch())
 	return proto.FsError_FS_OK
 }
 
@@ -898,7 +903,7 @@ func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) pro
 	b.dir.invalidate(newParent)
 	b.attr.invalidate(oldParent) // Rename changes the mtime of both parent dirs
 	b.attr.invalidate(newParent)
-	b.attr.putNegative(oldPath)
+	b.attr.putNegativeAt(oldPath, b.validity.currentEpoch())
 	return proto.FsError_FS_OK
 }
 
@@ -911,6 +916,7 @@ func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) pro
 // times), so unlike the other mutation wrappers we still invalidate
 // conservatively rather than assuming nothing changed.
 func (b *cachedBackend) SetAttr(ctx context.Context, p string, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	epoch := b.validity.currentEpoch()
 	a, st := b.Inner.SetAttr(ctx, p, in)
 	// chmod/chown change the access decision; invalidate even on partial failure
 	// (the server applies size→mode→owner→times in order before stopping).
@@ -926,7 +932,7 @@ func (b *cachedBackend) SetAttr(ctx context.Context, p string, in backend.SetAtt
 		return nil, st
 	}
 	if a != nil {
-		b.attr.putPositive(p, a)
+		b.attr.putPositiveAt(p, a, epoch)
 	} else {
 		// Server omitted the final attrs: drop the stale entry so the next
 		// Stat refetches.

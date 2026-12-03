@@ -69,6 +69,11 @@ type BackendClient struct {
 	// writeDrainToWire — byte-identical to the pre-Task-10 behavior.
 	// Set via WithWriteDrain.
 	writeDrain WriteDrain
+
+	// writers indexes open coalescing handles by path so a Read/SetAttr can
+	// drain other fds' acked-but-buffered writes first (drainPathWriters).
+	writersMu sync.Mutex
+	writers   map[string]map[*walHandle]struct{}
 }
 
 // BackendOption customizes a BackendClient at construction.
@@ -703,6 +708,10 @@ const setAttrValidMask = backend.FATTR_MODE | backend.FATTR_UID | backend.FATTR_
 // trailing Stat. A nil Attr with proto.FsError_FS_OK means the server omitted the
 // attrs (its post-apply stat failed); callers fall back to Stat.
 func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	// ftruncate/futimens/chmod must not be overtaken by buffered writes that
+	// were acked earlier (a later flush would resurrect truncated bytes or
+	// bump mtime past the requested value).
+	b.drainPathWriters(path)
 	res, st := mutatePath(b, ctx, "SetAttr",
 		func(ctx context.Context, requestID string) (*proto.SetAttrReply, error) {
 			return b.client.Fs().SetAttr(ctx, &proto.SetAttrRequest{
@@ -823,6 +832,9 @@ func (b *BackendClient) Read(ctx context.Context, fh backend.FileHandle, off int
 	if h == nil {
 		return 0, proto.FsError_FS_EBADF
 	}
+	// Read-your-writes across fds: buffered small writes on this path were
+	// already acked to the kernel, so they must reach the server first.
+	b.drainPathWriters(h.path)
 	if h.readahead != nil {
 		n, full := h.readahead.Serve(dest, off)
 		if full {
@@ -1101,15 +1113,6 @@ func (b *BackendClient) Write(ctx context.Context, fh backend.FileHandle, off in
 	return b.streamingWrite(h, data, off, uuid.NewString())
 }
 
-// drainCoalescer drains any pending coalesced bytes on h to the wire.
-// This is only called for raw *grpcFileHandle paths (coalescing disabled);
-// walHandle handles its own coalescer drain via walHandle.drainCoalescer.
-// Since grpcFileHandle no longer owns a coalescer (Task 9b lift), this is a
-// no-op that exists as a safety guard for any non-walHandle paths.
-func (b *BackendClient) drainCoalescer(_ *grpcFileHandle) proto.FsError {
-	return proto.FsError_FS_OK
-}
-
 // Release closes the open file. Cancels lifeCtx first so any in-flight
 // prefetch goroutine bails out, WAITS for those goroutines to finish, then
 // handles coalescer drain + sticky write-back error (via walHandle.release when
@@ -1135,6 +1138,7 @@ func (b *BackendClient) Release(ctx context.Context, fh backend.FileHandle) prot
 	// there is no coalescer state to drain.
 	if wh := resolveWalHandle(fh); wh != nil {
 		wh.release()
+		b.unregisterWriter(wh)
 	}
 	// classFdOp: a duplicate Release of an already-closed fd is benign, so
 	// transient errors retry within the session; a session change makes the fd
@@ -1642,5 +1646,7 @@ func (b *BackendClient) newFileHandle(
 	cfg grpcclient.PerFileConfig,
 ) backend.FileHandle {
 	leaf := newGrpcFileHandle(client, volume, path, fd, flags, caller, ioTimeout, sessionID, epoch, cfg)
-	return newWalHandle(b, leaf, cfg.WriteCoalesceBytes, b.writeDrain)
+	wh := newWalHandle(b, leaf, cfg.WriteCoalesceBytes, b.writeDrain)
+	b.registerWriter(wh)
+	return wh
 }
