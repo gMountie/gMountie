@@ -57,6 +57,7 @@ import (
 	clientmetrics "go.gmountie.dev/gmountie/pkg/client/metrics"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverapp "go.gmountie.dev/gmountie/pkg/server"
+	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
@@ -350,6 +351,7 @@ func (s *WalE2ESuite) newScenarioCtx(extraOpts ...utils.TestOptions) (
 		utils.WithExistingVolume(volName, srcDir),
 		utils.WithSessionGracePeriod(5 * time.Second),
 		utils.WithServerAppContextOption(serverapp.WithWatermarkStore(wm)),
+		utils.WithDelegationPolicy(serverconfig.DelegationPolicySubtree),
 	}
 	opts = append(opts, extraOpts...)
 

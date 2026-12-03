@@ -405,6 +405,7 @@ func (m *SingleVolumeMounterImpl) startRecallGoroutine(mgr *delegation.Manager, 
 // exits when ctx is cancelled.
 func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delegation.Manager, volume string) {
 	backoff := time.Second
+	writeCachingOffLogged := false
 	for ctx.Err() == nil {
 		stream, err := m.client.Fs().Recall(ctx, waitForReady())
 		if err == nil {
@@ -416,11 +417,15 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 				if rerr != nil {
 					if status.Code(rerr) == codes.FailedPrecondition {
 						// The server runs with server.delegation.policy=off: it
-						// never grants delegations, so the WAL just writes
-						// through. Stop reopening the stream.
-						log.Log.Info("server has write caching disabled; WAL will write through",
-							zap.String("volume", volume))
-						return
+						// issues no grants, so the WAL writes through. Keep
+						// retrying at the capped backoff (the server may be
+						// reconfigured and restarted) but say so only once.
+						if !writeCachingOffLogged {
+							log.Log.Info("server has write caching disabled; WAL will write through",
+								zap.String("volume", volume))
+							writeCachingOffLogged = true
+						}
+						backoff = 30 * time.Second
 					}
 					break
 				}

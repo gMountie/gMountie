@@ -128,7 +128,11 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 		arbiter *delegation.Arbiter
 		onReap  func(string)
 	)
-	if policy := cfg.Server.Delegation.Policy; policy != "" && policy != config.DelegationPolicyOff {
+	if policy := cfg.Server.Delegation.Policy; policy == "" || policy == config.DelegationPolicyOff {
+		if o.watermarkStore != nil {
+			log.Log.Warn("WithWatermarkStore ignored: server.delegation.policy is off (write caching disabled)")
+		}
+	} else {
 		// Resolve the watermark store first: the arbiter needs it at
 		// construction time (to call RevokeGen on handoff). Use the injected
 		// impl if provided, otherwise open the default embedded bbolt at

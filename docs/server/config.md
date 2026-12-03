@@ -134,6 +134,11 @@ The `server.delegation` block controls the server side of client write caching
 |---------|--------|---------|-------------|
 | policy  | string | off     | `off`: no write delegations; the watermark DB is not opened and the `Apply`/`Recall` RPCs are refused, so WAL-enabled clients write through. `exclusive`: grant only to a **sole** writer — refused while another mount is attached to the volume; a newcomer recalls the holder. `subtree`: experimental multi-writer mode — per-subtree grants with recall on contention. |
 
+`exclusive` detects other mounts by their cache-invalidation (Subscribe)
+stream, which every mount opens unless its cache or `cache.subscribe_enabled`
+is off. A mount without one is not seen by the grant check, but it is still
+protected: its first contending operation recalls the holder.
+
 Write caching is experimental; leave `policy: off` unless you are testing it.
 With `exclusive` or `subtree`, keep the server state directory (`watermark.db`)
 on persistent storage.

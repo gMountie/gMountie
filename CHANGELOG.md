@@ -6,7 +6,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 
 ### ⚠ Breaking changes
 
-- **Server write caching is off by default.** New `server.delegation.policy` (`off` | `exclusive` | `subtree`, default `off`). With `off` the server issues no write delegations, does not open `watermark.db`, and refuses `Apply`/`Recall` — WAL-enabled clients write through (and stop reopening the Recall stream). Set `exclusive` (single writer: no grant while another mount is attached) or `subtree` (previous behaviour, experimental multi-writer) to enable it.
+- **Server write caching is off by default.** New `server.delegation.policy` (`off` | `exclusive` | `subtree`, default `off`). With `off` the server issues no write delegations, does not open `watermark.db`, and refuses `Apply`/`Recall` — WAL-enabled clients write through (and stop reopening the Recall stream). Set `exclusive` (single writer: no grant while another mount is attached) or `subtree` (previous behaviour, experimental multi-writer) to enable it. A WAL client that still holds unflushed ops from before the switch keeps them (retried, never dropped) until the server enables a policy again — unmount WAL clients before switching a server to `off`.
 
 ## [v0.29.0-alpha.1] — 2026-12-03
 
