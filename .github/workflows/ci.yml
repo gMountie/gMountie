@@ -111,7 +111,7 @@ jobs:
       - name: check test coverage
         # Intentionally badge-only: no coverage threshold is enforced (no
         # .testcoverage.yml); revisit once a meaningful floor is agreed.
-        uses: vladopajic/go-test-coverage@a93b868a4cbcbf18dc3781650fad241f0020e609 # v2.18.8
+        uses: vladopajic/go-test-coverage@ea9375dbb658d88563d407afcf2a02463c81edea # v2.23.1
         with:
           profile: coverage.out
           local-prefix: go.gmountie.dev/gmountie
