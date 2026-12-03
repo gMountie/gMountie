@@ -7,7 +7,7 @@ description: What's shipped, what's in flight, what's planned. Phase ordering an
 
 # Roadmap
 
-**Status / last refreshed:** 2026-06-09
+**Status / last refreshed:** 2026-12-03 — OSS is the sole focus (the hosted offering is dormant; its extension seams are kept).
 
 **Legend:**
 - **Done** — shipped; see linked design docs for the implementation record.
@@ -155,12 +155,12 @@ See [Caching & Consistency](design/caching-and-consistency.md) for the design, c
 **Follow-on perf work (shipped after the spec was written):**
 - **Cache-fsync reduction** — batch fsync strategy to reduce the per-write fsync overhead on the persistent cache.
 - **`WriteAndFlush` fused writes** — coalesces write + flush into a single RPC to reduce WAN round-trips on write-heavy workloads.
-- **WAN writeback-cache opt-in** — opt-in write-back mode for single-writer workloads over high-latency links, with documented consistency limitations.
+- **WAN writeback-cache opt-in** — opt-in kernel writeback (`fuse.writeback_cache`) for single-writer workloads over high-latency links, with documented consistency limitations.
 - **`Utimens` RPC** — added to support accurate mtime preservation on writeback paths. *(Later folded into the single-RPC `SetAttr` in protocol v-next.)*
-- **Continuous perf tracking via Bencher** — release-gated benchmark series running on the self-hosted VM runner; LAN and WAN (netem) profiles; alert-only. See [Performance § Bencher](design/performance.md).
+- **Continuous perf tracking via Bencher** — opt-in per release (`run_perf`) on the self-hosted runner; LAN and WAN (netem) profiles; alert-only. See [Performance § Bencher](design/performance.md).
 
 **Out of scope (still deferred):**
-- Write-back caching in general (the opt-in above covers a narrow single-writer case; the general case remains deferred).
+- General multi-writer write-back caching. A client WAL with subtree delegation exists but is **experimental and off by default** (`wal.enabled`); the plan is a supported single-writer mode first — see "In progress" below.
 - Shared cache across multiple client processes (desktop UI scope, separate repo).
 - Encrypted cache at rest.
 - Cache pre-warming / explicit prefetch APIs.
@@ -217,7 +217,7 @@ compose hygiene, keyless release signing + SBOMs).
 4. **Goreleaser.** SBOM generation, cosign signing for the server binary and Docker image, `-trimpath` / `-buildvcs=true`.
 
 **Out of scope:**
-- macOS / Windows server builds (Linux-only server; the macOS client CLI cross-compiles via CGO_ENABLED=0).
+- macOS / Windows server builds (Linux-only server; the macOS client is built with cgo on a macOS runner — it can't be cross-compiled, see `.goreleaser.yaml`).
 - Kubernetes operator.
 - Desktop release artifacts — separate desktop repo.
 
@@ -276,7 +276,25 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
 - **Server TLS leaf live-reload** (v0.15) — cert rotation without restart on both listeners; see [Security & Transport](design/security-and-transport.md).
 - **Resilient mount retry** (v0.16) — transient FS-RPC failures retry within `rpc.retry_window` (default 60 s) with fresh per-attempt deadlines and a session-change guard; `server.session.grace_period` configurable (default 60 s, must stay ≥ the client window).
 - **`get.gmountie.dev` install script** (v0.16) — `curl | sh` installer published from `website/static/install.sh`; see [Operations & Packaging](design/operations-and-packaging.md).
+- **Client re-architecture** (#167) — layered `backend.FileSystemBackend` stack (identity → observer → WAL → cache → transport) composed in `mount/compose.go`; go-fuse and cgofuse adapters share it.
+- **macOS: FUSE-T (incl. FSKit) and macFUSE** (v0.23–v0.25), Finder-copy fixes (xattr flag translation, #171).
+- **WAN metadata wins** (v0.21–v0.25) — connection pool (`rpc.connections`), `CAP_HANDLE_KILLPRIV_V2`, xattr-names priming, Access-RPC flood removal, npm metadata-storm fix.
+- **`--set key=value` / `GMOUNTIE_<KEY>` config overrides** (v0.28, #177).
+- **Write caching (WAL + subtree delegation)** (v0.26–v0.28, #181, #182) — **experimental, default off**. See [Delegation & Recall](design/delegation-recall.md).
+- **Default-cache stale-data fixes + server hardening** (2026-12) — trust epochs, version-checked chunks, delete/rename push fix, coalescer drain; bounded argon2, root-safe mapping defaults, session/fd caps. See CHANGELOG.
 - **Session reclaim across server restarts** — client transparently reopens open files against the new server session after a `serve` restart (no external DB), gated on a per-process **boot epoch** (`boot_epoch` on `SessionCreateReply`) so it reclaims only on a true restart and fails cleanly on a same-process session reap — preserving the resilient-retry "fail cleanly past grace" contract. Sanitized reopen flags guard against truncation; `classFdOp` self-heals within `rpc.retry_window`. See [Reliability & Recovery](design/reliability-and-recovery.md). Byte-range lock re-assertion and recovery of unlinked-but-open files deferred (Design B).
+
+---
+
+## In progress / next (2026-12)
+
+- **Write caching: supported single-writer mode** — server `delegation.policy: off | exclusive | subtree`, grant lifetime tied to the client WAL (dormant/reclaim, persisted grant table), bounded WAL resources, and a model-checked torture harness as the release gate. `wal.enabled` stays off until that gate passes.
+- **Known follow-ups from the 2026-12 review** (tracked, not scheduled):
+  - Delete/rename push events each run an O(cache) subtree scan on the subscriber goroutine (a peer's large `rm -rf` is deletes × cache size).
+  - Locally written files keep their pre-write attr version, so their cached chunks drop at the first server refresh; `WriteAndFlush.FinalAttr` could re-prime instead.
+  - The transport readahead ring (cache **off** only) is not invalidated by local writes.
+  - Server: `ReadDir` materializes the whole directory before streaming; Subscribe runs one identity-bound `Access` per event per subscriber; per-IP login rate limit (the global verification bound exists).
+  - go-fuse 2.10 → 2.12 bump (needs a FUSE-tested PR); Go 1.27.
 
 ---
 
@@ -296,7 +314,7 @@ The readahead engine now serves partial/cross-chunk sub-ranges and retains the u
 
 A both-layers measurement of a real `cp -a` and a real `npm install` through a cached mount (harness: `test/e2e/fs/copy_chatter_test.go`, gated by `GMOUNTIE_CHATTER_MEASURE`) found the metadata chatter on a bulk create is **not** getxattr — the kernel's per-file `security.capability` probe (≈1/file; 1620 on the cp, 2068 on the npm install) is **fully absorbed** to zero `GetXAttr` RPCs by the `Create`-time negative priming + `CAP_HANDLE_KILLPRIV_V2` (see [caching § 2.3](design/caching-and-consistency.md)). The remaining reducible round-trip is **one negative `LOOKUP` per newly-created file** — the kernel's pre-`Create` existence check (≈1873 ENOENT lookups in the npm-install run). The negative cache can't absorb a first-time lookup of a never-seen path.
 
-The lever: after the client creates a directory empty via `Mkdir` (or fully enumerates it via `ReadDir`), mark it **complete** and serve a lookup of any absent child as a local ENOENT instead of an RPC — eliminating the per-new-file lookup on `cp -a`, `tar -x`, and especially `npm install` over a high-RTT link. Deferred (not built): it adds negative-serving logic to the Subscribe/validity coherence machinery (the completeness flag must clear wherever a dir listing is invalidated, and stay correct under WAL on and off), so it wants a deliberate, well-tested implementation pass rather than a speculative one. `SetAttr` is the other large copy-time cost (`cp -a`'s per-file chmod+utimes) but is out of scope here — it is what the WAL batches.
+The lever: after the client creates a directory empty via `Mkdir` (or fully enumerates it via `ReadDir`), mark it **complete** and serve a lookup of any absent child as a local ENOENT instead of an RPC — eliminating the per-new-file lookup on `cp -a`, `tar -x`, and especially `npm install` over a high-RTT link. Deferred (not built): it adds negative-serving logic to the Subscribe/trust-epoch coherence machinery (the completeness flag must clear wherever a dir listing is invalidated, and stay correct under WAL on and off), so it wants a deliberate, well-tested implementation pass rather than a speculative one. `SetAttr` is the other large copy-time cost (`cp -a`'s per-file chmod+utimes) but is out of scope here — it is what the WAL batches.
 
 ---
 

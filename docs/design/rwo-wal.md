@@ -1,6 +1,6 @@
 # RWO Lease + On-Disk WAL
 
-**Status:** Paused — design recorded for when the feature resumes.
+**Status:** Superseded by [delegation-recall.md](delegation-recall.md) (the shipped WAL + delegation design). Kept for the access-mode lease rationale.
 **Last updated:** 2026-06-22
 
 The RWO lease and WAL feature is on the roadmap but not currently being
@@ -56,8 +56,8 @@ is what makes deferral safe. A rejected mount either fails fast or waits for the
 holder to release or be reaped (implementation choice left for when the feature
 resumes).
 
-This aligns with the cloud volume model: ZFS-LocalPV volumes are node-local
-RWO by nature, so the fast path is the common case there.
+This aligns with node-local block storage (e.g. a ZFS or local-path PV),
+which is RWO by nature, so the fast path is the common case there.
 
 ---
 

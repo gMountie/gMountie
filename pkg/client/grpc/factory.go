@@ -265,7 +265,7 @@ func NewClientFromConfig(cfg *config.Config) (Client, error) {
 
 // ListVolumes lists the volumes the caller may mount, over a PRE-SESSION
 // VolumeService.List call (no session handshake). This works against both a full
-// data server and the cloud resolver (mount.<domain>), which implements only
+// data server and a referral-only resolver endpoint, which implements only
 // VolumeService — there is no SessionService to handshake against there. The
 // caller is authenticated per-RPC by the mTLS client cert or basic-auth creds
 // the unconnected client wires onto the dial, so no session_id is needed to list.

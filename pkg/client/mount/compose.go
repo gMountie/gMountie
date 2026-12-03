@@ -8,8 +8,8 @@ import (
 
 // layerPos orders backend layers from outermost (closest to FUSE) to innermost
 // (the transport leaf). Layers declare a NAMED position; the stack cannot be
-// misordered by an index. The writeBatcher/WAL slot (posWritePath) is reserved
-// and unused today.
+// misordered by an index. posWAL and posWritePath are filled only when the
+// experimental WAL is enabled (wal.enabled).
 type layerPos int
 
 const (
@@ -17,7 +17,7 @@ const (
 	posObserver                  // metrics / tracing / audit
 	posWAL                       // WAL layer — base ⊕ pending read-your-own-writes, OUTER of cache
 	posCache                     // read/attr/dir/data cache
-	posWritePath                 // writeBatcher slot (reserved; empty now)
+	posWritePath                 // delegation write-path hook (WAL only)
 	posTransport                 // the gRPC leaf — innermost, always present
 )
 

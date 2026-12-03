@@ -364,8 +364,8 @@ task perf:diff BEFORE=perf-out/before.txt AFTER=perf-out/after.txt
 | `perf:bench:tcp` | loopback TCP (`GMOUNTIE_BENCH_TCP=1`) | Real socket; netem shaping bites here |
 | `perf:bench:cache` | in-process bufconn with cache on | `GMOUNTIE_BENCH_CACHE=1` |
 
-The harness requires Linux + FUSE3 (`/dev/fuse`). Use the kubevirt VM at
-`192.168.11.11` in sandboxed environments. Set `GMOUNTIE_BENCH_VERBOSE=1` to
+The harness requires Linux + FUSE3 (`/dev/fuse`) — any Linux host or VM where
+FUSE mounts work (GitHub-hosted runners qualify). Set `GMOUNTIE_BENCH_VERBOSE=1` to
 restore gMountie's zap logger output (silenced by default so the output stream
 stays `benchstat`-parseable).
 
@@ -503,7 +503,7 @@ matching no live measure is a hard error.
 task perf:bmf:build
 
 # Full run: substrate probe + lan/wan bench passes + BMF emission
-# Requires FUSE + tc (use the kubevirt VM or a Linux host with /dev/fuse).
+# Requires FUSE + tc (a Linux host or VM with /dev/fuse).
 task perf:ci
 
 # Upload to Bencher instead of writing report.bmf.json locally:

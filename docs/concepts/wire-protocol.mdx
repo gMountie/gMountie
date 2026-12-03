@@ -10,11 +10,11 @@ description: How gMountie talks. Five gRPC services over HTTP/2, with optional s
 
 ## The five services
 
-The protocol lives under `api/proto/`. Five application-level gRPC services share one TCP connection (HTTP/2 multiplexes them):
+The protocol lives under `api/proto/`. Five application-level gRPC services are multiplexed over HTTP/2 on a small pool of TCP connections (`rpc.connections`, default 4 — streaming reads and writes are spread across them):
 
 | Service     | What it carries                                              | Examples                                         |
 | ----------- | ------------------------------------------------------------ | ------------------------------------------------ |
-| **fs**      | Metadata — directory and inode-level ops, plus push invalidations. | `GetAttr`, `SetAttr`, `ReadDir`, `Mkdir`, `Rename`, `Unlink`, `Subscribe` (push invalidations) |
+| **fs**      | Metadata — directory and inode-level ops, plus push invalidations. | `GetAttr`, `SetAttr`, `ReadDir`, `Mkdir`, `Rename`, `Unlink`, `Subscribe` (push invalidations), `Recall`/`Apply` (experimental write caching) |
 | **file**    | File data — streaming reads and writes.                      | `Open`, `Read`, `Write`, `Release`, `Flush`      |
 | **volume**  | Discovery — what volumes does this server expose?            | `List`, `Resolve`                                |
 | **session** | Connection-level session lifecycle and liveness.            | `Create`, `Resume`, `Keepalive`                  |
