@@ -4,6 +4,54 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 
 ## Unreleased
 
+### ⚠ Breaking changes
+
+- **Default identity mapping is no longer root.** A volume with no `mapping` block (or a `squash` block without `uid`/`gid`) now squashes to nobody (`65534`) instead of `uid 0`/`gid 0`. Mapping clients to root — `squash` to 0, or any `static` user with an omitted/zero `uid`/`gid` — is refused at startup unless the mapping sets `allow_root: true`. On a server running as root the old default gave every authenticated client root on the volume.
+- **Client cache format v3.** Cached chunks now record the server attr version they were read under; existing disk caches are wiped on first open.
+- **Wire (from #182, server-first upgrade):** `RecallAck` gained `done`/`fserr` (abort signalling) and the server arbitrates reads and `Apply` against delegations. Upgrade servers before clients.
+- **Compose requires an explicit image tag.** `GMOUNTIE_IMAGE_TAG` has no `latest` default anymore (only stable releases move `latest`, so it pointed at an old build).
+
+### Fixes — client cache (default on)
+
+- **Deletes and renames now invalidate other clients.** The server's per-subscriber access filter checked existence of the already-removed path, so every delete and rename event was dropped and peers served removed entries until the attr TTL expired.
+- **Reconnects and remounts no longer trust stale cache.** The first Subscribe heartbeat used to mark the whole cache trusted — including a previous mount's disk tier and entries cached before a stream drop. Trust is now per entry (trust epochs); entries from before a stream transition revalidate once.
+- **Chunks are version-checked.** Each cached chunk records the attr version it was read under and is served only while that version is current; a short tail chunk only marks EOF if it ends at the current size (fixes stale EOF after extending writes).
+- **Rename-over (atomic save) no longer serves the replaced file** from the disk tier after memory eviction.
+- **Read-your-writes across fds and correct `ftruncate`/`futimens` ordering.** Small coalesced writes are acknowledged before reaching the server; reads and `SetAttr` on the path now flush them first (no extra RPCs — `cp -a` RPC counts are unchanged, and its preserved mtime is no longer clobbered by a later flush).
+- Stale re-insert of a chunk sampled before a concurrent invalidation (memory tier) closed; cache directory and chunk files are now private to the user (0700/0600).
+- The server sends a heartbeat as soon as a subscription is registered, so a fresh mount trusts its cache within one RTT (npm install: ~2000 fewer revalidation RPCs).
+
+### Fixes — server hardening
+
+- **Login floods are bounded.** argon2id verification (pre-authentication) runs in a bounded number of slots; excess attempts get `Unavailable`. Unknown usernames cost the same as wrong passwords (no timing oracle).
+- **Sessions that never attach a Keepalive are reaped** after the grace period; a stale stream's late close can no longer reap a live session. New `server.session.max_open_files` (default 16384) caps fds per session (`EMFILE`).
+- **ACL reload ends the sessions of deleted basic-auth users** (they kept working under `default_allow: true`).
+- Metric volume labels are limited to configured volumes (`_unknown` otherwise). `gmountie serve -v` now enables debug logging.
+
+### Maintenance
+
+- Go 1.26.11, grpc 1.85, protobuf 1.36.12, `golang.org/x/*` updates (clears all govulncheck findings); Alpine 3.24 base image; go-task no longer a module dependency.
+- The post-release perf run is opt-in (`run_perf` input on the release workflow).
+- CI runs the identity-enforcement tests as root (`test-root` job).
+
+## [v0.21.0-alpha.0 … v0.28.0-alpha.0] — 2026-06-18 … 2026-06-26
+
+### Headline features
+
+- **Write caching (experimental, default off).** Client write-ahead log with subtree write-delegation and server-mediated recall (`Recall` stream, `Apply` RPC, per-`wal_epoch` dedup watermark and generation fence). Gated behind `wal.enabled` (default `false`) — not yet recommended; see [Delegation & Recall](design/delegation-recall.md).
+- **`--set key=value` config overrides** on `mount`/`ls`, plus `GMOUNTIE_<KEY>` env overrides for every client config key (struct-derived, validated).
+- **macOS client:** cgofuse adapter for FUSE-T (incl. the FSKit backend, auto-selected on capable Macs), go-fuse for macFUSE, `fuse.auto_xattr`, and macOS→Linux xattr flag translation (Finder copies work).
+- **WAN performance:** `rpc.connections` gRPC connection pool (default 4), `CAP_HANDLE_KILLPRIV_V2` (`fuse.handle_kill_priv`, default on), xattr-names priming from directory listings, the Access-RPC flood removed (`default_permissions` + access cache), and the npm-over-WAN metadata storm fixed.
+- **Observability:** client metrics via `GMOUNTIE_METRICS_ADDR`; server counters for session reaps by reason, auth/authz denials, TLS reload failures; deeper `/readyz`.
+- `--rpc-timeout-meta` / `--rpc-timeout-io` flags and a self-diagnosing mount-endpoint timeout.
+
+### Fixes
+
+- Async disk-persist could resurrect invalidated chunks (#141); rename now invalidates the whole subtree (#159); executables on a mount can be run (`__FMODE_EXEC` stripped).
+- Chart: Gateway API exposure, config-merge fix, PVC sub-path, optional state PVC.
+
+## [v0.17.0-alpha.0 … v0.20.0-alpha.0] — 2026-06-10 … 2026-06-14
+
 ### Headline features
 
 - **Client certificate auto-renewal.** An opt-in `renew.*` config block (or a
@@ -34,7 +82,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 - **`gmountie status` shows session health (no more zombie "active" mounts).** When a mount's session could no longer authenticate (revoked/expired cert), every FS op returned `Permission denied` while `status` still reported the mount `active`. The running mount now heartbeats its session-liveness into its on-disk record, and `status` adds a `STATUS` column: `active`, `degraded` (process alive but session locked out / reconnecting), or `stale` (heartbeat stopped — daemon wedged). Old records with no heartbeat read as `active`.
 - **`gmountie unmount` is now idempotent and honest about busy mounts.** A busy unmount (open files under the mount) used to wait 10 s and then fail with `rc=1` even though the lazy detach succeeded, and a second `unmount` of an already-detached path failed with `rc=1` (`not mounted`). Unmount now succeeds (`rc=0`) as soon as the mountpoint detaches — reporting that a background process is still draining open files — and treats an already-unmounted path as success. Only a mount still attached after the timeout is an error.
 - **`gmountie mount --daemon` reports the real failure reason.** A background mount that failed on a local condition (e.g. the cache lock when the volume is already mounted) surfaced only as a generic `daemon child exited before signalling mount ready` timeout, with the real cause buried in `mount-daemon.log`. The child now sends its actual error up the ready pipe so the parent prints it directly; re-mounting an already-mounted path also fails fast with a clear message before any certificate is minted.
-- **`GMOUNTIE_FUSE_*` environment variables were silently ignored.** `GMOUNTIE_FUSE_ATTR_TIMEOUT_SECS`, `GMOUNTIE_FUSE_ENTRY_TIMEOUT_SECS`, `GMOUNTIE_FUSE_DEBUG`, and `GMOUNTIE_FUSE_DIRECT_MOUNT` had no Viper env-mirror registration, so setting them had no effect. Fixed; all four are now wired and honoured.
+- **`GMOUNTIE_FUSE_*` environment variables were silently ignored** (no Viper env-mirror registration). Fixed. *(Since v0.28 every client key is overridable as `GMOUNTIE_<KEY>`, e.g. `GMOUNTIE_FUSE_ATTR_TIMEOUT=2s`; the `*_SECS` names are gone.)*
 
 - **fd reap race eliminated.** A grace-expiry reap, revocation, or `Release` RPC could call `File.Release()` while a `Read`/`Write`/`CopyFileRange` handler was mid-`pread`/`pwrite` on the same fd — `EBADF` at best, fd-number reuse reading the wrong file at worst. `FileEntry` now carries an atomic refcount: the fd table holds one ref, each in-flight op holds one, and the underlying file closes only when the last ref drops. Removing an entry from the table is still immediate (so the open-files metric and the fd slot are freed promptly); only the `os.File.Close` is deferred.
 - **`WaitForReady` on streaming Read/Write.** A server restart or transient network drop no longer burns the retry window: the stream-open call parks and waits for the connection to come back instead of returning `Unavailable` immediately.
@@ -45,7 +93,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 ### Improvements
 
 - **`NewClient` readahead defaults fixed (library importers).** `NewClient` was populating `PerFileConfig` with hard-coded constants that were 16× smaller than the config defaults for `ReadaheadChunkBytes` and used 1 instead of 4 for `ReadaheadWindow`. Any `pkg/client` importer that relied on `NewClient` without explicit overrides got readahead that never fires in practice (1 MiB chunk at 3-read threshold → effective prefetch for sustained sequential reads, but only if the workload happened to exceed those constants) and a window that stalled the pipeline at one in-flight chunk. Now `NewClient` reads from the same `config.Default*` constants that the CLI uses.
-- **Configurable FUSE attr/entry timeout knobs; `GMOUNTIE_FUSE_*` env vars fixed.** `fuse.attr_timeout` and `fuse.entry_timeout` are now settable (env `GMOUNTIE_FUSE_ATTR_TIMEOUT_SECS` / `GMOUNTIE_FUSE_ENTRY_TIMEOUT_SECS`; config `fuse.attr_timeout` / `fuse.entry_timeout`; default 5 s). All `GMOUNTIE_FUSE_*` environment variables were silently ignored due to a missing env-mirror registration in the Viper setup — `fuse.attr_timeout`, `fuse.entry_timeout`, `fuse.debug`, and `fuse.direct_mount` were all unreachable via env vars. Fixed.
+- **Configurable FUSE attr/entry timeout knobs.** `fuse.attr_timeout` and `fuse.entry_timeout` are settable (default now 1 s).
 - **WAN throughput: deeper default readahead window + pinned gRPC flow-control windows.** The default `rpc.readahead_window` is raised 4 → 16: a shallow window stutters under WAN RTT (the throughput investigation measured a window of 4 reaching only ~71% of a 100 Mbit / 50 ms link vs ~82% at 16), and 16 × 1 MiB in flight per sequential reader is harmless on LAN. Two new knobs, `rpc.initial_conn_window_bytes` (default 16 MiB) and `rpc.initial_stream_window_bytes` (default 8 MiB), pin the gRPC HTTP/2 connection- and stream-level flow-control windows so a single connection can fill a high-bandwidth-delay link that gRPC's BDP autotuner under-serves (a 1 Gbit / 50 ms single stream measured ~36 vs ~52 MiB/s raw TCP; pinning lifted it +31% and left a 100 Mbit link unchanged). Set both to `0` to restore gRPC BDP autotuning; setting either one nonzero disables autotuning globally, so set the two together.
 - **Readahead partial-prefix serve; tail-only live fetch.** A FUSE read whose leading bytes are covered by warm prefetch chunks no longer discards that work: the covered prefix is served from cache and only the uncovered tail is fetched live, keeping the FUSE read result full-length (a short read signals EOF to the kernel). The Observe call is issued once for the combined cache+live extent so the sequential detector advances correctly and in-flight chunks overlapping the live tail are evicted cleanly.
 

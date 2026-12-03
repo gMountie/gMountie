@@ -49,7 +49,7 @@ The `server` section configures the core server settings:
 | subscribe\_heartbeat\_interval  | duration | 10s          | How often the event bus emits a HEARTBEAT to each live subscriber                            |
 
 The inbound message-size cap lives under
-[`server.grpc.limits.max_recv_message_size`](#grpc-behavior-and-limits)
+[`server.grpc.limits.max_recv_message_size`](#grpc)
 (default 16 MiB) — the legacy top-level `max_message_bytes` and the
 deprecated `metrics_addr` keys were removed. The ops HTTP server address is
 [`server.ops.addr`](#ops-endpoints). (`plain_metrics_addr` above is

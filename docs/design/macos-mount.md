@@ -72,7 +72,7 @@ Mount options are provider-specific:
   passed as a bare string in `MountOptions.Options`.
 - `auto_xattr` / `noappledouble` — macOS xattr handling, toggled by
   `fuse.auto_xattr` (default **true** = `auto_xattr`). See
-  [Finder copies and macOS xattrs](#finder-copies-and-macos-xattrs-auto_xattr)
+  [Finder copies and macOS xattrs](#finder-copies-and-macos-xattrs-setxattr-flag-translation)
   below. On FUSE-T, `noappledouble` is always passed (it suppresses `._*`/
   `.DS_Store` chatter; FUSE-T stores xattrs in its NFS/FSKit backend regardless).
 - Write sizing — the negotiated `maxWrite` must be passed through, or the kernel

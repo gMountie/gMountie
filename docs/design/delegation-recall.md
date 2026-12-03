@@ -1,6 +1,7 @@
 # Write Delegation and Recall
 
-**Status:** Phase 1 (delegation + recall coherence layer) shipped (2026-06-23). Phase 2 (WAL + deferred writes) shipped (2026-06-24). Handoff-correctness hardening shipped (2026-07-02). Read-path recall, transient-halt retry, and RecallAck abort signalling shipped (2026-07-03).
+**Status:** **Experimental, off by default** — the client side is gated behind `wal.enabled` (default `false`) and is not yet recommended: known issues remain around long disconnects, server restarts and multiple writers (see the [roadmap](../roadmap.md)). A supported single-writer mode is in progress.
+Phase 1 (delegation + recall coherence layer) shipped (2026-06-23). Phase 2 (WAL + deferred writes) shipped (2026-06-24). Handoff-correctness hardening shipped (2026-07-02). Read-path recall, transient-halt retry, and RecallAck abort signalling shipped (2026-07-03).
 **Last updated:** 2026-07-03
 
 This document covers gMountie's write-delegation and recall system: how clients
@@ -72,7 +73,7 @@ already sending — no extra RTT, no mount-time capability handshake.
 
 **Alone but scattered:** the LCA of "everywhere" is the mount root. The
 delegation coarsens to a single root-level grant and batching works fine.
-Locality is irrelevant when alone — the common cloud case (one client, one
+Locality is irrelevant when alone — the common case (one client, one
 volume).
 
 **Contended everywhere:** recalls fire constantly; the delegation cannot stick;
@@ -375,9 +376,9 @@ Three durable concepts:
 `{watermark, revoked_gens}` per `(identity, volume)`. The interface is injected
 via the `server.New(cfg, ...Option)` extensibility seam (`WithWatermarkStore`).
 The default impl is embedded bbolt (self-contained OSS binary; file on the
-server's local disk or the cloud's persistent volume; restart-safe). The cloud
-can inject a centralized (e.g. Postgres) impl through the same Option without
-forking; single-node is sufficient today.
+server's local disk or a persistent volume; restart-safe). An embedding
+application can inject a centralized (e.g. Postgres) impl through the same
+Option without forking; single-node is sufficient today.
 
 **Flush = a pipelined batch with one commit point.** A flush is a
 **client-streaming RPC**: `RpcFs.Apply(stream WalOp) returns (ApplyAck)`. The
@@ -636,5 +637,5 @@ the same fail-closed barrier).
 - **Mount-time negotiation.** No capability handshake. The client piggybacks
   delegation requests; a server that does not support them ignores the field.
 - **Multi-replica HA for the watermark store.** Designed-for via the
-  `WatermarkStore` interface and `WithWatermarkStore` option seam; built in the
-  cloud's Postgres impl, not the OSS default (bbolt).
+  `WatermarkStore` interface and `WithWatermarkStore` option seam; an embedder
+  supplies a shared impl, the OSS default (bbolt) is single-node.

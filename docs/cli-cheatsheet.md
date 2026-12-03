@@ -67,6 +67,9 @@ CLI flags override the corresponding fields in the client config. With `-c`, any
 | `--daemon`          |       | `false`          | Detach after mount is ready. Logs go to `$XDG_STATE_HOME/gmountie/mount-daemon.log`. |
 | `--raw-ids`         |       | `false`          | Expose the server's raw uid/gid on file metadata, instead of mapping to the local user. Useful for backups and admin tooling. |
 | `--profile`         | `-P`  | _(none)_         | Mount a saved profile from `~/.config/gmountie/profiles/`. Mutually exclusive with `--config`. |
+| `--set`             |       | _(none)_         | Override any config value, repeatable: `--set cache.enabled=false --set fuse.attr_timeout=5s`. Highest precedence. |
+| `--rpc-timeout-meta` |      | _(config)_       | Per-attempt deadline for metadata RPCs (incl. connect/resolve; overrides `rpc.timeout_meta`). |
+| `--rpc-timeout-io`  |       | _(config)_       | Per-attempt deadline for data RPCs (overrides `rpc.timeout_io`). |
 
 **Password resolution order** (first non-empty wins): `--password` flag → `auth.password_command` → `auth.password_file` / `$GMOUNTIE_AUTH_PASSWORD_FILE` → `auth.password` (inline) → `$GMOUNTIE_AUTH_PASSWORD` → interactive no-echo prompt.
 
@@ -221,8 +224,10 @@ gmountie unmount /mnt/shared
 | `GMOUNTIE_AUTH_PASSWORD_FILE`  | Path to a 0600 password file — fallback when `auth.password_file` is not set in config.     |
 | `GMOUNTIE_CREDENTIALS`         | Base64-encoded single-blob mount credential (cert/key/CA/endpoint) — fallback when `--credentials` is not given. Used by `mount` and `ls`. |
 | `GMOUNTIE_PPROF_ADDR`          | If set (e.g. `127.0.0.1:6060`), the client serves `/debug/pprof/` on that address.         |
+| `GMOUNTIE_METRICS_ADDR`        | If set (e.g. `127.0.0.1:9101`), the client serves Prometheus `/metrics` on that address.    |
+| `GMOUNTIE_<KEY>`               | Any client config key, dotted path uppercased with `.`→`_` — e.g. `GMOUNTIE_CACHE_ENABLED=false`, `GMOUNTIE_RPC_CONNECTIONS=8`. Same key set as `--set`. |
 
-Most settings are configured via YAML, not the environment. `GMOUNTIE_AUTH_PASSWORD` is useful in scripts where an interactive prompt is not available.
+Precedence: `--set` → `GMOUNTIE_<KEY>` → config file → default. `GMOUNTIE_AUTH_PASSWORD` is useful in scripts where an interactive prompt is not available.
 
 ## See also
 

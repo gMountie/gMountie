@@ -1,13 +1,13 @@
 # Client Architecture — Composable Backend Layer Stack
 
-**Status:** Shipped (PR worktree-rwo-wal, 2026-06-22)
-**Last updated:** 2026-06-22
+**Status:** Shipped (2026-06-22, #167); WAL layer added behind `wal.enabled` (experimental, default off)
+**Last updated:** 2026-12-03
 
 This document describes the durable architecture of the gMountie client's
 backend layer stack as built. It covers the package layout, the two composition
 planes, the layering contracts, capability negotiation, the metrics seam, and
-the conformance harness. The RWO-lease and WAL design that motivated this work
-is recorded separately in [rwo-wal.md](rwo-wal.md) (paused).
+the conformance harness. The write-caching layer (WAL + delegation) that plugs
+into this stack is described in [delegation-recall.md](delegation-recall.md).
 
 ---
 
@@ -54,12 +54,20 @@ assembled at mount time is:
 ```
 fuse/{gofuse,cgofs}  (presentation — one-way consumer)
         ↓
+identity             (uid/gid rewrite)
+        ↓
 [observer layers]    (e.g. metricsLayer)
+        ↓
+wal                  (write-ahead log — only when wal.enabled)
         ↓
 cache                (cachedBackend — semantic)
         ↓
-transport            (BackendClient — gRPC leaf, owns Subscribe)
+delegation hook      (write-path delegation requests — only when wal.enabled)
+        ↓
+transport            (BackendClient — gRPC leaf, owns Subscribe + per-fd coalescing)
 ```
+
+The order is fixed by named positions in `mount/compose.go`.
 
 Observer layers sit above the cache so they see the boundary as the FUSE
 adapter does. The cache is a semantic layer between observers and the transport.
@@ -101,7 +109,7 @@ type metricsLayer struct {
 }
 ```
 
-**Semantic layers** change behavior (cache, future writeBatcher/WAL). They also
+**Semantic layers** change behavior (cache, WAL). They also
 embed `PassthroughBackend` and override only the ops they handle, **but** the
 `TestFileSystemBackendMethodSet` pin guard (see §5) ensures that adding a new
 method to the interface breaks the build until every semantic layer is reviewed.
@@ -224,9 +232,9 @@ Three seams are visible in the design but intentionally not built now:
   because it fuses coalesce-drain and flush into one RTT (`WriteAndFlush`).
   Lifting it into a composable layer severs that fusion and adds a new
   inter-layer durability contract through the most delicate part of the write
-  path, for no behavioral gain until a *second* write-path layer (the WAL)
-  shares the seam. The WAL slot is reserved; the seam lands with the WAL,
-  perf-gated against Bencher.
+  path. The WAL plugs in through the `WriteDrain` interface on the transport's
+  per-fd coalescing handle (`transport/wal_handle.go`) instead, which keeps
+  the fusion; that handle is always present, WAL or not.
 
 - **Invalidation routing up through the chain.** The transport owns `Subscribe`
   and today delivers events directly to the cache. Routing events up through

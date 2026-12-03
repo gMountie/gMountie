@@ -167,7 +167,7 @@ Dig deeper: **[Architecture & Protocol](docs/design/architecture.md)** · **[Cac
 
 - gRPC **streaming** Read/Write with a tunable frame size — no message-size ceiling on large files
 - A **persistent client cache** for attributes, directory listings, and file data — in memory *and* on disk, kept coherent by server push
-- **Readahead** and **write coalescing** for sequential I/O, **compound** metadata batching to cut round-trips, plus an optional **writeback** mode and **Snappy** compression for high-latency links
+- **Readahead** and **write coalescing** for sequential I/O, **READDIRPLUS** attribute priming and single-RPC `SETATTR` to cut metadata round-trips, plus an optional **writeback** mode and **Snappy** compression for high-latency links
 
 </details>
 

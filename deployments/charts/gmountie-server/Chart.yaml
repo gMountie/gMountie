@@ -4,7 +4,7 @@ description: gMountie network filesystem server (FUSE-over-gRPC).
 
 # application chart — installs the server Deployment + ConfigMap + (opt)
 # PVC + (opt) Ingress. The client is a FUSE-capable workload that lives
-# elsewhere (currently a kubevirt VM under testing/scratch).
+# elsewhere (any Linux host with /dev/fuse, or a macOS client).
 type: application
 
 # placeholder — release.yml stamps the real chart version (= app release tag)

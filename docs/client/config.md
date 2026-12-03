@@ -6,26 +6,20 @@ description: Every client.yaml field — server, RPC tuning (timeouts, retry win
 
 # Client configuration
 
-The client reads a YAML file with up to six sections: **`server`** (where to connect), **`rpc`** (per-RPC timeouts, retry window, message size, [readahead](#readahead), [write coalescing](#write-coalescing), keepalive), **`fuse`** (kernel-side mount knobs), **`cache`** (client-side cache), **`auth`** (credentials), and **`mount`** (volume and path). CLI flags override the corresponding fields — see **[Client CLI](./cli.md)** for the override list.
+The client reads a YAML file with these sections: **`server`** (where to connect), **`rpc`** (per-RPC timeouts, retry window, message size, [readahead](#readahead), [write coalescing](#write-coalescing), keepalive), **`fuse`** (kernel-side mount knobs), **`cache`** (client-side cache), **`wal`** ([experimental write caching](#write-caching-wal-experimental), off by default), **`log`** ([logging](#logging)), **`renew`** ([certificate auto-renewal](#certificate-auto-renewal-renew), optional), **`auth`** (credentials), and **`mount`** (volume and path). CLI flags override the corresponding fields — see **[Client CLI](./cli.md)** for the override list.
 
 ## Overriding values: `--set` and environment variables
 
 Any config value can be overridden without editing the file, two ways:
 
-- **`--set key=value`** (repeatable) on `mount`/`ls`, e.g. `gmountie mount --set cache.enabled=false --set wal.enabled=true --set fuse.attr_timeout=5s`. The key is the dotted config path (`section.key`, or `section.sub.key` for nested values like `server.tls.verify`). Keys are validated against the config structs, so a typo fails fast with the valid keys for that section.
-- **Environment variables** `GMOUNTIE_<KEY>` — the dotted key uppercased with `.`→`_`, e.g. `GMOUNTIE_CACHE_ENABLED=false`, `GMOUNTIE_WAL_ENABLED=true`, `GMOUNTIE_FUSE_ATTR_TIMEOUT=5s`, `GMOUNTIE_SERVER_TLS_VERIFY=insecure`. `--set x.y=z` and `GMOUNTIE_X_Y=z` target the same key set.
+- **`--set key=value`** (repeatable) on `mount`/`ls`, e.g. `gmountie mount --set cache.enabled=false --set fuse.attr_timeout=5s --set rpc.connections=8`. The key is the dotted config path (`section.key`, or `section.sub.key` for nested values like `server.tls.verify`). Keys are validated against the config structs, so a typo fails fast with the valid keys for that section.
+- **Environment variables** `GMOUNTIE_<KEY>` — the dotted key uppercased with `.`→`_`, e.g. `GMOUNTIE_CACHE_ENABLED=false`, `GMOUNTIE_RPC_CONNECTIONS=8`, `GMOUNTIE_FUSE_ATTR_TIMEOUT=5s`, `GMOUNTIE_SERVER_TLS_VERIFY=insecure`. `--set x.y=z` and `GMOUNTIE_X_Y=z` target the same key set.
 
 **Precedence (highest wins):** `--set` → environment variable → config file → built-in default. (`auth` and `mount` are not `--set`/env targets — use the dedicated flags `--auth-type`/`--username`/`--password` and `--server`/`--volume`.)
 
 ## Configuration File Structure
 
-The configuration file has three main sections:
-
-- Server connection settings
-- Authentication configuration
-- Mount configuration
-
-Basic example:
+Only `server` (and usually `auth`/`mount`, or the matching CLI flags) is needed; every other section has working defaults. Basic example:
 
 ```yaml
 server:
@@ -266,6 +260,9 @@ server's `frame_size_bytes` is larger.
 | attr\_timeout       | duration | 1s       | How long the kernel caches inode attributes (size, mode, timestamps) before issuing a GETATTR |
 | entry\_timeout      | duration | 1s       | How long the kernel caches dentry (name→inode) mappings before issuing a LOOKUP |
 | fuset\_backend      | string   | auto     | macOS/FUSE-T only: `auto` (prefer Apple FSKit, fall back to NFS), `nfs`, or `fskit` |
+| direct\_io          | boolean  | false    | Open every handle with `FOPEN_DIRECT_IO` (no kernel page cache), so `MAP_SHARED` mmap fails cleanly instead of `SIGBUS`. For mmap-heavy workloads (LMDB, SQLite `mmap_size>0`); SQLite WAL `-shm` sidecars are always direct-IO regardless |
+| provider            | string   | auto     | macOS only: `auto` (macFUSE if installed, else FUSE-T), `macfuse`, or `fuse-t` |
+| auto\_xattr         | boolean  | false    | macOS/macFUSE only: store xattrs in `._` AppleDouble files instead of on the server (interop with tools that read `._` files, at the cost of clutter) |
 
 `max_write_bytes` is validated to the range [4096, 16777216] (4 KiB to
 16 MiB). go-fuse sets the kernel's `max_read` equal to `MaxWrite`, so
@@ -299,7 +296,7 @@ identity-bound server applies it as the resolved principal, so the bits
 not the stripping itself. Leave this on unless a backing filesystem
 mishandles the capability; set `GMOUNTIE_FUSE_HANDLE_KILL_PRIV=false` or
 `fuse.handle_kill_priv: false` to opt out. See [§10 in
-security-and-transport](../design/security-and-transport.md#per-write-privilege-stripping-handle_killpriv_v2)
+security-and-transport](../design/security-and-transport.md#10-per-write-privilege-stripping-handle_killpriv_v2)
 for the security model.
 
 `direct_io` defaults to off. When on, every file handle is opened with
@@ -379,6 +376,8 @@ Enabled by default. The disk tier persists chunks and metadata under
 | attr\_ttl               | duration | 5m       | TTL for positive attribute cache entries                               |
 | dir\_ttl                | duration | 5m       | TTL for directory listing cache entries                                |
 | negative\_ttl           | duration | 30s      | TTL for negative attribute cache entries (ENOENT lookups)              |
+| xattr\_ttl              | duration | 5m       | TTL for cached xattr names/values (advisory; never an enforcement decision) |
+| statfs\_ttl             | duration | 10s      | TTL for cached `statfs` (free-space) results                            |
 
 `memory_max_bytes` is validated to the range [0, 68719476736] (0 to
 64 GiB) and `disk_max_bytes` to [0, ∞). 0 disables that tier's byte
@@ -394,7 +393,11 @@ frame size so chunk fetches map 1:1 to a single Read RPC.
 The TTLs control coherence vs. RPC traffic. With `subscribe_enabled`
 on (the default), server-pushed invalidation is the primary freshness
 signal and the TTLs act as a backstop; with it off the cache is pure
-TTL. Shorter TTLs make file-system changes made by other clients
+TTL. Entries cached before the push stream was live (e.g. from a previous
+mount) are revalidated once with a cheap version check before being served,
+and cached file data is only served while it matches the file's current
+version — see [Caching & Consistency](../design/caching-and-consistency.md).
+The cache directory is private to the mounting user (0700). Shorter TTLs make file-system changes made by other clients
 visible sooner at the cost of more frequent revalidation; longer TTLs
 are safe only when this client is the sole writer.
 
@@ -412,6 +415,23 @@ cache:
   dir_ttl: 5m
   negative_ttl: 30s
 ```
+
+## Write caching (`wal`, experimental)
+
+| Key     | Type    | Default | Description |
+|---------|---------|---------|-------------|
+| enabled | boolean | false   | Client write-ahead log with server write-delegation: defers metadata mutations (create/mkdir/rename/…) and flushes them in batches, a large speedup for many small files over a high-latency link. Requires `cache.enabled`. |
+
+**Experimental — leave it off.** Known issues remain around long
+disconnects, server restarts and multiple writers (see the
+[roadmap](../roadmap.md)); a supported single-writer mode is in progress.
+
+## Logging
+
+| Key    | Type   | Default | Description |
+|--------|--------|---------|-------------|
+| level  | string | info    | `debug`, `info`, `warn` or `error`. The global `--verbose`/`-v` flag forces `debug`. |
+| format | string | auto    | `console` or `json`; empty auto-detects (console on a TTY, JSON otherwise). |
 
 ## Authentication Options
 
@@ -458,7 +478,9 @@ auth:
 
 ## Certificate Auto-Renewal (`renew`)
 
-The `renew` block opts the client into automatic client-cert renewal. When
+The `renew` block opts the client into automatic client-cert renewal. It
+needs an external token→certificate exchange service implementing the wire
+contract below; `gmountie serve` itself does not provide one. When
 configured, the client exchanges a bearer token for a short-lived mTLS
 client certificate at a token→certificate endpoint, renews it before
 expiry, and holds both the key and the certificate **exclusively in process

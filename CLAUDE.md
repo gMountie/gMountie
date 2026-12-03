@@ -22,27 +22,28 @@ CLI / server (root Taskfile):
 
 Run a single test: `go test -v -run TestName ./pkg/server/service/...` (Task has no single-test target).
 
-E2E tests live in `test/e2e/` and spin up a real server + FUSE mount in-process (see `test/e2e/utils`). The `fs/` suite includes fio-based benchmarks and requires `fio` installed.
+E2E tests live in `test/e2e/` and spin up a real server + FUSE mount in-process (see `test/e2e/utils`). The `fs/` suite includes fio-based benchmarks and requires `fio` installed. `GMOUNTIE_CHATTER_MEASURE=1` enables the RPC-chatter measurement suite in `test/e2e/fs/copy_chatter_test.go` (cp / npm install / re-walk RPC counts) — use it to check metadata-RPC regressions. Identity-enforcement tests in `pkg/server/io` and `pkg/server/service` only run as root (CI job `test-root`).
 
 ## Architecture
 
 ### Wire protocol
-`api/proto/*.proto` (`common`, `file`, `fs`, `session`, `version`, `volume`) defines five gRPC services: `RpcFs`, `RpcFile`, `VolumeService`, `SessionService`, `VersionService`. Generated Go lives in `pkg/proto/` — regenerate with `task gen:grpc` after any `.proto` change. A Snappy codec (`pkg/common/grpc/snappy`) is available as an opt-in compressor (`rpc.compression: snappy`, default `none`).
+`api/proto/*.proto` (`common`, `file`, `fs`, `session`, `version`, `volume`) defines five gRPC services: `RpcFs` (incl. the `Subscribe`, `Recall`, `Apply` streams), `RpcFile`, `VolumeService`, `SessionService`, `VersionService`. Generated Go lives in `pkg/proto/` — regenerate with `task gen:grpc` after any `.proto` change. A Snappy codec (`pkg/common/grpc/snappy`) is available as an opt-in compressor (`rpc.compression: snappy`, default `none`).
 
 ### Server (`pkg/server/`)
 Layered as `controller → service → io`:
-- `controller/` — gRPC handlers (`fs.go`, `file.go`, `volume.go`, `session.go`, `version.go`) implementing the proto services. They resolve the session, apply idempotency, look up a volume by name on each request, and translate FUSE return codes to gRPC status.
-- `service/` — `VolumeService` resolves volume name → filesystem, gated by the per-user ACL (`PrincipalCanAccess`) and bound to the caller's identity (`BindIdentity`); `AuthService` handles `basic` / `mtls` auth (session-scoped: the password is verified once per session, later RPCs authorize by `session_id`); `SessionManager` owns sessions, fd tables, and grace-period reap; `resolver_{squash,static,system}.go` implement the per-volume identity mapping modes.
-- `io/` — `ConfinedLoopbackFileSystem` (loopback FS confined via `openat2(RESOLVE_BENEATH)`) plus the identity-bound FS wrappers in `bound_fs.go`, which assume the resolved principal's credentials per OS thread (`setfsuid`/`setfsgid`/`setgroups`) so the kernel enforces permissions. (The old `io/middleware/AssumeUserMiddleware` is gone — identity-bound filesystems subsumed it.)
-- `grpc/` — server bootstrap, auth interceptors, Prometheus metrics, TLS (with leaf live-reload via `pkg/server/tls.Reloader`).
-- Entry point: `pkg/server/Start(cfg)` builds `AppContext`, registers the five gRPC controllers (`GetGrpcServices`), and starts serving; an ops HTTP server (`/healthz`, `/readyz`, `/metrics`, `/ops/acl/reload`) binds loopback by default.
+- `controller/` — gRPC handlers (`fs.go`, `file.go`, `volume.go`, `session.go`, `version.go`, `subscribe.go`, plus the WAL handlers `apply.go`/`recall.go`) implementing the proto services. They resolve the session, apply idempotency, look up a volume by name on each request, and translate FUSE return codes to gRPC status.
+- `service/` — `VolumeService` resolves volume name → filesystem, gated by the per-user ACL (`PrincipalCanAccess`) and bound to the caller's identity (`BindIdentity`); `AuthService` handles `basic` / `mtls` auth (session-scoped: the password is verified once per session — in bounded slots — and later RPCs authorize by `session_id`); `SessionManager` owns sessions, fd tables (capped per session), and grace-period reap (a session lives only while a Keepalive stream is attached); `resolver_{squash,static,system}.go` implement the per-volume identity mapping modes.
+- `io/` — `ConfinedLoopbackFileSystem` (loopback FS confined via `openat2(RESOLVE_BENEATH)`) plus the identity-bound FS wrappers in `bound_fs.go`, which assume the resolved principal's credentials per OS thread (`setfsuid`/`setfsgid`/`setgroups`) so the kernel enforces permissions; `eventbus.go` fans out mutation events to Subscribe streams.
+- `delegation/` + `watermark/` — server side of the experimental write caching (grant table, recall arbitration, per-`wal_epoch` dedup watermark + gen fence in bbolt). See `docs/design/delegation-recall.md`.
+- `grpc/` — server bootstrap, auth interceptors, Prometheus metrics, TLS (with leaf live-reload via `pkg/server/tls.Reloader`). `ops/` — the ops HTTP server (`/healthz`, `/readyz`, `/metrics`, `/ops/acl/reload`, loopback by default). `principal/` — authenticated-principal context plumbing.
+- Entry point: `pkg/server/Start(cfg)` builds `AppContext`, registers the gRPC controllers (`GetGrpcServices`), and starts serving. Embedders extend it without a fork via `server.New(cfg, ...AppContextOption)`.
 
 ### Client (`pkg/client/`)
-One mount model, built on go-fuse v2's `fs` (node) API:
-- `mount.SingleVolumeMounter` — mounts one remote volume at a given path (used by `gmountie mount`).
-- `io/` — `node.go` implements the go-fuse `fs.Node*` adapters, delegating every op to the `FileSystemBackend` interface; `BackendClient` (`backend_grpc.go`) is the gRPC implementation. Transient failures retry inside a windowed `retryOp` loop (`rpc.retry_window`, fresh per-attempt deadlines, session-change guard).
-- `cache/` — `NewCachedBackend` decorates `FileSystemBackend` with the two-tier (memory + disk) cache and Subscribe-driven invalidation.
-- `grpc/factory.go` — builds the gRPC client (TLS, auth, optional snappy) from a `config.Config`.
+One mount model; the FUSE adapter delegates every op to a layered `backend.FileSystemBackend` stack composed in `mount/compose.go` (outermost → innermost):
+- `backend/identity` (uid/gid rewrite) → `backend/observer` (metrics) → `backend/wal` (write-ahead log, only when `wal.enabled`) → `backend/cache` (two-tier memory + disk cache with Subscribe push invalidation, trust epochs, version-checked chunks) → `backend/delegation` write-path hook (WAL only) → `backend/transport` (the gRPC leaf: `backend_grpc.go`; per-fd write coalescing in `wal_handle.go`, retries in a windowed `retryOp`).
+- `fuse/gofuse` — go-fuse v2 node adapter (Linux, macFUSE); `fuse/cgofs` — cgofuse adapter (FUSE-T on macOS).
+- `mount/single.go` — `SingleVolumeMounter`, used by `gmountie mount`; `mount/dispatch_*.go` pick the FUSE provider per OS.
+- `grpc/` — gRPC client factory (TLS, auth, connection pool, optional snappy), session handshake/reattach; `config/` — client config (`--set` / `GMOUNTIE_<KEY>` overrides are struct-derived in `override.go`); `renew/` — optional client-cert auto-renewal against an external CSR endpoint.
 
 ### Config
 Server and client configs both go through `pkg/common/config` (Viper + `go-playground/validator`). Default paths come from `adrg/xdg`. Env vars use the `GMOUNTIE_` prefix. `gmountie serve` writes a default config on first run if none is found.
