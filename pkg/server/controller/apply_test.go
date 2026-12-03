@@ -807,8 +807,8 @@ func (s *ApplySuite) TestApply_NilWatermarkStore() {
 	s.Require().Error(err)
 	st, ok := status.FromError(err)
 	s.Require().True(ok)
-	s.Equal(codes.Internal, st.Code())
-	s.Contains(st.Message(), "watermark store not configured")
+	s.Equal(codes.FailedPrecondition, st.Code())
+	s.Contains(st.Message(), "write caching is disabled")
 }
 
 // TestApplyOpUnderForeignDelegationRecallsOrHaltsEAGAIN is the corruption-

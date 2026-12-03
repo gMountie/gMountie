@@ -203,6 +203,17 @@ func WithClientStreamInterceptors(interceptors ...grpc.StreamClientInterceptor) 
 	}
 }
 
+// WithDelegationPolicy sets server.delegation.policy (off | exclusive |
+// subtree). The harness default is "subtree".
+func WithDelegationPolicy(policy string) TestOptions {
+	return func(c *AppTestingContext) {
+		if c.cfg.Server == nil {
+			return
+		}
+		c.cfg.Server.Delegation.Policy = policy
+	}
+}
+
 // WithSessionGracePeriod overrides the server-side session grace period — how
 // long a disconnected session (fds + idempotency cache) is retained before the
 // reaper releases it. Resilience tests set a short grace (e.g. 200ms) so a drop
@@ -515,6 +526,10 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 				MaxRecvMessageSize: config.DefaultMaxMessageBytes,
 			},
 		},
+		// The e2e harness keeps the delegation machinery on (the production
+		// default is "off") so the WAL/delegation suites exercise it; tests
+		// override with WithDelegationPolicy.
+		Delegation: config.DelegationConfig{Policy: config.DelegationPolicySubtree},
 	}
 	// Default to the disabled-cache config; WithCache may override
 	// before NewAppContext is called below.

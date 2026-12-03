@@ -25,6 +25,8 @@ import (
 	"github.com/puzpuzpuz/xsync/v3"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // mappingModeSquash is the WhoAmI mapping_mode value (matching the server's
@@ -412,6 +414,14 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 			for {
 				msg, rerr := stream.Recv()
 				if rerr != nil {
+					if status.Code(rerr) == codes.FailedPrecondition {
+						// The server runs with server.delegation.policy=off: it
+						// never grants delegations, so the WAL just writes
+						// through. Stop reopening the stream.
+						log.Log.Info("server has write caching disabled; WAL will write through",
+							zap.String("volume", volume))
+						return
+					}
 					break
 				}
 				if err := mgr.OnRecall(ctx, msg.GetRoot()); err != nil {

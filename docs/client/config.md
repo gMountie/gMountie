@@ -420,7 +420,7 @@ cache:
 
 | Key     | Type    | Default | Description |
 |---------|---------|---------|-------------|
-| enabled | boolean | false   | Client write-ahead log with server write-delegation: defers metadata mutations (create/mkdir/rename/…) and flushes them in batches, a large speedup for many small files over a high-latency link. Requires `cache.enabled`. |
+| enabled | boolean | false   | Client write-ahead log with server write-delegation: defers metadata mutations (create/mkdir/rename/…) and flushes them in batches, a large speedup for many small files over a high-latency link. Requires `cache.enabled`, and a server with `server.delegation.policy` set to `exclusive` or `subtree` (with the default `off` the client simply writes through). |
 
 **Experimental — leave it off.** Known issues remain around long
 disconnects, server restarts and multiple writers (see the

@@ -55,7 +55,9 @@ type AppOptionsSuite struct {
 // WithWatermarkStore is exactly the one stored on AppContext.Watermark.
 func (s *AppOptionsSuite) TestWithWatermarkStoreOverridesDefault() {
 	fake := &fakeWMStore{}
-	appCtx, err := NewServerAppContext(testConfig(s.T()), WithWatermarkStore(fake))
+	cfg := testConfig(s.T())
+	cfg.Server.Delegation.Policy = config.DelegationPolicySubtree
+	appCtx, err := NewServerAppContext(cfg, WithWatermarkStore(fake))
 	s.Require().NoError(err)
 	s.Same(fake, appCtx.Watermark)
 }
@@ -65,11 +67,26 @@ func (s *AppOptionsSuite) TestWithWatermarkStoreOverridesDefault() {
 func (s *AppOptionsSuite) TestDefaultWatermarkStoreIsBBolt() {
 	// Redirect XDG_STATE_HOME to a temp dir to avoid polluting ~/.local/state.
 	s.T().Setenv("XDG_STATE_HOME", s.T().TempDir())
-	appCtx, err := NewServerAppContext(testConfig(s.T()))
+	cfg := testConfig(s.T())
+	cfg.Server.Delegation.Policy = config.DelegationPolicySubtree
+	appCtx, err := NewServerAppContext(cfg)
 	s.Require().NoError(err)
 	s.NotNil(appCtx.Watermark)
 	// Clean up the bbolt file the default path opened.
 	_ = appCtx.Watermark.Close()
+}
+
+// TestDelegationOffBuildsNoMachinery: the default policy "off" is the
+// server-side kill switch — no arbiter, no recall registry, no watermark DB.
+func (s *AppOptionsSuite) TestDelegationOffBuildsNoMachinery() {
+	s.T().Setenv("XDG_STATE_HOME", s.T().TempDir())
+	cfg := testConfig(s.T())
+	cfg.Server.Delegation.Policy = config.DelegationPolicyOff
+	appCtx, err := NewServerAppContext(cfg, WithWatermarkStore(&fakeWMStore{}))
+	s.Require().NoError(err)
+	s.Nil(appCtx.Delegation)
+	s.Nil(appCtx.Recalls)
+	s.Nil(appCtx.Watermark, "an injected store is ignored when write caching is off")
 }
 
 func TestAppOptionsSuite(t *testing.T) {

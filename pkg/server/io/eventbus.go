@@ -46,6 +46,10 @@ type EventBus interface {
 	// note in pkg/server/controller/emit.go for the (deliberate) race
 	// semantics of that gate.
 	HasSubscribers(volume string) bool
+	// HasOtherSubscribers reports whether volume has a subscriber belonging
+	// to a session other than sessionID — i.e. another client is actively
+	// mounted. Used by the "exclusive" delegation policy's grant gate.
+	HasOtherSubscribers(volume, sessionID string) bool
 	// Subscribe registers a subscriber for volume. It returns the event
 	// channel, a done channel that is closed when the subscription ends
 	// (cancel, bus Close, or a buffer-overflow drop), and a cancel func.
@@ -157,6 +161,17 @@ func (b *localEventBus) HasSubscribers(volume string) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return len(b.subscribers[volume]) > 0
+}
+
+func (b *localEventBus) HasOtherSubscribers(volume, sessionID string) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, s := range b.subscribers[volume] {
+		if s.sessionID != sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *localEventBus) Subscribe(volume, sessionID string) (<-chan Event, <-chan struct{}, func()) {

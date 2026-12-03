@@ -26,6 +26,11 @@ type Metrics interface {
 type Config struct {
 	Cooldown cooldownConfig
 	Metrics  Metrics // nil = no observability
+	// GrantGate, when set, is consulted before every grant: returning false
+	// denies the request (with a retry hint). The "exclusive" policy uses it
+	// to grant only while no other session is active on the volume. nil =
+	// always allowed ("subtree" policy).
+	GrantGate func(owner, volume string) bool
 }
 
 // errCoalescedRecallFailed is returned by a coalesced OnMutation waiter when
@@ -51,6 +56,7 @@ type regionKey struct {
 }
 
 type Arbiter struct {
+	gate     func(owner, volume string) bool // nil = always allowed
 	recaller Recaller
 	now      func() time.Time
 	metrics  Metrics // nil = no-op
@@ -76,6 +82,7 @@ func NewArbiter(r Recaller, cfg Config, now func() time.Time, store watermark.St
 	return &Arbiter{
 		recaller: r,
 		now:      now,
+		gate:     cfg.GrantGate,
 		metrics:  cfg.Metrics,
 		store:    store,
 		table:    newDelegationTable(),
@@ -117,6 +124,9 @@ func (a *Arbiter) mCooldownTrip() {
 func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.DelegationGrant {
 	if root == "" {
 		return &proto.DelegationGrant{}
+	}
+	if a.gate != nil && !a.gate(owner, volume) {
+		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
