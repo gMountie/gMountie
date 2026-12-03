@@ -4,10 +4,11 @@ name: gmountie
 
 services:
   server:
-    # `latest` only exists once a stable (non-prerelease) release ships; with
-    # only alpha prereleases published it 404s. Pin a real tag via
-    # GMOUNTIE_IMAGE_TAG in .env (see .env.example) until then.
-    image: ghcr.io/gmountie/gmountie-server:${GMOUNTIE_IMAGE_TAG:-latest}
+    # No default tag: `latest` only moves on stable releases, so with alpha
+    # prereleases it silently points at an old build. Pin a published tag via
+    # GMOUNTIE_IMAGE_TAG in .env (see .env.example); compose refuses to start
+    # without it.
+    image: ghcr.io/gmountie/gmountie-server:${GMOUNTIE_IMAGE_TAG:?set GMOUNTIE_IMAGE_TAG in .env (see .env.example)}
     build:
       context: ../../
       dockerfile: Dockerfile
@@ -56,7 +57,7 @@ services:
   # One-shot: give the data volume to uid/gid 1000 (least privilege) instead
   # of the old `chmod 777` sidecar. Runs as root, chowns, exits.
   init-permissions:
-    image: alpine:3.20
+    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     command: chown 1000:1000 /data
     # Runs as root to chown the root-owned volume, then exits. Keep only the
     # one capability it needs (CHOWN) and forbid privilege escalation; the

@@ -26,10 +26,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Scan the NEWEST published release (prereleases included), not
+      # `:latest` — that tag only moves on stable releases and otherwise
+      # points at an old build.
+      - name: Resolve newest release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$(gh release list -R "${{ github.repository }}" -L 1 --json tagName --jq '.[0].tagName')"
+          test -n "$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Trivy scan of the published image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ghcr.io/gmountie/gmountie-server:latest
+          image-ref: ghcr.io/gmountie/gmountie-server:${{ steps.tag.outputs.tag }}
           format: sarif
           output: trivy-results.sarif
           severity: HIGH,CRITICAL

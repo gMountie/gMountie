@@ -208,11 +208,13 @@ func (c *silentConn) Read(b []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 	n, err := c.Conn.Read(b)
-	if err != nil && c.silent.Load() {
-		// Pending Read was woken by SetReadDeadline. Park instead of
-		// surfacing the deadline error, otherwise the server would tear
-		// the conn down via its own read-error path and the test would
-		// never exercise the keepalive timeout.
+	if c.silent.Load() {
+		// The wire was cut while this Read was in flight. Park instead of
+		// surfacing anything: a deadline error would let the server tear
+		// the conn down via its own read-error path (never exercising the
+		// keepalive timeout), and bytes that raced in after goSilent must
+		// be dropped like on a really severed link — delivering them let
+		// the post-cut RPC succeed (seen as a CI flake under -race).
 		<-c.done
 		return 0, net.ErrClosed
 	}
