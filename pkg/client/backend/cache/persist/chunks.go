@@ -41,7 +41,7 @@ func (p *Persist) WriteChunk(data []byte) (hash [16]byte, dedup bool, err error)
 		}
 		// Existing file is torn/wrong-size (crash mid-write); fall through to rewrite.
 	}
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return hash, false, errors.Wrap(err, "mkdir chunk shard")
 	}
 	if err := writeChunkFile(final, data); err != nil {
@@ -77,7 +77,7 @@ func writeChunkFile(final string, data []byte) error {
 		return errors.Wrap(err, "tmp suffix rand")
 	}
 	tmp := final + ".tmp-" + hex.EncodeToString(rnd[:])
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return errors.Wrap(err, "create tmp chunk")
 	}

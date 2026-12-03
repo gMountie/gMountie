@@ -13,19 +13,27 @@ func subtreePred(path string) func(key string) bool {
 	}
 }
 
-// invalidatePrefix removes every cached chunk under path and its descendants.
-// Data keys are chunkKey(p, idx) == p + "\x00" + idx, so the path's own chunks
-// match the "\x00" boundary and descendants match the "/" boundary — neither
-// matches a sibling like "ab". The disk twins of memory-resident chunks are
-// dropped via the store's remover; disk-only chunks under the subtree are a
-// known residual (a rewrite of a recreated path self-heals via the per-path
-// generation; a read-without-rewrite of a recreated path is the uncovered case).
+// invalidatePrefix removes every cached chunk under path and its descendants,
+// across BOTH tiers. Data keys are chunkKey(p, idx) == p + "\x00" + idx, so the
+// path's own chunks match the "\x00" boundary and descendants match the "/"
+// boundary — neither matches a sibling like "ab". Generations are bumped first
+// (see invalidatePath) so in-flight reads/persists under the subtree are
+// dropped. The data store's per-key remover is a no-op, so the disk tier is
+// cleared explicitly here: previously a rename over a cached path left the
+// replaced file's chunks on disk, served after memory eviction.
 func (c *dataCache) invalidatePrefix(path string) {
+	c.bumpGenPrefix(path)
 	ownChunks := path + "\x00"
 	descendants := path + "/"
 	c.st.removeMatching(func(k string) bool {
 		return strings.HasPrefix(k, ownChunks) || strings.HasPrefix(k, descendants)
 	})
+	if c.persistCleaner != nil {
+		c.persistCleaner(path)
+	}
+	if c.persistPrefixCleaner != nil {
+		c.persistPrefixCleaner(descendants)
+	}
 }
 
 // invalidatePrefix drops the xattr-name lists for path and its descendants

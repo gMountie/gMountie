@@ -229,31 +229,55 @@ doesn't set the field) is never aliased by a real attr. Clients receiving
 The formula captures every observable change: content changes mtime and
 usually size; permission or ownership changes ctime.
 
-### 4.2 Verified and unverified states
+### 4.2 Trust epochs
 
-Every `cachedBackend` carries a `validityTracker` with two possible states:
+Every `cachedBackend` carries a `validityTracker`. Trust is **per entry**, not
+global: each cached attr entry and directory listing carries the *trust epoch*
+it was fetched or last revalidated in, and is served without a server round-trip
+only while that epoch is current.
 
-- **Verified:** the Subscribe stream is healthy and has delivered at least one
-  HEARTBEAT since the stream was established. Every cached entry can be served
-  without an extra server round-trip (within its TTL).
-- **Unverified:** the Subscribe stream is down, was never opened, or the cache
-  has just been opened fresh (e.g. after a remount). Every cached entry must be
-  confirmed via `GetAttrIfChanged` before being served.
-
-The zero value of `validityTracker` is `stateUnverified` — the safe default.
-The state machine is simple:
+The epoch advances on **every** Subscribe state transition — the stream going
+down *and* the stream (re)establishing (first HEARTBEAT on a new stream). A
+transition means events may have been missed (the stream has no resume cursor),
+so every entry cached before it must be revalidated once via `GetAttrIfChanged`
+before it is trusted again. Entries fetched or revalidated inside the current
+epoch are trusted with zero extra RPCs; push invalidations keep them fresh.
+Entries loaded from the disk tier carry no epoch (0) and are never trusted until
+revalidated.
 
 ```
-[constructed] → Unverified
-Unverified + first HEARTBEAT received → Verified
-Verified + Subscribe stream drops → Unverified
+[constructed] random per-mount epoch base, stream not yet live
+first HEARTBEAT on a stream → epoch+1 (pre-stream entries revalidate once)
+stream drops               → epoch+1 (entries revalidate once per access)
 ```
 
-When `cache.subscribe_enabled = false`, the backend marks itself globally
-verified at construction time. In this mode TTL is the sole freshness signal,
-equivalent to the behavior before Subscribe push invalidation was added. This is an
-explicit design choice: operators who disable Subscribe accept TTL-bounded
-staleness in exchange for no persistent gRPC stream.
+The server sends a HEARTBEAT immediately when a subscription is registered
+(then periodically), so the live epoch starts ~1 RTT after mount and entries
+cached after that are never revalidated. Epoch stamps are persisted with
+attr/dir entries, so an entry evicted from the memory tier and reloaded from
+disk keeps its trust within the same epoch; the random per-mount base means a
+previous mount's stamps never match.
+
+An earlier design flipped a single global "verified" flag on the first
+HEARTBEAT and trusted *every* cached entry from then on — including a previous
+mount's disk tier and entries cached before a stream drop. Events emitted while
+the client was offline were never replayed, so those entries were served stale
+indefinitely.
+
+**Data chunks are version-checked, not epoch-checked.** Every chunk records the
+server attr `Version` it was read under (persisted in `ChunkRef.Version`). A
+`Read` first pins the file's *trusted* attrs (one cached `Stat`, revalidated if
+untrusted) and serves a chunk only if its version equals the trusted version —
+and a short (EOF) chunk only if it ends exactly at the trusted size. Any
+mismatch drops the path's chunks and refetches. A missed invalidation therefore
+cannot surface stale bytes: the worst case is a refetch.
+
+When `cache.subscribe_enabled = false`, the tracker is in *trust-all* mode at
+construction. In this mode TTL is the sole freshness signal, equivalent to the
+behavior before Subscribe push invalidation was added (data chunks are still
+version-checked against the TTL-bounded attrs). This is an explicit design
+choice: operators who disable Subscribe accept TTL-bounded staleness in exchange
+for no persistent gRPC stream.
 
 ### 4.3 `GetAttrIfChanged` — lightweight revalidation
 
@@ -264,12 +288,12 @@ shortcut revalidation call. If the server's current version matches
 version has changed, the server returns the fresh attrs.
 
 The client's revalidation gate works as follows. When a read op (Stat,
-Lookup, ListDir, Read) encounters a cached entry while in Unverified state,
-and the path has not been individually verified yet in this disconnect epoch:
+Lookup, ListDir, Read) encounters a cached entry not stamped with the current
+trust epoch:
 
 1. Call `GetAttrIfChanged(path, cachedVersion)`.
-2. **`not_modified`:** trust the cached entry; mark the path verified for this
-   epoch. No cache modification.
+2. **`not_modified`:** trust the cached entry; re-stamp it (and the path's
+   listing, for a directory) with the current epoch. No other cache change.
 3. **Version changed:** atomically invalidate attr + data chunks + parent dir
    entry for the path *before* returning, so a fast-following `Read` cannot
    race past and hit the stale data. Repopulate the attr cache with the fresh
@@ -278,10 +302,9 @@ and the path has not been individually verified yet in this disconnect epoch:
    attr entry.
 5. **RPC error:** fall through to the inner backend (full Stat/Read from server).
 
-Per-path verification accumulates in a `sync.Map` for the duration of the
-current unverified epoch. When the Subscribe stream recovers and delivers its
-first HEARTBEAT, the tracker flips to globally verified and the per-path map
-is cleared.
+The epoch captured *before* the RPC is the one stamped, so a transition racing
+the revalidation leaves the entry untrusted rather than trusting bytes sampled
+before the transition.
 
 ### 4.4 The Subscribe stream
 
@@ -297,11 +320,11 @@ and keeps it open in a background goroutine (`subscribeConsumer`).
 | `MUTATED` | Write, SetAttr, SetXAttr, Allocate, Create, Mkdir | Invalidate attr + all data chunks for `path`; invalidate dir + attr for `parent(path)` |
 | `DELETED` | Unlink, Rmdir | Invalidate attr + all data chunks for `path`; invalidate dir + attr for `parent(path)`; add negative attr for `path` |
 | `RENAMED` | Rename | Invalidate attr + data for both old and new paths; invalidate dirs + attrs for both parents; add negative attr for `old` |
-| `HEARTBEAT` | Per-volume ticker (server-side, every 10 s by default) | No path; no cache change. After the first HEARTBEAT on a new stream, flip the validity tracker to Verified |
+| `HEARTBEAT` | Sent once immediately on subscribe, then by a per-volume ticker (server-side, every 10 s by default) | No path; no cache change. The first HEARTBEAT on a new stream starts a new trust epoch (§4.2) |
 
 The HEARTBEAT has two roles: connection keepalive and "you have seen all
-mutations up to this point." The client only flips to Verified after the first
-HEARTBEAT — not on stream establishment alone — because the server's emit-then-
+mutations up to this point." The client only treats the stream as live after
+the first HEARTBEAT — not on stream establishment alone — because the server's emit-then-
 broadcast pipeline could have queued events between the point the client
 subscribed and the point the first event arrives.
 
@@ -309,8 +332,8 @@ subscribed and the point the first event arrives.
 `sync.Map[volume → []*subscriber]`. Each subscriber gets a buffered channel
 (size `server.subscribe_buffer_size`, default 256). Fan-out is non-blocking:
 a full subscriber channel is closed, causing the `SubscribeController` to
-tear down that stream with a `ResourceExhausted` error. The client reconnects
-in unverified mode.
+tear down that stream with a `ResourceExhausted` error. The client reconnects;
+the drop and the reconnect each start a new trust epoch.
 
 **Subscribe is self-emit only.** The server emits events for every mutation
 made through gMountie. Out-of-band edits to the underlying directory (SSH into
@@ -318,8 +341,8 @@ the server host and write directly, another process writing to the volume root)
 are not captured. These rely on the TTL safety net. Hybrid inotify watching is
 a documented future enhancement (see §10).
 
-**Client reconnect:** on any stream error, the consumer marks the cache
-unverified, sleeps with exponential backoff (1 s → 30 s cap), and reconnects.
+**Client reconnect:** on any stream error, the consumer starts a new trust
+epoch, sleeps with exponential backoff (1 s → 30 s cap), and reconnects.
 The gRPC dial uses `WaitForReady(true)` so reconnections survive brief server
 restarts without immediately returning an error.
 
@@ -375,10 +398,12 @@ When two clients A and B are both mounted on the same volume:
    from the server.
 
 If the Subscribe stream is down (network blip, reconnecting), step 3 is
-delayed. The cache is in Unverified state. The first `Read` from client B
-triggers a `GetAttrIfChanged` revalidation, which detects the version change
-and invalidates the stale data before serving. There is no window where stale
-bytes are served — the Unverified gate always fires when the stream is down.
+delayed. The stream drop started a new trust epoch, so the first `Read` from
+client B triggers a `GetAttrIfChanged` revalidation, which detects the version
+change and invalidates the stale data before serving; when the stream comes
+back, the reconnect starts another epoch so entries trusted during the gap are
+revalidated once more. Independently, every chunk is version-checked against
+the trusted attrs (§4.2), so a missed event can at worst cost a refetch.
 
 ## 5. Invalidation: local mutations
 
@@ -571,14 +596,13 @@ disk usage — both are tolerable.
 
 ### 7.3 Validity state on restart
 
-When `cache.subscribe_enabled = true`, a freshly-opened `cachedBackend` starts
-in `stateUnverified`. Reads gate on `GetAttrIfChanged` until the Subscribe
-stream delivers its first HEARTBEAT. This means a reboot scenario costs one
-small RPC per accessed path before that path can be served from disk — but only
-one (subsequent reads are verified).
+When `cache.subscribe_enabled = true`, entries loaded from the disk tier carry
+no trust epoch, so each accessed path costs one small `GetAttrIfChanged` before
+it is served from disk — whether or not the Subscribe stream is already live —
+but only one per epoch. A version mismatch drops the path's chunks (§4.2).
 
-When `cache.subscribe_enabled = false`, the backend is marked globally verified
-at construction. Combined with the real-invalidation sync described in §8.3,
+When `cache.subscribe_enabled = false`, the backend is in trust-all mode from
+construction. Combined with the real-invalidation sync described in §8.3,
 this remains safe: any invalidation that was flushed before the prior shutdown
 is durable in bbolt; any invalidation that was not flushed results in a
 potentially stale cache entry, but the real-invalidation sync ensures that any
@@ -629,8 +653,8 @@ and are flushed by:
   `db.Close()`. This ensures that a clean shutdown (normal `Ctrl-C`, graceful
   unmount) leaves meta.db fully durable.
 - **Sync after real invalidations (required correctness fallback):** when
-  `subscribe_enabled = false`, `NewCachedBackend` immediately marks the
-  validity tracker globally verified at construction. This bypasses the
+  `subscribe_enabled = false`, `NewCachedBackend` puts the validity tracker
+  in trust-all mode at construction. This bypasses the
   per-path `GetAttrIfChanged` revalidation gate entirely: a stale chunk that
   survived an unclean crash (because its invalidation was not fsynced) would
   be served as a trusted cache hit with no server round-trip to detect the
@@ -662,7 +686,7 @@ All keys are under the `cache` prefix. Env vars use `GMOUNTIE_CACHE_*`.
 | Key | Default | Description |
 |---|---|---|
 | `cache.enabled` | `true` | Insert the cache decorator at mount time. `false` disables the cache entirely. |
-| `cache.subscribe_enabled` | `true` | Open a Subscribe stream for push invalidation. `false` = TTL-only mode; cache starts globally verified. |
+| `cache.subscribe_enabled` | `true` | Open a Subscribe stream for push invalidation. `false` = TTL-only mode (trust-all; data chunks still version-checked). |
 | `cache.path` | `$XDG_CACHE_HOME/gmountie` | Base directory for per-volume cache dirs. Each volume gets a subdirectory. |
 | `cache.memory_max_bytes` | `268435456` (256 MiB) | In-memory tier byte cap across all sub-caches. `0` = unbounded. |
 | `cache.disk_max_bytes` | `10737418240` (10 GiB) | On-disk `chunks/` byte cap. `0` = unbounded. |
@@ -730,7 +754,7 @@ All keys are under the `cache` prefix. Env vars use `GMOUNTIE_CACHE_*`.
 
 - **Version** — a uint64 freshness token packed from `(mtime_ns, size, ctime_ns)` by `VersionFromAttr` in `pkg/server/io/version.go`. Carried in `Attr.version` (proto field 18). Zero means "no version known" (older server or uninitialized cache entry).
 
-- **Verified / Unverified** — the two states of `validityTracker`. Verified: the Subscribe stream is healthy and has delivered at least one HEARTBEAT since stream-up; cached reads are trusted within TTL. Unverified: Subscribe is down or was never enabled after a restart; every cached read goes through a `GetAttrIfChanged` revalidation before being served.
+- **Trust epoch** — the `validityTracker` counter that advances on every Subscribe stream transition (down, or live again). A cached attr/listing is served without an RPC only if stamped with the current epoch; otherwise it is revalidated once with `GetAttrIfChanged`. Data chunks are instead checked against the file's trusted attr `Version`.
 
 - **Chunk** — a fixed-size slice of a file's content, stored under its xxh3-128 hash in the `chunks/` tree. Default size 1 MiB. The unit of data cache storage and invalidation.
 
@@ -746,4 +770,4 @@ All keys are under the `cache` prefix. Env vars use `GMOUNTIE_CACHE_*`.
 
 - **Subscribe** — `RpcFs.Subscribe(volume)`, a server-streaming RPC that pushes `SubscribeEvent` messages to connected clients whenever a mutation occurs on the named volume. The primary freshness mechanism; TTL is the fallback.
 
-- **HEARTBEAT** — a `SubscribeEvent` with `Kind = HEARTBEAT` sent by the server on a periodic ticker (default every 10 s). Has no path or payload; its role is to signal "the stream is alive and you have received all events up to this point." The client flips the validity tracker to Verified after the first HEARTBEAT on a new stream.
+- **HEARTBEAT** — a `SubscribeEvent` with `Kind = HEARTBEAT` sent by the server on a periodic ticker (default every 10 s). Has no path or payload; its role is to signal "the stream is alive and you have received all events up to this point." The first HEARTBEAT on a new stream starts a new trust epoch.

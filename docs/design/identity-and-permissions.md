@@ -159,8 +159,11 @@ uids and FUSE-emitted Chown ops carry the right wire uid.
 - `SubscribeRequest` carries `Caller` so the event stream is filtered:
   for each event the server runs `Access(path, F_OK)` against the
   bound identity-FS and drops events for paths the principal cannot
-  see. Heartbeats always pass. Renames require both old and new
-  paths to be accessible.
+  see. A path that no longer exists when the event is filtered (a
+  delete, the old side of a rename) is checked as `Access(parent,
+  X_OK)` — "could the principal look up names in that directory" —
+  since the vanished leaf can't be resolved. Heartbeats always pass.
+  Renames require both sides to be visible.
 
 ## 8. Symlinks
 

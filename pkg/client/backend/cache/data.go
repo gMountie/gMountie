@@ -25,24 +25,88 @@ const dataPersistQueueDepth = 256
 // (path, chunkIndex). No TTL: entries are valid until explicitly
 // invalidated by a Write/SetAttr(size)/Unlink/Rename on the path, or
 // evicted under the global byte cap.
+//
+// Every chunk carries the server attr Version of the file it was read from
+// (chunkVal.ver). The read path serves a chunk only when that version equals
+// the file's current trusted version, so a chunk can never outlive the content
+// it was sampled from — even if an invalidation was missed (no Subscribe
+// replay across a disconnect, a disk tier left over from a previous mount, a
+// rename over a cached path).
 type dataCache struct {
-	st                  *store
-	chunkSizeBytes      int
-	persistCleaner      func(path string)
-	persistRangeCleaner func(path string, firstIdx, lastIdx int)
-	// curGenFn returns a path's current invalidation generation (nil for a
-	// memory-only data cache). Callers that sample bytes from a lower tier
-	// capture it BEFORE the sample and thread it into putGen so a deferred
-	// persist whose path was invalidated since the sample is dropped.
-	curGenFn func(path string) uint64
+	st             *store
+	chunkSizeBytes int
+	// persistCleaner / persistRangeCleaner clear the disk tier (nil for a
+	// memory-only cache). They return false when the disk clean failed and the
+	// path was poisoned instead.
+	persistCleaner       func(path string) bool
+	persistRangeCleaner  func(path string, firstIdx, lastIdx int)
+	persistPrefixCleaner func(prefix string)
+	// gens/globalGen track each path's invalidation generation (see
+	// genCounter). Every invalidation bumps the generation BEFORE touching any
+	// tier; a reader captures the generation before sampling the server and a
+	// cache insert whose generation moved in between is dropped (store.putGen
+	// post-check), so a sample taken before an invalidation can never be
+	// re-inserted after it — in memory or on disk.
+	gens      sync.Map // path -> *atomic.Uint64, lock-free on the read hot path
+	globalGen atomic.Uint64
 	// rec is the injected metrics sink (never nil — NewCachedBackend defaults it
 	// to metrics.NopRecorder{}). Used to record the content-addressable dedupe hit
 	// in the persist write-through.
 	rec metrics.Recorder
 }
 
+// chunkVal is the data store's value: the chunk bytes plus the server attr
+// Version they were read under.
+type chunkVal struct {
+	data []byte
+	ver  uint64
+}
+
 func newDataCache(acct *accountant, chunkSizeBytes int, rec metrics.Recorder) *dataCache {
-	return &dataCache{st: newStore(acct, "data", rec), chunkSizeBytes: chunkSizeBytes, rec: rec}
+	c := &dataCache{st: newStore(acct, "data", rec), chunkSizeBytes: chunkSizeBytes, rec: rec}
+	c.st.genOf = c.genOfKey
+	return c
+}
+
+// genCounter returns path's generation counter. globalGen is a process-wide
+// monotonic source: a bump stamps the path's counter with the next global value
+// rather than a per-path +1, so generations are strictly increasing across the
+// whole cache. That makes PRUNING a path's entry sound: a counter re-created
+// after a delete is seeded from the current high-water (globalGen.Load()), so
+// it can never alias a generation an in-flight reader or persist job captured
+// before the delete. Generations are compared by EQUALITY only.
+func (c *dataCache) genCounter(path string) *atomic.Uint64 {
+	if v, ok := c.gens.Load(path); ok { // hot path: no allocation, no lock
+		g, _ := v.(*atomic.Uint64)
+		return g
+	}
+	seed := new(atomic.Uint64)
+	seed.Store(c.globalGen.Load())
+	actual, _ := c.gens.LoadOrStore(path, seed) // concurrent first-touchers converge
+	g, _ := actual.(*atomic.Uint64)
+	return g
+}
+
+func (c *dataCache) bumpGen(path string) { c.genCounter(path).Store(c.globalGen.Add(1)) }
+
+// bumpGenPrefix bumps path and every tracked descendant (path + "/...").
+func (c *dataCache) bumpGenPrefix(path string) {
+	c.bumpGen(path)
+	desc := path + "/"
+	c.gens.Range(func(k, _ any) bool {
+		if ks, _ := k.(string); strings.HasPrefix(ks, desc) {
+			c.bumpGen(ks)
+		}
+		return true
+	})
+}
+
+func (c *dataCache) genOfKey(key string) uint64 {
+	path, _, ok := parseChunkKey(key)
+	if !ok {
+		return 0
+	}
+	return c.currentGen(path)
 }
 
 // ChunkSize returns the configured chunk size in bytes.
@@ -75,47 +139,60 @@ func chunkKey(path string, chunkIndex int) string {
 // (Read-through composition in backend.go always copies into the
 // destination buffer before returning to the kernel.)
 func (c *dataCache) get(path string, chunkIndex int) []byte {
+	data, _ := c.getV(path, chunkIndex)
+	return data
+}
+
+// getV returns the cached chunk and the server attr Version it was read under.
+func (c *dataCache) getV(path string, chunkIndex int) ([]byte, uint64) {
 	e := c.st.get(chunkKey(path, chunkIndex))
 	if e == nil {
-		return nil
+		return nil, 0
 	}
-	v, _ := e.value.([]byte) // data store only holds []byte
-	return v
+	v, _ := e.value.(*chunkVal) // data store only holds *chunkVal
+	if v == nil {
+		return nil, 0
+	}
+	return v.data, v.ver
 }
 
-// put stores chunk bytes under (path, chunkIndex). data is stored by
-// reference — caller is responsible for not mutating it afterwards.
+// put stores chunk bytes under (path, chunkIndex) with version 0 (tests). data
+// is stored by reference — caller is responsible for not mutating it afterwards.
 func (c *dataCache) put(path string, chunkIndex int, data []byte) {
-	c.putGen(path, chunkIndex, data, c.currentGen(path))
+	c.putGen(path, chunkIndex, data, c.currentGen(path), 0)
 }
 
-// putGen caches a chunk, stamping the persist job with gen — the path's
-// invalidation generation captured by the caller at byte-sample time. The async
-// write-through (onPersist) drops or undoes the job if the generation has since
-// advanced, so a chunk sampled before an invalidation cannot be resurrected on
-// disk after it.
-func (c *dataCache) putGen(path string, chunkIndex int, data []byte, gen uint64) {
-	c.st.putGen(chunkKey(path, chunkIndex), data, len(data), gen)
+// putGen caches a chunk read under server version ver. gen is the path's
+// invalidation generation captured by the caller BEFORE sampling the bytes: if
+// an invalidation ran since, the insert is dropped (memory) and any deferred
+// persist is dropped or undone (disk), so a pre-invalidation sample is never
+// re-inserted after the invalidation.
+func (c *dataCache) putGen(path string, chunkIndex int, data []byte, gen, ver uint64) {
+	c.st.putGen(chunkKey(path, chunkIndex), &chunkVal{data: data, ver: ver}, len(data), gen)
 }
 
-// currentGen returns path's current invalidation generation, or 0 for a
-// memory-only data cache (no persist tier, so no resurrection to guard against).
+// currentGen returns path's current invalidation generation.
 func (c *dataCache) currentGen(path string) uint64 {
-	if c.curGenFn == nil {
-		return 0
-	}
-	return c.curGenFn(path)
+	return c.genCounter(path).Load()
 }
 
 // invalidatePath removes every chunk cached under any chunkIndex for
 // the given path. Called by Write/SetAttr(size)/Unlink/Rename in backend.go.
+// The generation is bumped BEFORE the memory removal so a reader whose sample
+// predates this call cannot re-insert in the gap between removal and bump.
 func (c *dataCache) invalidatePath(path string) {
+	c.bumpGen(path)
 	prefix := path + "\x00"
 	c.st.removeMatching(func(k string) bool {
 		return strings.HasPrefix(k, prefix)
 	})
-	if c.persistCleaner != nil {
-		c.persistCleaner(path)
+	if c.persistCleaner == nil || c.persistCleaner(path) {
+		// Prune the path's generation entry now that every tier is cleared:
+		// bounds the map under write/delete churn (the #118 shape). Sound
+		// because the bump above advanced globalGen past any captured gen, so a
+		// re-created counter seeds high and stale inserts still mismatch. A
+		// poisoned path keeps its counter.
+		c.gens.Delete(path)
 	}
 }
 
@@ -126,6 +203,7 @@ func (c *dataCache) invalidateRange(path string, off, size int64) {
 	if size <= 0 {
 		return
 	}
+	c.bumpGen(path) // before the memory removal (see invalidatePath)
 	first := int(off / int64(c.chunkSizeBytes))
 	last := int((off + size - 1) / int64(c.chunkSizeBytes))
 	for i := first; i <= last; i++ {
@@ -174,45 +252,7 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 	// so a deferred or disk-promoted write-through could otherwise resurrect
 	// stale-serving — see the putter's NOTE).
 	var poisoned sync.Map // path -> struct{}
-	// gen tracks each path's invalidation generation. The cleaners below bump it
-	// BEFORE clearing the disk tier; a queued persist carries the generation it
-	// saw at enqueue (persistJob.gen), and the write-through (onPersist) drops or
-	// undoes a write whose generation has since advanced. This closes the
-	// async-persist stale-read race: a deferred persist can no longer land a
-	// chunk on disk after its invalidation already ran.
-	// gens maps path -> *atomic.Uint64 generation counter. globalGen is a
-	// process-wide monotonic source: a bump stamps the path's counter with the
-	// next global value rather than a per-path +1, so generations are strictly
-	// increasing across the whole cache. That is what makes PRUNING a path's
-	// entry sound (the cleaners delete it to bound the map, see persistCleaner):
-	// a counter re-created after a delete is seeded from the current high-water
-	// (globalGen.Load()), so it can never alias a generation an in-flight
-	// persistJob captured before the delete. onPersist compares generations by
-	// EQUALITY only, and a re-created counter can equal an old job.gen ONLY when
-	// no bump occurred between that job's enqueue and its persist — exactly when
-	// writing through is correct. Any intervening invalidation advanced globalGen
-	// strictly past the job's value, so the reseed mismatches and the stale write
-	// is dropped (served from memory — safe). A stale chunk can therefore never be
-	// resurrected on disk (the #141 invariant) even though the map is now pruned.
-	var (
-		gens      sync.Map // path -> *atomic.Uint64, lock-free on the read hot path
-		globalGen atomic.Uint64
-	)
-	genCounter := func(path string) *atomic.Uint64 {
-		if v, ok := gens.Load(path); ok { // hot path: no allocation, no lock
-			c, _ := v.(*atomic.Uint64)
-			return c
-		}
-		// First touch (or first after a prune): seed from the high-water so a
-		// re-created entry cannot collide with a pre-delete in-flight job's gen.
-		seed := new(atomic.Uint64)
-		seed.Store(globalGen.Load())
-		actual, _ := gens.LoadOrStore(path, seed) // concurrent first-touchers converge
-		c, _ := actual.(*atomic.Uint64)
-		return c
-	}
-	curGen := func(path string) uint64 { return genCounter(path).Load() }
-	bumpGen := func(path string) { genCounter(path).Store(globalGen.Add(1)) }
+	curGen := c.currentGen
 	loader := func(key string) (any, int, bool) {
 		path, idx, ok := parseChunkKey(key)
 		if !ok {
@@ -235,7 +275,7 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 			// with correct bytes repairs the file (Task 1 dedup-size check).
 			return nil, 0, false
 		}
-		return data, len(data), true
+		return &chunkVal{data: data, ver: ref.Version}, len(data), true
 	}
 	// onPersist is the invalidation-aware write-through: the store calls it from
 	// the async worker with the full job (including the generation captured at
@@ -252,7 +292,11 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 		if curGen(path) != job.gen {
 			return
 		}
-		data, _ := job.value.([]byte) // data store only holds []byte
+		cv, _ := job.value.(*chunkVal) // data store only holds *chunkVal
+		if cv == nil {
+			return
+		}
+		data := cv.data
 		hash, dedup, err := p.WriteChunk(data)
 		if err != nil {
 			log.Log.Warn("persist chunk write-through failed; serving from memory only",
@@ -262,7 +306,7 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 		if dedup {
 			c.rec.CacheDedupeHitInc()
 		}
-		if err := p.PutChunkRef(path, idx, persist.ChunkRef{Hash: hash, Size: uint32(len(data))}); err != nil {
+		if err := p.PutChunkRef(path, idx, persist.ChunkRef{Hash: hash, Size: uint32(len(data)), Version: cv.ver}); err != nil {
 			log.Log.Warn("persist chunk-ref write-through failed; serving from memory only",
 				zap.String("path", path), zap.Int("idx", idx), zap.Error(err))
 			return
@@ -291,46 +335,39 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 	// is nil because data write-through goes through onPersist so it can honour
 	// the per-path generation.
 	c.st = newStoreWithPersist(acct, loader, nil, func(string) {}, "data", rec)
-	c.curGenFn = curGen
-	c.st.genOf = func(key string) uint64 {
-		path, _, ok := parseChunkKey(key)
-		if !ok {
-			return 0
-		}
-		return curGen(path)
-	}
+	c.st.genOf = c.genOfKey
 	c.st.onPersist = onPersist
 	// Chunk persist does a per-chunk fsync (persist.WriteChunk); run it on a
 	// background worker so the read path never blocks on disk. cachedBackend.Close
 	// flushes this before closing the persist tier.
 	c.st.startAsyncPersist(dataPersistQueueDepth)
-	c.persistCleaner = func(path string) {
-		// Advance the generation BEFORE clearing disk so a persist queued with the
-		// old generation is dropped (or, if mid-flight, undone) by onPersist.
-		bumpGen(path)
+	// The cleaners run AFTER the caller bumped the path's generation, so a
+	// persist queued with the old generation is dropped (or, if mid-flight,
+	// undone) by onPersist.
+	c.persistCleaner = func(path string) bool {
 		if err := p.InvalidatePathChunks(path); err != nil {
 			poisoned.Store(path, struct{}{})
 			log.Log.Warn("persist path invalidation failed; poisoning path to avoid serving stale cache",
 				zap.String("path", path), zap.Error(err))
-			return
+			return false
 		}
 		poisoned.Delete(path)
-		// Prune the path's generation entry now that its whole disk tier is
-		// cleared: this reclaims the entry on full-path invalidation, bounding the
-		// write/delete-churn growth (the #118 shape — paths repeatedly written and
-		// invalidated). Sound because the bumpGen above already advanced globalGen
-		// past any in-flight job's captured gen, so a later re-create seeds high
-		// and those jobs still drop. Success path only — a poisoned path keeps its
-		// counter (the error branch returned above). NOTE: a read-only walk over
-		// many distinct, never-invalidated paths still accumulates one entry each
-		// (genCounter creates them on read-miss); fully bounding that needs an
-		// eviction-time prune (sound under the same high-water seed) and is a
-		// follow-up.
-		gens.Delete(path)
+		return true
+	}
+	pp, hasPrefix := p.(interface{ InvalidatePrefixChunks(prefix string) error })
+	c.persistPrefixCleaner = func(prefix string) {
+		if !hasPrefix {
+			return
+		}
+		if err := pp.InvalidatePrefixChunks(prefix); err != nil {
+			// Descendant chunks left on disk are still never served stale: each
+			// carries the version it was read under, and the read path rejects a
+			// version mismatch. Log only.
+			log.Log.Warn("persist subtree invalidation failed",
+				zap.String("prefix", prefix), zap.Error(err))
+		}
 	}
 	c.persistRangeCleaner = func(path string, firstIdx, lastIdx int) {
-		// Advance the generation BEFORE clearing disk (see persistCleaner).
-		bumpGen(path)
 		if err := p.InvalidateChunkRange(path, firstIdx, lastIdx); err != nil {
 			poisoned.Store(path, struct{}{})
 			log.Log.Warn("persist range invalidation failed; poisoning path to avoid serving stale cache",

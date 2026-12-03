@@ -152,10 +152,17 @@ func Open(opts Options) (*Persist, error) {
 	if opts.Root == "" {
 		return nil, errors.New("persist.Open: Root is required")
 	}
-	if err := os.MkdirAll(opts.Root, 0o755); err != nil {
+	// The cache holds remote file contents the server's ACL/identity layer
+	// protected: keep it private to the mounting user (0700 dirs, 0600 files).
+	// Chmod an existing root too — a cache created by an older build was 0755,
+	// and a private root makes the (possibly 0644) files below unreachable.
+	if err := os.MkdirAll(opts.Root, 0o700); err != nil {
 		return nil, errors.Wrap(err, "create cache root")
 	}
-	if err := os.MkdirAll(filepath.Join(opts.Root, "chunks"), 0o755); err != nil {
+	if err := os.Chmod(opts.Root, 0o700); err != nil {
+		return nil, errors.Wrap(err, "chmod cache root")
+	}
+	if err := os.MkdirAll(filepath.Join(opts.Root, "chunks"), 0o700); err != nil {
 		return nil, errors.Wrap(err, "create chunks dir")
 	}
 	lock, err := acquireLockWithRetry(filepath.Join(opts.Root, "LOCK"), opts.LockAcquireTimeout)

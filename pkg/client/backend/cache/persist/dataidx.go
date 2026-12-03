@@ -12,8 +12,9 @@ import (
 // 16 bytes hash + 4 bytes size + 8 bytes version = 28 bytes.
 const chunkRefSize = 28
 
-// ChunkRef is the value stored under data_idx[path\x00idx]. Sub-spec D
-// will populate Version; Sub-spec C writes zero.
+// ChunkRef is the value stored under data_idx[path\x00idx]. Version is the
+// server attr Version the chunk was read under; the cache serves a chunk only
+// while it matches the file's current trusted version.
 type ChunkRef struct {
 	Hash    [16]byte
 	Size    uint32
@@ -122,12 +123,23 @@ func (p *Persist) GetChunkRef(path string, chunkIndex int) (ChunkRef, bool, erro
 // decrements each removed entry's chunk refcount. Hashes whose refcount
 // hits zero have their on-disk chunk files unlinked after the txn.
 func (p *Persist) InvalidatePathChunks(path string) error {
+	return p.invalidateKeyPrefix(dataIdxPathPrefix(path), "InvalidatePathChunks")
+}
+
+// InvalidatePrefixChunks removes every data_idx entry whose path starts with
+// prefix (e.g. "dir/" for all descendants of dir) — the disk half of a subtree
+// invalidation on directory rename / recursive delete. Same refcount and
+// durability handling as InvalidatePathChunks.
+func (p *Persist) InvalidatePrefixChunks(prefix string) error {
+	return p.invalidateKeyPrefix([]byte(prefix), "InvalidatePrefixChunks")
+}
+
+func (p *Persist) invalidateKeyPrefix(prefix []byte, op string) error {
 	// Probe first: skip the writable txn when the path has no cached
 	// chunks (same rationale as InvalidateChunkRange).
 	var hasAny bool
 	if err := p.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bucketDataIdx).Cursor()
-		prefix := dataIdxPathPrefix(path)
 		if k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix) {
 			hasAny = true
 		}
@@ -143,7 +155,6 @@ func (p *Persist) InvalidatePathChunks(path string) error {
 	err := p.db.Update(func(tx *bolt.Tx) error {
 		idx := tx.Bucket(bucketDataIdx)
 		c := idx.Cursor()
-		prefix := dataIdxPathPrefix(path)
 		var keys [][]byte
 		var refs []ChunkRef
 		for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
@@ -183,7 +194,7 @@ func (p *Persist) InvalidatePathChunks(path string) error {
 	// follows a real removal. The hot write path (no cached chunks) never
 	// reaches here; cost is proportional to actual invalidation frequency.
 	if err := p.sync(); err != nil {
-		return errors.Wrap(err, "sync after InvalidatePathChunks")
+		return errors.Wrap(err, "sync after "+op)
 	}
 	if testHookBeforeUnlink != nil {
 		testHookBeforeUnlink()

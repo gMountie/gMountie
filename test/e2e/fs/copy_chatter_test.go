@@ -3,6 +3,7 @@ package fs
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	clientConfig "go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/pkg/proto"
@@ -65,6 +67,9 @@ func (s *CopyChatterSuite) SetupSuite() {
 			XAttrTTL:         clientConfig.DefaultCacheXAttrTTL,
 			Path:             s.T().TempDir(),
 		}),
+		// Short heartbeat: the stream goes live (its first heartbeat starts a
+		// new trust epoch) well before any measurement window.
+		utils.WithHeartbeatInterval(10*time.Second), // production default; the server also sends one on subscribe
 		utils.WithClientUnaryInterceptors(s.rpc.unary),
 		utils.WithClientStreamInterceptors(s.rpc.stream),
 	)
@@ -377,4 +382,52 @@ func ratio(v int64, files int) float64 {
 		return 0
 	}
 	return float64(v) / float64(files)
+}
+
+// TestRewalkChatter measures the metadata RPCs of re-walking an already-cached
+// tree: (1) a warm re-walk, (2) a re-walk after a read larger than the memory
+// tier (the LRU is shared with data chunks, so a big read evicts the tree's
+// attrs/listings to the disk tier). Neither should cost RPCs per entry: trust
+// must survive the memory-tier eviction.
+func (s *CopyChatterSuite) TestRewalkChatter() {
+	mount := s.volume.GetMountPath()
+	src := s.T().TempDir()
+	nFiles, nDirs := generateNodeModulesTree(s.T(), src)
+	tree := filepath.Join(mount, "rewalk")
+	out, err := exec.Command("cp", "-a", src, tree).CombinedOutput()
+	s.Require().NoError(err, "cp -a failed: %s", string(out))
+
+	walk := func() {
+		time.Sleep(2 * time.Second) // past the kernel attr/entry timeout: every lookup reaches the cache
+		s.Require().NoError(filepath.Walk(tree, func(_ string, _ os.FileInfo, err error) error { return err }))
+	}
+	total := func() int64 {
+		var n int64
+		for _, m := range []string{"GetAttr", "GetAttrIfChanged", "Lookup", "ReadDir", "ReadDirPlus", "OpenDir"} {
+			n += s.rpc.count(m)
+		}
+		return n
+	}
+	walk() // prime
+
+	s.rpc.reset()
+	walk()
+	s.T().Logf("warm re-walk (%d files, %d dirs): %d metadata RPCs", nFiles, nDirs, total())
+	s.rpc.report(s.T(), nFiles, nDirs)
+
+	big := filepath.Join(s.volume.GetSrcPath(), "big.bin")
+	f, err := os.Create(big)
+	s.Require().NoError(err)
+	s.Require().NoError(f.Truncate(int64(clientConfig.DefaultCacheMemoryMaxBytes) + 64<<20))
+	s.Require().NoError(f.Close())
+	rf, err := os.Open(filepath.Join(mount, "big.bin"))
+	s.Require().NoError(err)
+	_, err = io.Copy(io.Discard, rf)
+	s.Require().NoError(err)
+	s.Require().NoError(rf.Close())
+
+	s.rpc.reset()
+	walk()
+	s.T().Logf("re-walk after %d MiB read: %d metadata RPCs", (int64(clientConfig.DefaultCacheMemoryMaxBytes)+64<<20)>>20, total())
+	s.rpc.report(s.T(), nFiles, nDirs)
 }

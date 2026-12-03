@@ -37,7 +37,7 @@ func (s *CachedBackendTestSuite) SetupTest() {
 	// tests exercise pure cache hit/miss semantics without triggering the
 	// validity-gating path. Tests that specifically target gating
 	// (TestUnverified*) construct their own backend without this flip.
-	cb.validity.markGlobalVerified()
+	cb.validity.markTrustAll()
 	s.b = cb
 }
 
@@ -48,6 +48,12 @@ func (s *CachedBackendTestSuite) openCachedHandle(path string) (backend.FileHand
 	innerH := iomocks.NewMockFileHandle(s.T())
 	innerH.EXPECT().Unwrap().Return(innerH).Maybe()
 	s.inner.EXPECT().Open(mock.Anything, path, mock.Anything).Return(innerH, proto.FsError_FS_OK).Once()
+	// Reads pin the file's trusted attrs (version + size) before touching the
+	// data cache. Prime a large, version-0 attr (matching data.put's version 0)
+	// unless the test already cached one.
+	if _, hit, _ := s.b.attr.get(path); !hit {
+		s.b.attr.putPositive(path, &backend.Attr{Ino: 1, Size: 1 << 30})
+	}
 	h, st := s.b.Open(context.Background(), path, 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	return h, innerH
@@ -271,6 +277,7 @@ func (s *CachedBackendTestSuite) TestReadHandlesEOFMidStream() {
 	// File is shorter than a chunk — inner returns 500 bytes for a 1024-byte
 	// read request. The cached backend should propagate that as a short
 	// read of 500 without padding or looping forever.
+	s.b.attr.putPositive("/short", &backend.Attr{Ino: 1, Size: 500})
 	h, innerH := s.openCachedHandle("/short")
 	s.inner.EXPECT().Read(mock.Anything, innerH, int64(0), mock.Anything).
 		RunAndReturn(func(_ context.Context, _ backend.FileHandle, _ int64, buf []byte) (int, proto.FsError) {
@@ -365,7 +372,8 @@ func (s *CachedBackendTestSuite) TestWriteUpdatesAttrAndInvalidatesData() {
 	s.Require().True(hit)
 	s.Require().True(pos)
 	s.Assert().Equal(uint64(100), a.Size, "in-file write keeps the larger cached size")
-	s.Assert().True(s.b.validity.isPathVerified("/f"), "write stamps the path verified")
+	_, _, _, stamp := s.b.attr.lookup("/f")
+	s.Assert().Equal(s.b.validity.currentEpoch(), stamp, "write stamps the attr with the current epoch")
 }
 
 func (s *CachedBackendTestSuite) TestWriteGrowsCachedSize() {
@@ -860,25 +868,45 @@ func (s *CachedBackendTestSuite) TestUnverifiedStateGatesStatViaGetAttrIfChanged
 	inner := iomocks.NewMockFileSystemBackend(s.T())
 	be := newUnverifiedBackend(s.T(), inner)
 
-	// First Stat: cache miss → inner.Stat called, entry populated.
-	inner.EXPECT().Stat(mock.Anything, "f").Return(&backend.Attr{Ino: 7, Size: 11, Version: 42}, proto.FsError_FS_OK).Once()
-	_, st := be.Stat(context.Background(), "f")
-	s.Require().Equal(proto.FsError_FS_OK, st)
-
-	// Second Stat: cache hit but unverified → GetAttrIfChanged called.
+	// An entry not stamped in the current epoch (e.g. loaded from the disk tier
+	// of a previous mount) must revalidate once, then be trusted.
+	be.attr.putPositive("f", &backend.Attr{Ino: 7, Size: 11, Version: 42})
 	inner.EXPECT().GetAttrIfChanged(mock.Anything, "f", uint64(42)).Return(nil, true, proto.FsError_FS_OK).Once()
 	a, st := be.Stat(context.Background(), "f")
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(uint64(42), a.Version)
+
+	// Revalidated this epoch: trusted, no further RPC (Once above enforces).
+	_, st = be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+}
+
+// TestEpochTransitionForcesRevalidation is the regression for the
+// first-heartbeat-trusts-everything bug: an entry trusted before the Subscribe
+// stream (re)connects may have missed events while no stream was attached, so
+// it must revalidate after the transition.
+func (s *CachedBackendTestSuite) TestEpochTransitionForcesRevalidation() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	inner.EXPECT().Stat(mock.Anything, "f").Return(&backend.Attr{Version: 42}, proto.FsError_FS_OK).Once()
+	_, st := be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	be.validity.markGlobalVerified() // stream (re)connected: events may have been missed
+
+	changed := &backend.Attr{Version: 43, Size: 5}
+	inner.EXPECT().GetAttrIfChanged(mock.Anything, "f", uint64(42)).Return(changed, false, proto.FsError_FS_OK).Once()
+	a, st := be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Assert().Equal(uint64(43), a.Version, "stale pre-transition entry must not be served")
 }
 
 func (s *CachedBackendTestSuite) TestUnverifiedRevalidationOnVersionChangeInvalidatesAllThree() {
 	inner := iomocks.NewMockFileSystemBackend(s.T())
 	be := newUnverifiedBackend(s.T(), inner)
 
-	// Seed the cache.
-	inner.EXPECT().Stat(mock.Anything, "f").Return(&backend.Attr{Version: 42}, proto.FsError_FS_OK).Once()
-	_, _ = be.Stat(context.Background(), "f")
+	// Seed an untrusted (unstamped) entry.
+	be.attr.putPositive("f", &backend.Attr{Version: 42})
 
 	// Version changed: server returns new attrs.
 	freshAttr := &backend.Attr{Version: 99, Size: 200}
@@ -893,9 +921,8 @@ func (s *CachedBackendTestSuite) TestUnverifiedRevalidationENOENTReturnsNotFound
 	inner := iomocks.NewMockFileSystemBackend(s.T())
 	be := newUnverifiedBackend(s.T(), inner)
 
-	// Seed the cache.
-	inner.EXPECT().Stat(mock.Anything, "f").Return(&backend.Attr{Version: 42}, proto.FsError_FS_OK).Once()
-	_, _ = be.Stat(context.Background(), "f")
+	// Seed an untrusted (unstamped) entry.
+	be.attr.putPositive("f", &backend.Attr{Version: 42})
 
 	// Path gone on server.
 	inner.EXPECT().GetAttrIfChanged(mock.Anything, "f", uint64(42)).Return(nil, false, proto.FsError_FS_ENOENT).Once()
@@ -913,9 +940,8 @@ func (s *CachedBackendTestSuite) TestCopyFileRangeInvalidatesDestination() {
 	dstH, innerDst := s.openCachedHandle("/dst")
 
 	// Seed dst attr cache.
-	s.inner.EXPECT().Stat(mock.Anything, "/dst").Return(&backend.Attr{Ino: 2, Size: 4096}, proto.FsError_FS_OK).Once()
-	_, st := s.b.Stat(context.Background(), "/dst")
-	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.b.attr.putPositive("/dst", &backend.Attr{Ino: 2, Size: 4096})
+	var st proto.FsError
 
 	// Seed dst data cache: chunk 0 ([0,1024)) and chunk 2 ([2048,3072)).
 	buf := make([]byte, 1024)
@@ -939,6 +965,10 @@ func (s *CachedBackendTestSuite) TestCopyFileRangeInvalidatesDestination() {
 	s.Require().Equal(proto.FsError_FS_OK, cst)
 	s.Require().Equal(uint64(100), n)
 
+	// Attr must MISS after the copy (size/mtime moved): the next Read pins the
+	// file's attrs first, so it refetches them exactly once.
+	s.inner.EXPECT().Stat(mock.Anything, "/dst").Return(&backend.Attr{Ino: 2, Size: 4096}, proto.FsError_FS_OK).Once()
+
 	// Chunk 0 must MISS (re-fetch from inner)...
 	s.inner.EXPECT().Read(mock.Anything, innerDst, int64(0), mock.Anything).
 		RunAndReturn(func(_ context.Context, _ backend.FileHandle, _ int64, b []byte) (int, proto.FsError) {
@@ -950,9 +980,7 @@ func (s *CachedBackendTestSuite) TestCopyFileRangeInvalidatesDestination() {
 	_, st = s.b.Read(context.Background(), dstH, 2048, buf)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 
-	// Attr must MISS after the copy (size/mtime moved).
-	s.inner.EXPECT().Stat(mock.Anything, "/dst").Return(&backend.Attr{Ino: 2, Size: 4096}, proto.FsError_FS_OK).Once()
-	_, st = s.b.Stat(context.Background(), "/dst")
+	_, st = s.b.Stat(context.Background(), "/dst") // now a hit (Once above)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 }
 
@@ -1063,7 +1091,7 @@ func newXAttrBackend(t *testing.T, inner *iomocks.MockFileSystemBackend) *cached
 		AttrTTL:        time.Hour,
 		XAttrTTL:       time.Hour,
 	}, nil, nil, "", nil, nil).(*cachedBackend)
-	cb.validity.markGlobalVerified()
+	cb.validity.markTrustAll()
 	return cb
 }
 
@@ -1120,7 +1148,7 @@ func (s *CachedBackendTestSuite) TestRenameInvalidatesDescendantsAcrossDiskTier(
 	inner.EXPECT().Close().Return(nil).Maybe()
 	be := NewCachedBackend(inner, Config{AttrTTL: time.Hour, DirTTL: time.Hour, ChunkSizeBytes: 1024}, p, nil, "", nil, nil).(*cachedBackend)
 	defer be.Close()
-	be.validity.markGlobalVerified()
+	be.validity.markTrustAll()
 
 	// Prime a descendant attr; the synchronous putter writes it through to disk.
 	be.attr.putPositive("d/.git", &backend.Attr{Ino: 7})

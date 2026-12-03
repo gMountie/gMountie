@@ -218,15 +218,16 @@ func (s *DelegationSkipSuite) TestDelegatedPathSkipsReadRevalidation() {
 	s.oracle.delegated["files/delegated"] = true
 	s.b.validity.markGlobalUnverified()
 
-	// Prime attrs (needed by the revalidation path inside Read).
-	s.primeAttr("files/delegated", 11)
-	s.primeAttr("files/other", 13)
-
-	// Prime chunk 0 for both paths so the read loop is satisfied from the data
-	// cache and never calls inner.Read (which would panic via PassthroughBackend).
+	// Prime attrs (needed by the revalidation path inside Read) and chunk 0 for
+	// both paths — read under the same version and ending at the attr size — so
+	// the read loop is satisfied from the data cache and never calls inner.Read
+	// (which would panic via PassthroughBackend).
 	chunk := []byte("hello cache")
-	s.b.data.put("files/delegated", 0, chunk)
-	s.b.data.put("files/other", 0, chunk)
+	for path, ver := range map[string]uint64{"files/delegated": 11, "files/other": 13} {
+		s.b.attr.putPositive(path, &backend.Attr{Version: ver, Size: uint64(len(chunk))})
+		s.inner.setVersion(path, ver)
+		s.b.data.putGen(path, 0, chunk, s.b.data.currentGen(path), ver)
+	}
 
 	// Build cachedHandles directly (same package — no Open call needed).
 	hDelegated := newCachedHandle(&fakeFileHandle{path: "files/delegated"}, "files/delegated")

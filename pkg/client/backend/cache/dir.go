@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"encoding/gob"
+	"sync/atomic"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -13,6 +14,7 @@ import (
 type dirEntry struct {
 	entries   []backend.DirEntry
 	expiresAt time.Time
+	epoch     atomic.Uint64 // trust epoch (see attrEntry.epoch)
 }
 
 type dirCache struct {
@@ -35,27 +37,54 @@ func newDirCache(acct *accountant, dirTTL time.Duration, now func() time.Time, r
 // expiry. Returned slice is a copy; callers may not mutate the cached
 // view.
 func (c *dirCache) get(path string) ([]backend.DirEntry, bool) {
+	out, hit, _ := c.lookup(path)
+	return out, hit
+}
+
+// lookup is get plus the listing's trust epoch.
+func (c *dirCache) lookup(path string) ([]backend.DirEntry, bool, uint64) {
 	e := c.st.get(path)
 	if e == nil {
-		return nil, false
+		return nil, false, 0
 	}
 	de, _ := e.value.(*dirEntry) // dir store only holds *dirEntry
 	// dirTTL=0 means "never expire on time alone"; Subscribe push or
 	// explicit invalidation are the only eviction signals in that mode.
 	if c.dirTTL > 0 && c.now().After(de.expiresAt) {
 		c.st.remove(path)
-		return nil, false
+		return nil, false, 0
 	}
 	out := make([]backend.DirEntry, len(de.entries))
 	copy(out, de.entries)
-	return out, true
+	return out, true, de.epoch.Load()
 }
 
+// put caches a listing with no trust stamp (tests).
 func (c *dirCache) put(path string, entries []backend.DirEntry) {
+	c.putAt(path, entries, 0)
+}
+
+// putAt caches a listing stamped with trust epoch.
+func (c *dirCache) putAt(path string, entries []backend.DirEntry, epoch uint64) {
 	stored := make([]backend.DirEntry, len(entries))
 	copy(stored, entries)
 	de := &dirEntry{entries: stored, expiresAt: c.now().Add(c.dirTTL)}
+	de.epoch.Store(epoch)
 	c.st.put(path, de, dirEntrySize(path, de))
+}
+
+// restamp marks the cached listing for path (if any) trusted in epoch.
+func (c *dirCache) restamp(path string, epoch uint64) {
+	e := c.st.get(path)
+	if e == nil {
+		return
+	}
+	if de, _ := e.value.(*dirEntry); de != nil {
+		de.epoch.Store(epoch)
+		if c.st.putter != nil {
+			c.st.putter(path, de, e.size) // keep the trust across a disk reload
+		}
+	}
 }
 
 func (c *dirCache) invalidate(path string) { c.st.remove(path) }
@@ -89,7 +118,8 @@ func dirEntrySize(path string, de *dirEntry) int {
 // persistedDir is the on-disk shape of a cached listing.
 type persistedDir struct {
 	Entries   []backend.DirEntry
-	ExpiresAt int64 // unix nanos
+	ExpiresAt int64  // unix nanos
+	Epoch     uint64 // trust epoch (see persistedAttr.Epoch)
 }
 
 // newDirCacheWithPersist constructs a dirCache that fronts the persist
@@ -112,11 +142,12 @@ func newDirCacheWithPersist(acct *accountant, dirTTL time.Duration, now func() t
 			return nil, 0, false
 		}
 		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt)}
+		de.epoch.Store(pd.Epoch) // trusted only if still the live epoch
 		return de, dirEntrySize(key, de), true
 	}
 	putter := func(key string, value any, _ int) {
 		de, _ := value.(*dirEntry) // dir store only holds *dirEntry
-		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano()}
+		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano(), Epoch: de.epoch.Load()}
 		var buf bytes.Buffer
 		if err := gob.NewEncoder(&buf).Encode(pd); err != nil {
 			return

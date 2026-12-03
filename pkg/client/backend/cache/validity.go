@@ -1,15 +1,15 @@
 package cache
 
 import (
-	"sync"
+	"crypto/rand"
+	"encoding/binary"
 	"sync/atomic"
 )
 
-// validityState describes whether cache entries can be trusted without
-// a server-side revalidation. The zero value (stateUnverified) is the
-// safe default: a freshly-constructed tracker on a freshly-opened
-// cachedBackend starts in revalidation mode until the subscribeConsumer
-// receives its first HEARTBEAT.
+// validityState describes whether the Subscribe push stream is live. The zero
+// value (stateUnverified) is the safe default: a freshly-constructed tracker on
+// a freshly-opened cachedBackend starts in revalidation mode until the
+// subscribeConsumer receives its first HEARTBEAT.
 type validityState int32
 
 const (
@@ -17,76 +17,87 @@ const (
 	stateVerified   validityState = 1
 )
 
-// validityTracker is the Sub-spec D freshness arbiter. Read paths check
-// it before serving cached bytes; subscribeConsumer flips it.
+// validityTracker is the freshness arbiter. Trust is PER ENTRY, not global:
+// every cached attr/dir entry carries the trust epoch it was fetched or
+// revalidated in, and an entry is trusted only while that epoch is current.
 //
-// Per-path stamps carry the epoch they were captured in. markGlobalUnverified
-// bumps the epoch, which atomically invalidates every prior-epoch stamp without
-// touching the map — closing the lost-update race where a concurrent
-// markPathVerified (a FUSE-op goroutine still inside revalidate) landed a
-// prior-epoch stamp after a non-atomic clear, leaking a stamp into the new
-// unverified epoch.
+// The epoch advances on every Subscribe state transition — stream lost
+// (markGlobalUnverified) AND stream (re)established (markGlobalVerified). A
+// transition means events may have been missed (no resume cursor exists), so
+// every entry cached before it must be revalidated once (one GetAttrIfChanged)
+// before it is trusted again. Entries fetched or revalidated within the live
+// epoch are trusted with zero RPCs until the next transition; push
+// invalidations keep them fresh in the meantime.
+//
+// Before this design, the first heartbeat marked the WHOLE cache trusted,
+// including entries loaded from a previous mount's disk tier and entries cached
+// before a stream drop — events emitted while this client was offline were
+// never replayed, so those entries were served stale indefinitely.
+//
+// trustAll is the Subscribe-disabled mode: freshness is TTL-only, every live
+// entry is trusted.
 type validityTracker struct {
-	state         atomic.Int32  // validityState
-	epoch         atomic.Uint64 // bumped by markGlobalUnverified; stamps from a stale epoch are non-authoritative
-	verifiedPaths sync.Map      // path → uint64 epoch, populated during partial revalidation under stateUnverified
+	state    atomic.Int32  // validityState (stream live?) — metrics / tests
+	epoch    atomic.Uint64 // current trust epoch; random non-zero per-mount base, so a zero or foreign stamp is never current
+	trustAll atomic.Bool
 }
 
+// newValidityTracker starts the epoch at a random per-mount base. Epochs are
+// persisted with cached entries (so an entry trusted in the live epoch stays
+// trusted after a memory-tier eviction + disk reload); the random base makes a
+// stamp written by a PREVIOUS mount practically never equal to a live epoch,
+// so a previous mount's disk tier is never trusted without revalidation.
 func newValidityTracker() *validityTracker {
-	return &validityTracker{}
+	v := &validityTracker{}
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	base := binary.LittleEndian.Uint64(b[:]) &^ (1<<32 - 1) // room for 2^32 transitions
+	if base == 0 {
+		base = 1 << 32
+	}
+	v.epoch.Store(base)
+	return v
 }
 
 func (v *validityTracker) globalState() validityState {
 	return validityState(v.state.Load())
 }
 
-// currentEpoch returns the live unverified epoch. revalidate captures this
-// BEFORE its GetAttrIfChanged RPC and threads it into markPathVerified, so a
-// stamp is only ever attributed to the epoch the revalidation actually began in
-// — never a newer epoch a concurrent markGlobalUnverified advanced to mid-flight.
+// currentEpoch returns the live trust epoch. Callers capture it BEFORE the RPC
+// whose result they cache, so an entry is only ever stamped with the epoch the
+// fetch actually began in — never a newer epoch a concurrent transition
+// advanced to mid-flight (that would trust bytes sampled before the
+// transition).
 func (v *validityTracker) currentEpoch() uint64 {
 	return v.epoch.Load()
 }
 
-func (v *validityTracker) markGlobalVerified() {
-	v.state.Store(int32(stateVerified))
-	// Once we trust the whole cache, per-path stamps are redundant and
-	// just consume memory. Clear them.
-	v.verifiedPaths.Range(func(k, _ any) bool {
-		v.verifiedPaths.Delete(k)
+// trusted reports whether an entry stamped with stamp can be served without a
+// revalidation RPC.
+func (v *validityTracker) trusted(stamp uint64) bool {
+	if v.trustAll.Load() {
 		return true
-	})
+	}
+	return stamp != 0 && stamp == v.epoch.Load()
 }
 
-func (v *validityTracker) markGlobalUnverified() {
-	v.state.Store(int32(stateUnverified))
-	// A new unverified epoch invalidates the prior epoch's per-path stamps —
-	// those stamps are only meaningful within a single disconnect window. The
-	// epoch bump does this atomically: any stamp carrying the old epoch now
-	// fails the equality check in isPathVerified, so no map clear (and no
-	// lost-update race against a concurrent markPathVerified) is needed.
+// markTrustAll switches to TTL-only freshness (Subscribe disabled).
+func (v *validityTracker) markTrustAll() {
+	v.trustAll.Store(true)
+	v.state.Store(int32(stateVerified))
+}
+
+// markGlobalVerified records that the push stream is live. It starts a NEW
+// epoch: entries from before this point may have missed events while no stream
+// was attached, so they each revalidate once before being trusted.
+func (v *validityTracker) markGlobalVerified() {
+	v.state.Store(int32(stateVerified))
 	v.epoch.Add(1)
 }
 
-// markPathVerified records that path was revalidated during the unverified
-// epoch captured at the start of revalidation. The caller (revalidate) passes
-// that captured epoch rather than loading it here, so a markGlobalUnverified
-// racing the revalidation cannot make a late stamp masquerade as current.
-func (v *validityTracker) markPathVerified(path string, epoch uint64) {
-	v.verifiedPaths.Store(path, epoch)
-}
-
-// isPathVerified reports whether path holds a stamp from the CURRENT unverified
-// epoch. A stamp captured before a markGlobalUnverified bump is non-authoritative
-// and returns false, forcing a revalidation rather than serving stale attrs.
-func (v *validityTracker) isPathVerified(path string) bool {
-	e, ok := v.verifiedPaths.Load(path)
-	if !ok {
-		return false
-	}
-	stamped, ok := e.(uint64)
-	if !ok {
-		return false
-	}
-	return stamped == v.epoch.Load()
+// markGlobalUnverified records that the push stream is down. It starts a new
+// epoch so entries trusted under the lost stream revalidate before reuse.
+func (v *validityTracker) markGlobalUnverified() {
+	v.state.Store(int32(stateUnverified))
+	v.epoch.Add(1)
 }

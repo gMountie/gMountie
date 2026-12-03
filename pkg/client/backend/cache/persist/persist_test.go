@@ -115,4 +115,36 @@ func (s *PersistOpenSuite) TestFormatMismatchTriggersWipe() {
 	s.Assert().True(os.IsNotExist(err), "wipe must have removed chunks/sentinel")
 }
 
+// TestCacheIsPrivateToUser: cached chunks are remote file contents the server
+// protected; other local users must not be able to read them. An existing
+// world-readable root (older builds used 0755) is tightened on Open.
+func (s *PersistOpenSuite) TestCacheIsPrivateToUser() {
+	root := filepath.Join(s.dir, "cache")
+	s.Require().NoError(os.MkdirAll(root, 0o755))
+	p, err := persist.Open(persist.Options{Root: root})
+	s.Require().NoError(err)
+	defer func() { _ = p.Close() }()
+
+	st, err := os.Stat(root)
+	s.Require().NoError(err)
+	s.Equal(os.FileMode(0o700), st.Mode().Perm(), "cache root")
+
+	hash, _, err := p.WriteChunk([]byte("secret"))
+	s.Require().NoError(err)
+	var found bool
+	s.Require().NoError(filepath.Walk(filepath.Join(root, "chunks"), func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			s.Equal(os.FileMode(0o700), info.Mode().Perm(), "chunk dir %s", path)
+			return nil
+		}
+		found = true
+		s.Equal(os.FileMode(0o600), info.Mode().Perm(), "chunk file %s", path)
+		return nil
+	}))
+	s.True(found, "chunk %x written", hash)
+}
+
 func TestPersistOpenSuite(t *testing.T) { suite.Run(t, new(PersistOpenSuite)) }

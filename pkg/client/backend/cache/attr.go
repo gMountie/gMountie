@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"encoding/gob"
+	"sync/atomic"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -12,11 +13,20 @@ import (
 
 // attrEntry is the value stored in attrCache. negative=true means a
 // prior Lookup returned ENOENT; attr is then nil. expiresAt is the
-// absolute deadline at which the entry should be treated as a miss.
+// absolute deadline at which the entry should be treated as a miss. epoch is
+// the validity trust epoch the entry was fetched or last revalidated in (0 =
+// never trusted, e.g. loaded from the disk tier); see validityTracker.
 type attrEntry struct {
 	attr      *backend.Attr
 	negative  bool
 	expiresAt time.Time
+	epoch     atomic.Uint64
+}
+
+func newAttrEntry(attr *backend.Attr, negative bool, expiresAt time.Time, epoch uint64) *attrEntry {
+	ae := &attrEntry{attr: attr, negative: negative, expiresAt: expiresAt}
+	ae.epoch.Store(epoch)
+	return ae
 }
 
 // attrCache is a thin TTL wrapper over a store. attrTTL and negativeTTL
@@ -58,9 +68,15 @@ func newAttrCache(acct *accountant, attrTTL, negativeTTL time.Duration, now func
 // attr is uncopied because real call sites today only read fields,
 // but the no-mutate rule is contract, not enforcement.
 func (c *attrCache) get(path string) (*backend.Attr, bool, bool) {
+	a, hit, pos, _ := c.lookup(path)
+	return a, hit, pos
+}
+
+// lookup is get plus the entry's trust epoch (0 on a miss).
+func (c *attrCache) lookup(path string) (*backend.Attr, bool, bool, uint64) {
 	e := c.st.get(path)
 	if e == nil {
-		return nil, false, false
+		return nil, false, false, 0
 	}
 	// attr store only holds *attrEntry; the assertion can't fail.
 	ae, _ := e.value.(*attrEntry)
@@ -69,30 +85,57 @@ func (c *attrCache) get(path string) (*backend.Attr, bool, bool) {
 	if ae.negative {
 		if c.negativeTTL > 0 && c.now().After(ae.expiresAt) {
 			c.st.remove(path)
-			return nil, false, false
+			return nil, false, false, 0
 		}
-		return nil, true, false
+		return nil, true, false, ae.epoch.Load()
 	}
 	if c.attrTTL > 0 && c.now().After(ae.expiresAt) {
 		c.st.remove(path)
-		return nil, false, false
+		return nil, false, false, 0
 	}
-	return ae.attr, true, true
+	return ae.attr, true, true, ae.epoch.Load()
 }
 
-// putPositive caches a successful Stat result.
+// putPositive caches a Stat result with no trust stamp (tests; production code
+// stamps the epoch the fetch began in via putPositiveAt).
 func (c *attrCache) putPositive(path string, attr *backend.Attr) {
+	c.putPositiveAt(path, attr, 0)
+}
+
+// putPositiveAt caches a successful Stat result stamped with trust epoch.
+func (c *attrCache) putPositiveAt(path string, attr *backend.Attr, epoch uint64) {
 	if attr == nil {
 		return
 	}
-	ae := &attrEntry{attr: attr, expiresAt: c.now().Add(c.attrTTL)}
+	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch)
 	c.st.put(path, ae, attrEntrySize(path, ae))
 }
 
-// putNegative caches an ENOENT result.
+// putNegative caches an ENOENT result with no trust stamp (tests).
 func (c *attrCache) putNegative(path string) {
-	ae := &attrEntry{negative: true, expiresAt: c.now().Add(c.negativeTTL)}
+	c.putNegativeAt(path, 0)
+}
+
+// putNegativeAt caches an ENOENT result stamped with trust epoch.
+func (c *attrCache) putNegativeAt(path string, epoch uint64) {
+	ae := newAttrEntry(nil, true, c.now().Add(c.negativeTTL), epoch)
 	c.st.put(path, ae, attrEntrySize(path, ae))
+}
+
+// restamp marks the cached entry for path (if any) as trusted in epoch — a
+// revalidation just confirmed it unchanged. In place (atomic), then written
+// through so a later disk reload keeps the trust.
+func (c *attrCache) restamp(path string, epoch uint64) {
+	e := c.st.get(path)
+	if e == nil {
+		return
+	}
+	if ae, _ := e.value.(*attrEntry); ae != nil {
+		ae.epoch.Store(epoch)
+		if c.st.putter != nil {
+			c.st.putter(path, ae, e.size)
+		}
+	}
 }
 
 // invalidate drops the cached entry for path (positive or negative).
@@ -136,7 +179,9 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 	updated.Mtimensec = uint32(now.Nanosecond())
 	updated.Ctime = uint64(now.Unix())
 	updated.Ctimensec = uint32(now.Nanosecond())
-	ne := &attrEntry{attr: &updated, expiresAt: now.Add(c.attrTTL)}
+	// Keep the prior trust stamp: a local create only proves the parent's
+	// times moved, not that the rest of the cached entry is current.
+	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), ae.epoch.Load())
 	c.st.put(path, ne, attrEntrySize(path, ne))
 }
 
@@ -149,7 +194,7 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 // next Stat then populates it and later writes bump that. Returns true when an
 // entry was updated, so the caller can stamp the path verified to keep the
 // post-write GetAttr served from cache.
-func (c *attrCache) bumpSize(path string, writtenEnd int64) bool {
+func (c *attrCache) bumpSize(path string, writtenEnd int64, epoch uint64) bool {
 	e := c.st.get(path)
 	if e == nil {
 		return false
@@ -165,7 +210,7 @@ func (c *attrCache) bumpSize(path string, writtenEnd int64) bool {
 	now := c.now()
 	updated.Mtime = uint64(now.Unix())
 	updated.Mtimensec = uint32(now.Nanosecond())
-	ne := &attrEntry{attr: &updated, expiresAt: now.Add(c.attrTTL)}
+	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), epoch)
 	c.st.put(path, ne, attrEntrySize(path, ne))
 	return true
 }
@@ -192,6 +237,7 @@ type persistedAttr struct {
 	Negative  bool
 	ExpiresAt int64 // unix nanos
 	Version   uint64
+	Epoch     uint64 // trust epoch (validityTracker); 0 in pre-epoch caches
 }
 
 // newAttrCacheWithPersist constructs an attrCache that fronts the
@@ -219,17 +265,17 @@ func newAttrCacheWithPersist(acct *accountant, attrTTL, negativeTTL time.Duratio
 		if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&pa); err != nil {
 			return nil, 0, false
 		}
-		ae := &attrEntry{
-			attr:      pa.Attr,
-			negative:  pa.Negative,
-			expiresAt: time.Unix(0, pa.ExpiresAt),
-		}
+		// The persisted epoch is trusted only if it is the LIVE epoch (an entry
+		// evicted from memory and reloaded within the same epoch). A previous
+		// mount's epochs never match (random per-mount base), so its entries
+		// revalidate once.
+		ae := newAttrEntry(pa.Attr, pa.Negative, time.Unix(0, pa.ExpiresAt), pa.Epoch)
 		return ae, attrEntrySize(key, ae), true
 	}
 	putter := func(key string, value any, _ int) {
 		ae, _ := value.(*attrEntry) // store only holds *attrEntry
 
-		pa := persistedAttr{Attr: ae.attr, Negative: ae.negative, ExpiresAt: ae.expiresAt.UnixNano()}
+		pa := persistedAttr{Attr: ae.attr, Negative: ae.negative, ExpiresAt: ae.expiresAt.UnixNano(), Epoch: ae.epoch.Load()}
 		var buf bytes.Buffer
 		if err := gob.NewEncoder(&buf).Encode(pa); err != nil {
 			return

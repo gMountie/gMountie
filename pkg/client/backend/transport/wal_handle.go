@@ -33,6 +33,7 @@ package transport
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -104,6 +105,14 @@ type walHandle struct {
 
 	dirty        atomic.Bool
 	lastWriteErr atomic.Int32
+
+	// sendMu serialises every "take bytes out of the coalescer + put them on
+	// the wire" sequence. The coalescer can now be drained by OTHER goroutines
+	// (a Read or SetAttr on the same path drains every open writer — see
+	// BackendClient.drainPathWriters); without this lock such a drain could
+	// race this handle's own big write and reorder overlapping bytes on the
+	// server.
+	sendMu sync.Mutex
 }
 
 // compile-time check: walHandle must satisfy backend.FileHandle.
@@ -188,20 +197,22 @@ func (wh *walHandle) takeWriteErr() proto.FsError {
 func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
 	wh.dirty.Store(true)
 	if h := wh.coalescer; h == nil {
-		// Should not happen (walHandle is only constructed with threshold>0),
-		// but guard defensively.
+		// Coalescing disabled (threshold 0): straight to the wire.
 		return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
 	}
-	// Big write: drain pending first, then send big directly.
+	// Big write: drain pending first (under sendMu, so a concurrent drain can't
+	// reorder it), then send big directly WITHOUT the lock — the big payload
+	// never touched the coalescer, and holding sendMu across it would
+	// serialize every write on the fd behind one large RPC.
 	if len(data) >= wh.threshold {
-		if pending := wh.coalescer.Drain(); pending != nil {
-			if _, st := wh.b.streamingWrite(wh.leaf, pending.Data, pending.Offset, uuid.NewString()); st != proto.FsError_FS_OK {
-				wh.recordWriteErr(st)
-				return 0, st
-			}
+		if st := wh.drainCoalescer(); st != proto.FsError_FS_OK {
+			wh.recordWriteErr(st)
+			return 0, st
 		}
 		return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
 	}
+	wh.sendMu.Lock()
+	defer wh.sendMu.Unlock()
 	// Small write: append to coalescer; flush batch if returned.
 	if batch := wh.coalescer.Append(data, off); batch != nil {
 		if _, st := wh.b.streamingWrite(wh.leaf, batch.Data, batch.Offset, uuid.NewString()); st != proto.FsError_FS_OK {
@@ -218,6 +229,8 @@ func (wh *walHandle) drainCoalescer() proto.FsError {
 	if wh.coalescer == nil {
 		return proto.FsError_FS_OK
 	}
+	wh.sendMu.Lock()
+	defer wh.sendMu.Unlock()
 	pending := wh.coalescer.Drain()
 	if pending == nil {
 		return proto.FsError_FS_OK
@@ -245,6 +258,8 @@ func (wh *walHandle) flush(ctx context.Context) proto.FsError {
 	if !wh.dirty.Load() {
 		return proto.FsError_FS_OK
 	}
+	wh.sendMu.Lock()
+	defer wh.sendMu.Unlock()
 	var pendingOff int64
 	var pendingData []byte
 	if wh.coalescer != nil {
@@ -301,21 +316,81 @@ func (wh *walHandle) release() {
 
 // ── CopyFileRange helper ──────────────────────────────────────────────────────
 
-// coalescerDrainFor drains the coalescer for fh if it is a *walHandle, or
-// falls back to the BackendClient's legacy drainCoalescer for a raw
-// *grpcFileHandle. Used by CopyFileRange and Lseek which drain pending bytes
-// before server-side operations that must observe current file state.
-//
-// Deprecated path (grpcFileHandle with coalescer) is unreachable after Task 9b:
-// all coalesced handles are walHandles. The fallback guard remains for safety.
+// coalescerDrainFor drains the coalescer for fh. Used by CopyFileRange and
+// Lseek which drain pending bytes before server-side operations that must
+// observe current file state. Every handle is a *walHandle (newFileHandle
+// always wraps), so a handle without one has nothing buffered.
 func (b *BackendClient) coalescerDrainFor(fh backend.FileHandle) proto.FsError {
 	if wh := resolveWalHandle(fh); wh != nil {
 		return wh.drainCoalescer()
 	}
-	// Legacy: grpcFileHandle still has a coalescer (only reached pre-Task-9b or
-	// when coalescing is disabled — in the latter case Drain is a no-op anyway).
-	if h := resolveHandle(fh); h != nil {
-		return b.drainCoalescer(h)
+	if resolveHandle(fh) != nil {
+		return proto.FsError_FS_OK
 	}
 	return proto.FsError_FS_EBADF
+}
+
+// ── per-path writer registry ──────────────────────────────────────────────────
+
+// registerWriter records wh as an open, coalescing writer of its path.
+func (b *BackendClient) registerWriter(wh *walHandle) {
+	if wh.coalescer == nil {
+		return // nothing can ever be buffered
+	}
+	b.writersMu.Lock()
+	defer b.writersMu.Unlock()
+	if b.writers == nil {
+		b.writers = make(map[string]map[*walHandle]struct{})
+	}
+	set := b.writers[wh.leaf.path]
+	if set == nil {
+		set = make(map[*walHandle]struct{})
+		b.writers[wh.leaf.path] = set
+	}
+	set[wh] = struct{}{}
+}
+
+func (b *BackendClient) unregisterWriter(wh *walHandle) {
+	b.writersMu.Lock()
+	defer b.writersMu.Unlock()
+	set := b.writers[wh.leaf.path]
+	delete(set, wh)
+	if len(set) == 0 {
+		delete(b.writers, wh.leaf.path)
+	}
+}
+
+// drainPathWriters pushes every open handle's buffered (acked but not yet
+// sent) writes for path to the server. Small writes are acknowledged to the
+// kernel while still in a coalescer, so without this a Read (from the same or
+// another fd) or a SetAttr (ftruncate/futimens) would reach the server BEFORE
+// those bytes: reads return — and the cache keeps — pre-write data, and a
+// truncate is overtaken by an older buffered write that resurrects truncated
+// bytes. Each handle with pending bytes is FLUSHED (one fused WriteAndFlush,
+// which also marks it clean) rather than just drained: its later close-time
+// Flush then skips the RPC, so the drain costs no extra round-trip overall
+// (a plain streaming Write here added one RPC per file to `cp -a`, whose
+// futimens arrives while the file's bytes are still buffered). A failed flush
+// is recorded stickily on its handle (surfaced by that handle's next Flush),
+// exactly like a failed coalesced batch flush.
+func (b *BackendClient) drainPathWriters(ctx context.Context, path string) {
+	b.writersMu.Lock()
+	set := b.writers[path]
+	if len(set) == 0 {
+		b.writersMu.Unlock()
+		return
+	}
+	handles := make([]*walHandle, 0, len(set))
+	for wh := range set {
+		handles = append(handles, wh)
+	}
+	b.writersMu.Unlock()
+	for _, wh := range handles {
+		if !wh.coalescer.HasPending() {
+			continue
+		}
+		if st := wh.flush(ctx); st != proto.FsError_FS_OK {
+			wh.recordWriteErr(st)
+		}
+	}
 }
