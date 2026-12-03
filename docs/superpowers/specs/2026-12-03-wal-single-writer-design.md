@@ -1,6 +1,6 @@
 # Write caching: a supported single-writer mode, keeping multi-client for later
 
-**Status:** proposal (2026-12-03), awaiting owner approval. Nothing implemented.
+**Status:** approved design (2026-12-03; owner decisions in §8). Not yet implemented.
 **Context:** the 2026-12-03 review (`review-out/2026-12-03-standard.md` §4). `wal.enabled` is
 default-OFF and must stay off until this lands and passes the torture gate (§6).
 
@@ -151,12 +151,10 @@ short profile and a long nightly profile):
 
 ≈ 3 weeks. One PR per step; step 4 can start in parallel with 2–3.
 
-## 8. Open questions for the owner
+## 8. Owner decisions (2026-12-03)
 
-1. Default `delegation.reclaim_wait` 30 s and `dormant_ttl` 7 d — acceptable?
-   (Trade-off: a contender waits up to `reclaim_wait` the first time it
-   touches a volume whose writer is asleep.)
-2. Should `exclusive` deny grants to a second *mount of the same principal*
-   (two laptops, one user)? Proposed: yes — sessions, not principals, count.
-3. Keep `subtree` compiled in, or behind a build tag to keep the default
-   binary smaller? Proposed: compiled in, flag-gated.
+1. **Timings:** `delegation.reclaim_wait` = **30 s**, `delegation.dormant_ttl` = **7 d** (defaults; configurable).
+2. **Writers are counted per mount (session), not per principal:** two mounts by
+   the same user are two writers — the second triggers a recall.
+3. **`subtree` stays compiled in**, gated by `server.delegation.policy`
+   (default `off`), and keeps running in CI and the torture harness.
