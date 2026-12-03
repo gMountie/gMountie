@@ -90,7 +90,7 @@ volumes:
 And a `.env` with the image tag (required — pin the newest [release](https://github.com/gMountie/gMountie/releases)) plus port overrides:
 
 ```bash title=".env"
-GMOUNTIE_IMAGE_TAG=v0.29.0-alpha.0
+GMOUNTIE_IMAGE_TAG=v0.29.0-alpha.1
 GRPC_PORT=9449
 METRICS_PORT=9090
 ```
