@@ -416,10 +416,12 @@ means the delta is noise.
 
 ### 4.4 Continuous tracking with Bencher
 
-On every **alpha or production release** (not snapshot), a `perf` job in
-`.github/workflows/release.yml` runs on the self-hosted `[gmountie-perf]`
-runner (a single node-pinned Pod in the project's k8s cluster) and uploads
-results to **Bencher Cloud**.
+When an **alpha or production release** is dispatched with `run_perf=true`
+(opt-in, default off), a `perf` job in `.github/workflows/release.yml` runs on
+the self-hosted `[gmountie-perf]` runner (a single node-pinned Pod) and uploads
+results to **Bencher Cloud**. It is opt-in because the runner is not always
+online; without it the job would queue for a day and turn the release run red.
+`perf.yml` can also be dispatched on its own at any time.
 
 **Why release-gated:** performance signal is consumed per-release ("what
 changed between v0.5 and v0.6?"), not per-commit. Release cadence keeps the

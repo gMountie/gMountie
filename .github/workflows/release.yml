@@ -12,6 +12,11 @@ on:
           - 'snapshot'
         required: true
         default: 'snapshot'
+      run_perf:
+        description: 'Run the perf suite on the self-hosted gmountie-perf runner after release (needs that runner online)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -247,12 +252,15 @@ jobs:
         helm push "/tmp/gmountie-server-${version}.tgz" \
           oci://ghcr.io/gmountie/charts
 
-  # Per-release perf run. The definition lives once in perf.yml (also
-  # dispatchable on demand); this calls it with release-cadence settings and
-  # records the trend on the `master` Bencher branch.
+  # Optional per-release perf run (opt-in via run_perf). The definition lives
+  # once in perf.yml (also dispatchable on demand); this calls it with
+  # release-cadence settings and records the trend on the `master` Bencher
+  # branch. Opt-in because it needs the self-hosted gmountie-perf runner: when
+  # that runner is offline the job would queue for up to 24h and turn the
+  # release run red even though the artifacts were already published.
   perf:
     needs: [release]
-    if: ${{ github.event.inputs.type != 'snapshot' }}
+    if: ${{ github.event.inputs.type != 'snapshot' && inputs.run_perf }}
     uses: ./.github/workflows/perf.yml
     with:
       bencher_branch: master
