@@ -42,7 +42,7 @@ jobs:
         fetch-tags: true
 
     - name: Setup Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v7
       with:
         go-version-file: 'go.mod'
 
@@ -138,7 +138,7 @@ jobs:
         echo "CI is green for $sha"
 
     - name: Setup Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v7
       with:
         go-version-file: 'go.mod'
 
