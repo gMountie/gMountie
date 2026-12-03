@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/principal"
 	"go.gmountie.dev/gmountie/pkg/server/service"
@@ -51,15 +52,6 @@ func ReloadHandler(cfg *config.Config, vs service.VolumeService, as service.Auth
 		as.ReloadUsers(newCfg.Auth)
 		rs.Set(revokedSerials(newCfg))
 
-		// Warn about the revoke-by-deletion footgun: under default_allow=true a
-		// principal removed from users[] falls through to "allowed", so deleting
-		// a user does NOT revoke access. To actually revoke: set volumes:[],
-		// default_allow:false, or add the cert serial to revoked_serials.
-		if bac, ok := newCfg.Auth.(*config.BasicAuthConfig); ok && bac.DefaultAllowOrTrue() {
-			log.Log.Warn("acl reload: default_allow=true — removing a user does NOT revoke access; " +
-				"use volumes:[], default_allow:false, or revoked_serials to revoke")
-		}
-
 		// Reap sessions the new state revokes.
 		reaped := sm.ReapIf(reapPredicate(newCfg, vs, rs))
 		log.Log.Info("acl reloaded", zap.Int("reaped", reaped))
@@ -78,13 +70,31 @@ func revokedSerials(cfg *config.Config) []string {
 	return nil
 }
 
-// reapPredicate reaps a session iff its serial is now blocked OR its principal
-// can no longer access any configured volume. An additive reload (no serial
-// blocked, no access removed) matches nothing.
+// reapPredicate reaps a session iff its serial is now blocked, its principal is
+// a basic-auth user that no longer exists in the reloaded config, OR it can no
+// longer access any configured volume. An additive reload (no serial blocked,
+// no user or access removed) matches nothing.
+//
+// The removed-user check matters because sessions authorize by session id
+// after the first RPC: without it, deleting a user from users[] stopped NEW
+// logins but left the user's live sessions fully working — and under
+// default_allow=true the volume check below still passes for them.
 func reapPredicate(cfg *config.Config, vs service.VolumeService, rs *service.RevocationStore) func(principalName, serial string) bool {
+	var basicUsers map[string]struct{}
+	if bac, ok := cfg.Auth.(*config.BasicAuthConfig); ok && cfg.Auth.GetType() == commonconfig.AuthConfigTypeBasic {
+		basicUsers = make(map[string]struct{}, len(bac.Users))
+		for _, u := range bac.Users {
+			basicUsers[u.Username] = struct{}{}
+		}
+	}
 	return func(principalName, serial string) bool {
 		if rs.IsBlocked(serial) {
 			return true
+		}
+		if basicUsers != nil {
+			if _, ok := basicUsers[principalName]; !ok {
+				return true // user deleted from the config
+			}
 		}
 		ctx := principal.WithPrincipal(context.Background(), principalName)
 		for _, v := range cfg.Volumes {

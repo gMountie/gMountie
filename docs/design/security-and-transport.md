@@ -121,6 +121,14 @@ Basic-auth passwords are stored as argon2id PHC strings
 t=3 / p=4 (OWASP 2026). `pkg/common/passhash` owns `Hash`/`Verify`
 (constant-time)/`IsHashed`.
 
+- **Bounded verification:** argon2id runs before the caller is
+  authenticated, so a flood of login attempts could otherwise pin every core
+  and gigabytes of RAM. At most `min(max(GOMAXPROCS/2, 2), 8)` verifications
+  run at once; an attempt that cannot get a slot within 5 s is answered
+  `Unavailable` (clients retry). Unknown usernames are verified against a
+  dummy hash, so they cost the same as a wrong password — no
+  username-enumeration timing oracle. Sessions authorize by `session_id`
+  after the first RPC, so steady-state traffic never pays this cost.
 - **`gmountie genpass`** reads a password (no-echo on a TTY, double-entry
   confirm) and prints the PHC string to paste into config.
 - **Startup is fail-closed:** any `password_hash` not starting with

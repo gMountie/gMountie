@@ -98,6 +98,9 @@ type SessionConfig struct {
 	// deduplication. 0 (or omitted) is equivalent to unset and delegates to
 	// the service-layer default (4096). A positive value overrides it.
 	IdempotencyCacheSize int `mapstructure:"idempotency_cache_size" validate:"min=0"`
+	// MaxOpenFiles caps the fds one client session may hold open; opens past
+	// it fail with EMFILE. 0 (or omitted) uses the service default (16384).
+	MaxOpenFiles int `mapstructure:"max_open_files" validate:"min=0"`
 }
 
 // ServerKeepaliveConfig holds the gRPC server-side keepalive parameters

@@ -91,6 +91,73 @@ func (s *SessionManagerTestSuite) TestDisconnectThenGraceExpiryReapsFds() {
 	_ = fd // fd entry is now unreachable through Get; that is the assertion.
 }
 
+// TestSessionWithoutKeepaliveIsReaped: a session whose client never attaches a
+// Keepalive stream (died right after Create, or a Create loop) must still be
+// reaped after the grace period — previously only a CLOSING Keepalive armed
+// the reaper, so such sessions and their fds lived forever.
+func (s *SessionManagerTestSuite) TestSessionWithoutKeepaliveIsReaped() {
+	id, err := s.mgr.Create("test-user", "")
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool {
+		_, err := s.mgr.Get(id)
+		return err != nil
+	}, time.Second, 10*time.Millisecond, "a session with no Keepalive must be reaped after grace")
+}
+
+// TestAttachedSessionSurvivesGrace: attaching (Resume, as Keepalive does)
+// cancels the reaper armed at Create.
+func (s *SessionManagerTestSuite) TestAttachedSessionSurvivesGrace() {
+	id, err := s.mgr.Create("test-user", "")
+	s.Require().NoError(err)
+	resumed, err := s.mgr.Resume(id)
+	s.Require().NoError(err)
+	s.Require().True(resumed)
+	time.Sleep(250 * time.Millisecond) // > 100ms grace
+	_, err = s.mgr.Get(id)
+	s.Require().NoError(err)
+}
+
+// TestStaleKeepaliveCloseDoesNotReapLiveSession: a reconnecting client opens a
+// new Keepalive stream before the server notices the old one closed. The old
+// stream's late close must not reap the session the new stream keeps alive.
+func (s *SessionManagerTestSuite) TestStaleKeepaliveCloseDoesNotReapLiveSession() {
+	id, err := s.mgr.Create("test-user", "")
+	s.Require().NoError(err)
+	detachOld, ok := s.mgr.Attach(id)
+	s.Require().True(ok)
+	detachNew, ok := s.mgr.Attach(id)
+	s.Require().True(ok)
+
+	detachOld()                // stale close
+	s.mgr.MarkDisconnected(id) // even an explicit arm while attached is inert
+	time.Sleep(250 * time.Millisecond)
+	_, err = s.mgr.Get(id)
+	s.Require().NoError(err, "session with an attached stream must survive")
+
+	detachNew() // last stream gone → grace reaper armed
+	s.Require().Eventually(func() bool {
+		_, err := s.mgr.Get(id)
+		return err != nil
+	}, time.Second, 10*time.Millisecond)
+}
+
+// TestOpenFilesPerSessionAreCapped: one client must not be able to exhaust
+// the server's fds.
+func (s *SessionManagerTestSuite) TestOpenFilesPerSessionAreCapped() {
+	mgr := NewSessionManager(SessionManagerOptions{MaxOpenFiles: 2})
+	id, err := mgr.Create("test-user", "")
+	s.Require().NoError(err)
+	sess, err := mgr.Get(id)
+	s.Require().NoError(err)
+	s.NotZero(sess.RegisterFile("vol", "/a", nodefs.NewDefaultFile()))
+	fd2 := sess.RegisterFile("vol", "/b", nodefs.NewDefaultFile())
+	s.NotZero(fd2)
+	s.Zero(sess.RegisterFile("vol", "/c", nodefs.NewDefaultFile()), "third open must be refused")
+	sess.ReleaseFile(fd2)
+	s.NotZero(sess.RegisterFile("vol", "/c", nodefs.NewDefaultFile()), "a slot frees up after Release")
+	s.Require().NoError(mgr.Stop(context.Background()))
+}
+
 func (s *SessionManagerTestSuite) TestResumeBeforeGraceCancelsReap() {
 	id, err := s.mgr.Create("test-user", "")
 	s.Require().NoError(err)

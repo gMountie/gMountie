@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"go.gmountie.dev/gmountie/pkg/common"
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
@@ -10,7 +11,9 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/config"
 
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // mustHash hashes s with argon2id and fails the test on error.
@@ -99,6 +102,28 @@ func (s *BasicAuthServiceTestSuite) TestAuthorize_NonexistentUser() {
 	s.Require().Error(err)
 	s.Assert().Nil(details)
 	s.Assert().Contains(err.Error(), "invalid user or password")
+}
+
+// TestAuthorize_VerificationsAreBounded: argon2id runs before the caller is
+// authenticated, so concurrent verifications must be bounded — an attempt that
+// cannot get a slot is refused instead of piling onto the CPU/RAM.
+func (s *BasicAuthServiceTestSuite) TestAuthorize_VerificationsAreBounded() {
+	svc, ok := s.service.(*BasicAuthService)
+	s.Require().True(ok)
+	for i := 0; i < cap(svc.verifySlots); i++ {
+		svc.verifySlots <- struct{}{} // every slot busy
+	}
+	defer func() {
+		for i := 0; i < cap(svc.verifySlots); i++ {
+			<-svc.verifySlots
+		}
+	}()
+	base := s.createContextWithBasicAuth("testuser", "testpass")
+	ctx, cancel := context.WithTimeout(base, 50*time.Millisecond)
+	defer cancel()
+	details, err := s.service.Authorize(ctx, "test-method")
+	s.Nil(details)
+	s.Equal(codes.DeadlineExceeded, status.Code(err), "must give up waiting, not verify")
 }
 
 func (s *BasicAuthServiceTestSuite) TestAuthorize_NoMetadata() {

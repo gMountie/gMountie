@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"sync/atomic"
+
 	"errors"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -9,7 +11,17 @@ import (
 // Metrics is the set of custom server collectors. Construct via NewMetrics
 // and register against a Registerer separately so tests use a fresh
 // registry without polluting the global one.
+// UnknownVolumeLabel replaces any client-supplied volume name that is not a
+// configured volume, so metric label cardinality stays bounded by the config.
+const UnknownVolumeLabel = "_unknown"
+
 type Metrics struct {
+	// knownVolumes is the configured volume set (nil = no filtering, e.g. in
+	// tests). Volume labels come from client requests BEFORE the volume is
+	// validated; without this, a client looping over random volume names
+	// created new time series forever (unbounded server memory and scrape
+	// size).
+	knownVolumes    atomic.Pointer[map[string]struct{}]
 	OpenFiles       *prometheus.GaugeVec
 	Bytes           *prometheus.CounterVec
 	RpcErrors       *prometheus.CounterVec
@@ -248,24 +260,48 @@ func (m *Metrics) Register(r prometheus.Registerer) error {
 // the gauge honest across session reaps (grace expiry, revocation, shutdown)
 // and makes a retried Release idempotent (only an actual fd removal
 // decrements).
+// SetKnownVolumes sets the volume names allowed as metric labels; any other
+// name is recorded as UnknownVolumeLabel. "" (requests carrying no volume)
+// is always allowed.
+func (m *Metrics) SetKnownVolumes(names []string) {
+	set := make(map[string]struct{}, len(names)+1)
+	set[""] = struct{}{}
+	for _, n := range names {
+		set[n] = struct{}{}
+	}
+	m.knownVolumes.Store(&set)
+}
+
+// vol normalizes a volume label (see knownVolumes).
+func (m *Metrics) vol(volume string) string {
+	set := m.knownVolumes.Load()
+	if set == nil {
+		return volume
+	}
+	if _, ok := (*set)[volume]; ok {
+		return volume
+	}
+	return UnknownVolumeLabel
+}
+
 func (m *Metrics) OpenFilesInc(volume string) {
-	m.OpenFiles.WithLabelValues(volume).Inc()
+	m.OpenFiles.WithLabelValues(m.vol(volume)).Inc()
 }
 
 func (m *Metrics) OpenFilesDec(volume string) {
-	m.OpenFiles.WithLabelValues(volume).Dec()
+	m.OpenFiles.WithLabelValues(m.vol(volume)).Dec()
 }
 
 func (m *Metrics) BytesAdd(volume, direction string, n float64) {
-	m.Bytes.WithLabelValues(volume, direction).Add(n)
+	m.Bytes.WithLabelValues(m.vol(volume), direction).Add(n)
 }
 
 func (m *Metrics) RpcErrorInc(volume, op, code string) {
-	m.RpcErrors.WithLabelValues(volume, op, code).Inc()
+	m.RpcErrors.WithLabelValues(m.vol(volume), op, code).Inc()
 }
 
 func (m *Metrics) RequestDurationObserve(volume, op string, seconds float64) {
-	m.RequestDuration.WithLabelValues(volume, op).Observe(seconds)
+	m.RequestDuration.WithLabelValues(m.vol(volume), op).Observe(seconds)
 }
 
 func (m *Metrics) SessionsActiveInc() { m.SessionsActive.Inc() }
@@ -294,17 +330,17 @@ func (m *Metrics) SubscribeEventEmittedInc(kind string) {
 
 // SubscribeSubscribersInc increments the active-subscribers gauge for volume.
 func (m *Metrics) SubscribeSubscribersInc(volume string) {
-	m.SubscribeSubscribers.WithLabelValues(volume).Inc()
+	m.SubscribeSubscribers.WithLabelValues(m.vol(volume)).Inc()
 }
 
 // SubscribeSubscribersDec decrements the active-subscribers gauge for volume.
 func (m *Metrics) SubscribeSubscribersDec(volume string) {
-	m.SubscribeSubscribers.WithLabelValues(volume).Dec()
+	m.SubscribeSubscribers.WithLabelValues(m.vol(volume)).Dec()
 }
 
 // SubscribeDroppedSlowInc bumps the dropped-slow counter for volume.
 func (m *Metrics) SubscribeDroppedSlowInc(volume string) {
-	m.SubscribeDroppedSlow.WithLabelValues(volume).Inc()
+	m.SubscribeDroppedSlow.WithLabelValues(m.vol(volume)).Inc()
 }
 
 // DelegationGrantsActiveInc bumps the active-delegations gauge.
@@ -322,17 +358,17 @@ func (m *Metrics) DelegationCooldownTripInc() { m.DelegationCooldownTrips.Inc() 
 // ConfinementDenialInc bumps the confinement-denial counter for the given
 // volume and op (a RESOLVE_BENEATH path-escape rejection).
 func (m *Metrics) ConfinementDenialInc(volume, op string) {
-	m.ConfinementDenials.WithLabelValues(volume, op).Inc()
+	m.ConfinementDenials.WithLabelValues(m.vol(volume), op).Inc()
 }
 
 // AuthzDenialInc bumps the per-volume authorization-denial counter for the given
 // volume and reason (acl_denied, cert_scope_denied, no_principal).
 func (m *Metrics) AuthzDenialInc(volume, reason string) {
-	m.AuthzDenials.WithLabelValues(volume, reason).Inc()
+	m.AuthzDenials.WithLabelValues(m.vol(volume), reason).Inc()
 }
 
 // IdentityResolveFailureInc bumps the identity-resolution-failure counter for
 // the given volume, mapping mode, and reason.
 func (m *Metrics) IdentityResolveFailureInc(volume, mode, reason string) {
-	m.IdentityResolveFailures.WithLabelValues(volume, mode, reason).Inc()
+	m.IdentityResolveFailures.WithLabelValues(m.vol(volume), mode, reason).Inc()
 }

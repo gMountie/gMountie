@@ -2,12 +2,14 @@ package ops
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"go.gmountie.dev/gmountie/pkg/common/passhash"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
@@ -158,6 +160,37 @@ func (s *ReloadSuite) TestReloadReapsByACLRevocationKeepsRetained() {
 	s.Require().Error(errAlice) // alice reaped (no accessible volume)
 	_, errBob := sm.Get(bobID)
 	s.Require().NoError(errBob) // bob retained access → not reaped
+}
+
+// TestReloadReapsRemovedBasicUser: deleting a basic-auth user must end that
+// user's live sessions, even under default_allow=true (where the volume-access
+// check alone still passes for an unknown principal).
+func (s *ReloadSuite) TestReloadReapsRemovedBasicUser() {
+	hash, err := passhash.HashFast("pw")
+	s.Require().NoError(err)
+	cfgFor := func(users ...string) string {
+		out := "auth:\n  type: basic\n  default_allow: true\n  users:\n"
+		for _, u := range users {
+			out += fmt.Sprintf("    - username: %s\n      password_hash: %q\n", u, hash)
+		}
+		return out + "volumes:\n  - name: photos\n    path: /tmp\n"
+	}
+	dir := s.T().TempDir()
+	path := s.writeConfig(dir, cfgFor("alice", "bob"))
+	vs, as, sm, rs, cfg := s.deps(path)
+	aliceID, _ := sm.Create("alice", "")
+	bobID, _ := sm.Create("bob", "")
+
+	s.Require().NoError(os.WriteFile(path, []byte(cfgFor("alice")), 0o600)) // bob deleted
+
+	rec := httptest.NewRecorder()
+	ReloadHandler(cfg, vs, as, sm, rs).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ops/acl/reload", nil))
+	s.Equal(http.StatusOK, rec.Code)
+	s.Equal(1, reapedCount(s, rec))
+	_, err = sm.Get(bobID)
+	s.Require().Error(err, "deleted user's session must be reaped")
+	_, err = sm.Get(aliceID)
+	s.NoError(err)
 }
 
 func (s *ReloadSuite) TestReloadBadConfigKeepsState() {

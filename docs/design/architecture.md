@@ -141,11 +141,19 @@ every mutating RPC, is scoped to a session id.
    leaves the stream open. The server emits a periodic heartbeat
    (currently every 10 s) so that a half-broken TCP connection surfaces
    faster than gRPC's own keepalive would.
-3. When the stream ends — for any reason — the server marks the session
-   "disconnected" and starts a grace-period timer (`server.session.grace_period`, default 60 s).
+3. A session is kept alive only while a Keepalive stream is attached. The
+   grace-period timer (`server.session.grace_period`, default 60 s) is armed
+   at `Create` and whenever the LAST attached stream ends; attaching a stream
+   cancels it, and a timer that fires while a stream is attached is a no-op
+   (so a stale stream's late close can't reap a session a newer stream keeps
+   alive). A client that never attaches — or `Resume`s and then dies — is
+   reaped after the grace period. Each session may hold at most
+   `server.session.max_open_files` fds (default 16384; further opens fail
+   with `EMFILE`).
 4. While the timer is running, the session is still resolvable: the
-   client can `Resume(session_id)` to cancel the timer and reattach. The
-   session's open fds remain valid.
+   client calls `Resume(session_id)` (which reports whether the session
+   still exists) and re-attaches a Keepalive stream, which cancels the
+   timer. The session's open fds remain valid.
 5. If the timer fires before `Resume` lands, the session is reaped: its
    fd table is released, idempotency cache discarded, registry entry
    gone.

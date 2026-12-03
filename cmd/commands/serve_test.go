@@ -49,6 +49,19 @@ func (s *ServeCmdTestSuite) TearDownTest() {
 	utils.Must0(s.T(), os.RemoveAll(s.tempDir))
 }
 
+// TestServeVerboseForcesDebug: `serve -v` used to be a silent no-op (the global
+// flag was only honored by mount/ls).
+func (s *ServeCmdTestSuite) TestServeVerboseForcesDebug() {
+	cfg := &serverConfig.Config{}
+	applyServeVerbose(cfg, true)
+	s.Require().NotNil(cfg.Log)
+	s.Equal("debug", cfg.Log.Level)
+
+	quiet := &serverConfig.Config{}
+	applyServeVerbose(quiet, false)
+	s.Nil(quiet.Log)
+}
+
 func (s *ServeCmdTestSuite) TestServeCmd_ExecuteWithoutConfig() {
 	// Test
 	s.cmd.SetArgs([]string{"serve"})

@@ -142,12 +142,26 @@ var serveCmd = &cobra.Command{
 			return errors.Wrap(err, "failed to parse config")
 		}
 		cfg.ConfigPath = configFile
+		applyServeVerbose(cfg, verbose) // global --verbose → debug logging
 
 		// Start server
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		return serverStart(ctx, cfg)
 	},
+}
+
+// applyServeVerbose forces debug-level logging when the global --verbose flag
+// is set (it previously only affected mount/ls; `serve -v` was a silent no-op).
+// An explicit log.level in the config is overridden, matching the client.
+func applyServeVerbose(cfg *serverConfig.Config, verbose bool) {
+	if cfg == nil || !verbose {
+		return
+	}
+	if cfg.Log == nil {
+		cfg.Log = &log.LogConfig{}
+	}
+	cfg.Log.Level = "debug"
 }
 
 func init() {

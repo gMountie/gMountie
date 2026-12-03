@@ -75,10 +75,12 @@ func (c *SessionController) Resume(ctx context.Context, req *proto.SessionResume
 		}
 		sessIdentity = sess.Principal()
 	}
-	resumed, err := c.sessions.Resume(req.SessionId)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "resume failed: %v", err)
-	}
+	// Resume only reports whether the session still exists; it does NOT
+	// cancel the grace reaper. Only an attached Keepalive stream keeps a
+	// session alive — otherwise a client that Resumed and then died would
+	// leave the session (and its fds) unreaped forever.
+	_, getErr := c.sessions.Get(req.SessionId)
+	resumed := getErr == nil
 	log.Log.Info("session resume requested",
 		zap.String("session_fp", common.FingerprintID(req.SessionId)),
 		zap.Bool("resumed", resumed))
@@ -134,9 +136,16 @@ func (c *SessionController) Keepalive(req *proto.KeepaliveRequest, stream proto.
 		return status.Error(codes.PermissionDenied, "session does not belong to the caller")
 	}
 
+	// An attached Keepalive is what keeps a session alive: Attach cancels the
+	// grace reaper armed at Create (or by an earlier stream's close); the last
+	// stream to detach re-arms it.
+	detach, ok := c.sessions.Attach(req.SessionId)
+	if !ok {
+		return status.Errorf(codes.NotFound, "unknown session: %s", common.FingerprintID(req.SessionId))
+	}
 	log.Log.Info("keepalive stream opened", zap.String("session_fp", common.FingerprintID(req.SessionId)))
 	defer func() {
-		c.sessions.MarkDisconnected(req.SessionId)
+		detach()
 		log.Log.Info("keepalive stream closed; session marked disconnected",
 			zap.String("session_fp", common.FingerprintID(req.SessionId)))
 	}()

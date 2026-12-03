@@ -64,6 +64,7 @@ func ParseConfig(v *viper.Viper) (*Config, error) {
 		"server.subscribe_heartbeat_interval",
 		"server.session.grace_period",
 		"server.session.idempotency_cache_size",
+		"server.session.max_open_files",
 		"server.identity.executor_workers",
 		"server.tls.cert_file",
 		"server.tls.key_file",
@@ -223,6 +224,7 @@ func NewServerConfig(v *viper.Viper) (*ServerConfig, error) {
 	cfg.Session = SessionConfig{
 		GracePeriod:          v.GetDuration("server.session.grace_period"),
 		IdempotencyCacheSize: v.GetInt("server.session.idempotency_cache_size"),
+		MaxOpenFiles:         v.GetInt("server.session.max_open_files"),
 	}
 	cfg.Identity = IdentityConfig{
 		ExecutorWorkers: v.GetInt("server.identity.executor_workers"),

@@ -122,6 +122,29 @@ jobs:
           ## ideally this should be orphan branch (see below how to create this branch)
           git-branch: badges
 
+  # The kernel-native identity enforcement (per-thread setfsuid/setfsgid/
+  # setgroups, capability sets, killpriv) is the core security property, and
+  # its tests only run as root — the normal jobs run unprivileged and skip
+  # them, so a regression there was caught only by hand on a VM. GitHub-hosted
+  # runners have passwordless sudo.
+  test-root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+          cache-dependency-path: 'go.sum'
+      - name: Identity-enforcement tests as root
+        run: |
+          go test -c -o /tmp/io.test ./pkg/server/io/
+          go test -c -o /tmp/service.test ./pkg/server/service/
+          # Run each binary from its package dir, like `go test` does.
+          (cd pkg/server/io && sudo GMOUNTIE_E2E_VM=1 /tmp/io.test -test.count=1)
+          (cd pkg/server/service && sudo GMOUNTIE_E2E_VM=1 /tmp/service.test -test.count=1)
+
   test-race:
     runs-on: ubuntu-latest
     # 20m (was 15m): test/e2e/api now runs under -race too, and its
