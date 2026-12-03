@@ -198,6 +198,14 @@ jobs:
         name: darwin-archives
         path: dist-darwin
 
+    # Push the tag BEFORE GoReleaser: when GoReleaser publishes a release for a
+    # tag the remote doesn't have yet, GitHub creates the tag at the default
+    # branch's CURRENT head — which is not the built commit if master moved
+    # while this run was going (seen on v0.29.0-alpha.0).
+    - name: Push Tags
+      if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
+      run: git push origin "refs/tags/$(git describe --tags --exact-match HEAD)"
+
     - name: Run GoReleaser
       uses: goreleaser/goreleaser-action@5daf1e915a5f0af01ddbcd89a43b8061ff4f1a89 # v7
       with:
@@ -211,10 +219,6 @@ jobs:
     # SBOMs (goreleaser `sboms`) ship as release assets and the image is signed;
     # an in-registry image SBOM isn't worth the cosign breakage. Revisit with
     # actions/attest-sbom if it's wanted later.
-
-    - name: Push Tags
-      if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
-      run: git push --tags
 
     # Publish the Helm chart as an OCI artifact alongside the container
     # image, both in ghcr.io/gmountie. Skipped for snapshots — snapshots
