@@ -2,7 +2,7 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
-## [v0.30.0-alpha.1] — 2026-12-05
+## [v0.31.0-alpha.0] — 2026-12-05
 
 ### Fixes — write caching (found dogfooding v0.30.0-alpha.0 over a 40 ms link)
 
