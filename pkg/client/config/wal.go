@@ -1,6 +1,8 @@
 package config
 
 import (
+	"time"
+
 	"github.com/spf13/viper"
 )
 
@@ -13,6 +15,13 @@ const (
 	// never builds the overlay/coordinator/flusher and never requests
 	// delegations (so the server never delegates).
 	DefaultWALEnabled = false
+	// DefaultWALMaxPendingOps / DefaultWALMaxPendingBytes bound the deferred
+	// (not yet flushed) write log; at the cap writes wait for a flush.
+	DefaultWALMaxPendingOps   = 10000
+	DefaultWALMaxPendingBytes = 64 << 20
+	// DefaultWALFlushTimeout bounds a background flush and how long a write
+	// waits for room at the cap before failing (EIO).
+	DefaultWALFlushTimeout = 60 * time.Second
 )
 
 // WALConfig governs the client-side write-ahead-log / delegation feature.
@@ -23,6 +32,14 @@ type WALConfig struct {
 	// time. Default false: writes go straight through the cache to the
 	// transport synchronously and no delegations are requested.
 	Enabled bool `mapstructure:"enabled"`
+	// MaxPendingOps caps the number of deferred ops not yet flushed to the
+	// server (0 = unbounded). At the cap a write waits for a flush.
+	MaxPendingOps int `mapstructure:"max_pending_ops" validate:"gte=0"`
+	// MaxPendingBytes caps the deferred write payload the same way.
+	MaxPendingBytes int64 `mapstructure:"max_pending_bytes" validate:"gte=0"`
+	// FlushTimeout bounds a background flush; a write that cannot get room
+	// under the caps within it fails with EIO (the server is not draining).
+	FlushTimeout time.Duration `mapstructure:"flush_timeout" validate:"gt=0"`
 }
 
 // defaultWALConfig returns a WALConfig seeded from the DefaultWAL* constants.
@@ -30,7 +47,10 @@ type WALConfig struct {
 // the unmarshal target so it can never drift from the SetDefault block below.
 func defaultWALConfig() *WALConfig {
 	return &WALConfig{
-		Enabled: DefaultWALEnabled,
+		Enabled:         DefaultWALEnabled,
+		MaxPendingOps:   DefaultWALMaxPendingOps,
+		MaxPendingBytes: DefaultWALMaxPendingBytes,
+		FlushTimeout:    DefaultWALFlushTimeout,
 	}
 }
 
@@ -42,6 +62,9 @@ func NewWALConfig(v *viper.Viper) (*WALConfig, error) {
 		return cfg, nil
 	}
 	v.SetDefault("enabled", DefaultWALEnabled)
+	v.SetDefault("max_pending_ops", DefaultWALMaxPendingOps)
+	v.SetDefault("max_pending_bytes", DefaultWALMaxPendingBytes)
+	v.SetDefault("flush_timeout", DefaultWALFlushTimeout)
 	if err := v.UnmarshalExact(cfg); err != nil {
 		return nil, err
 	}

@@ -162,6 +162,7 @@ func NewCoordinator(mgr *delegation.Manager, log *BboltLog, overlay *Overlay, op
 	for _, opt := range opts {
 		opt(c)
 	}
+
 	// Install the default loud-loss hook when the caller hasn't provided one.
 	if c.onLoss == nil {
 		c.onLoss = c.defaultOnLoss()
@@ -257,10 +258,13 @@ func (c *Coordinator) RecordOp(op Op) error {
 		return ErrNotDelegated
 	}
 
-	// Backpressure: block if pending WAL count >= cap. MUST run outside recordMu:
-	// a capped RecordOp waits here for a flush to drain the log, and the flush's
-	// commitFlushed takes recordMu — holding it here would deadlock.
-	c.waitForCap()
+	// Backpressure: block while the pending WAL is at its cap. MUST run
+	// outside recordMu: a capped RecordOp waits here for a flush to drain the
+	// log, and the flush's commitFlushed takes recordMu — holding it here
+	// would deadlock.
+	if err := c.waitForCap(); err != nil {
+		return err
+	}
 
 	c.recordMu.Lock()
 	defer c.recordMu.Unlock()
@@ -472,7 +476,9 @@ func (c *Coordinator) finalFlush(maxSeq uint64) error {
 	deadline := time.Now().Add(window)
 	backoff := 100 * time.Millisecond
 	for {
-		err := c.Flush(context.Background(), maxSeq)
+		ctx, cancel := c.flushCtx()
+		err := c.Flush(ctx, maxSeq)
+		cancel()
 		if err == nil || !isTransientFlushErr(err) || window < 0 || time.Now().After(deadline) {
 			return err
 		}
@@ -489,12 +495,8 @@ func (c *Coordinator) Close() error {
 	c.flusherWg.Wait()
 
 	var flushErr error
-	if c.cfg.applyFactory != nil {
-		ops, err := c.log.Replay(0)
-		if err == nil && len(ops) > 0 {
-			maxSeq := ops[len(ops)-1].Seq
-			flushErr = c.finalFlush(maxSeq)
-		}
+	if c.cfg.applyFactory != nil && c.log.PendingOps() > 0 {
+		flushErr = c.finalFlush(c.log.LastSeq())
 	}
 
 	closeErr := c.log.Close()

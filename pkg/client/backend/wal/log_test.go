@@ -329,3 +329,30 @@ func (s *LogSuite) TestFlagsNotClobberedByValid() {
 	s.Equal(uint32(0b000001), replayed[1].Valid, "Valid must survive round-trip")
 	s.Equal(uint32(0), replayed[1].Flags, "Flags must be zero for setattr op")
 }
+
+// TestPendingCountersTrackAppendTruncateAndReopen: the coordinator reads
+// pending state from these counters instead of scanning the log.
+func (s *LogSuite) TestPendingCountersTrackAppendTruncateAndReopen() {
+	path := filepath.Join(s.T().TempDir(), "wal.db")
+	l, err := wal.Open(path)
+	s.Require().NoError(err)
+	_, err = l.Append(wal.Op{Kind: wal.OpWrite, Path: "a", Data: []byte("12345")})
+	s.Require().NoError(err)
+	seq2, err := l.Append(wal.Op{Kind: wal.OpWrite, Path: "b", Data: []byte("123")})
+	s.Require().NoError(err)
+	s.Equal(int64(2), l.PendingOps())
+	s.Equal(int64(8), l.PendingBytes())
+	s.Equal(seq2, l.LastSeq())
+
+	s.Require().NoError(l.Truncate(seq2 - 1))
+	s.Equal(int64(1), l.PendingOps())
+	s.Equal(int64(3), l.PendingBytes())
+	s.Require().NoError(l.Close())
+
+	l, err = wal.Open(path)
+	s.Require().NoError(err)
+	defer func() { _ = l.Close() }()
+	s.Equal(int64(1), l.PendingOps(), "seeded from the log on reopen")
+	s.Equal(int64(3), l.PendingBytes())
+	s.Equal(seq2, l.LastSeq())
+}

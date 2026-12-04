@@ -421,6 +421,9 @@ cache:
 | Key     | Type    | Default | Description |
 |---------|---------|---------|-------------|
 | enabled | boolean | false   | Client write-ahead log with server write-delegation: defers metadata mutations (create/mkdir/rename/…) and flushes them in batches, a large speedup for many small files over a high-latency link. Requires `cache.enabled`, and a server with `server.delegation.policy` set to `exclusive` or `subtree` (with the default `off` the client simply writes through). |
+| max_pending_ops | int | 10000 | Cap on deferred operations not yet flushed to the server (`0` = unbounded). At the cap a write waits for a flush. |
+| max_pending_bytes | int | 67108864 | Cap on the write payload held by deferred operations (64 MiB; `0` = unbounded). |
+| flush_timeout | duration | 60s | Bounds every background flush. A write that cannot get room under the caps within it fails with `EIO` — the server is not draining the log — rather than growing memory without bound. |
 
 **Experimental — leave it off.** Known issues remain around long
 disconnects, server restarts and multiple writers (see the

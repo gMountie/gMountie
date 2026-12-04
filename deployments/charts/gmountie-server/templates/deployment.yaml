@@ -1,3 +1,10 @@
+{{- /* Write caching keeps the dedup watermark, the delegation gen fence and
+     the grant table in watermark.db: on ephemeral storage a restart loses them
+     (replayed ops applied twice, fences and reclaims forgotten). */ -}}
+{{- $policy := ((((.Values.config).server).delegation).policy) | default "off" }}
+{{- if and (ne $policy "off") (not .Values.statePersistence.enabled) }}
+{{- fail (printf "config.server.delegation.policy=%s needs statePersistence.enabled=true: watermark.db (dedup watermark, delegation fence and grant table) must survive restarts" $policy) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

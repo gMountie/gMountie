@@ -343,9 +343,10 @@ affinity: {}
 # seq-watermark + revoked delegation generations) plus the self-signed TLS
 # fallback. Default is an ephemeral emptyDir.
 #
-# Enable this for a server running with WAL write-delegation: if watermark.db is
-# lost across a pod restart, the server re-applies already-acked WAL ops (silent
-# corruption) and drops the delegation gen-fence.
+# REQUIRED (the chart refuses to render otherwise) when
+# config.server.delegation.policy is not "off": if watermark.db is lost across a
+# pod restart, the server re-applies already-acked WAL ops (silent corruption),
+# drops the delegation gen-fence and forgets which client holds which grant.
 #
 # RWO / SINGLE-REPLICA only (this chart runs a Deployment). A multi-replica / HA
 # deployment must NOT share one RWO PVC — it needs an external watermark store

@@ -226,6 +226,8 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 				wal.WithVolume(volume),
 				wal.WithCaller(mountCaller),
 				wal.WithOnFenced(delMgr.Fenced),
+				wal.WithCaps(m.wal.MaxPendingOps, m.wal.MaxPendingBytes),
+				wal.WithFlushTimeout(m.wal.FlushTimeout),
 				// Clean unmount (final flush succeeded): release this WAL
 				// identity's grants so the next client does not wait
 				// reclaim_wait for us. Best-effort: if it fails, the grants

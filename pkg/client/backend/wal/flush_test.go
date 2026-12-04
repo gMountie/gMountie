@@ -452,6 +452,52 @@ func (s *FlushSuite) TestFlush_EagainHaltRetainsTailAndSkipsLossHook() {
 	s.Equal(seq1, s.coord.watermark.Load(), "watermark must advance to the committed prefix")
 }
 
+// TestReplay_ChunksLargeBacklog: a crash backlog replayed at startup goes
+// through bounded Apply streams like Flush (one unbounded stream OOM'd the
+// server).
+func (s *FlushSuite) TestReplay_ChunksLargeBacklog() {
+	const total = 25
+	for i := 1; i <= total; i++ {
+		s.appendOp(OpCreate, fmt.Sprintf("d/f%d", i))
+	}
+	s.coord.cfg.maxApplyOps = 10
+	var batchSizes []int
+	cumulative := 0
+	s.coord.cfg.applyFactory = func(_ context.Context) (proto.RpcFs_ApplyClient, error) {
+		st := &fakeApplyStream{}
+		st.onClose = func() *proto.ApplyAck {
+			cumulative += len(st.sent)
+			batchSizes = append(batchSizes, len(st.sent))
+			return &proto.ApplyAck{Watermark: uint64(cumulative)}
+		}
+		return st, nil
+	}
+	s.Require().NoError(s.coord.Replay(context.Background(), 0))
+	s.Equal([]int{10, 10, 5}, batchSizes)
+	s.Zero(s.log.PendingOps())
+}
+
+// TestCapBytesFailsWriteWhenNotDraining: at the byte cap a write waits for a
+// flush; when the server never drains (flush keeps failing) it fails with
+// ErrWALFull after flush_timeout instead of growing memory without bound.
+func (s *FlushSuite) TestCapBytesFailsWriteWhenNotDraining() {
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "dir"})
+	coord := NewCoordinator(s.mgr, openTestLog(s.T()), NewOverlay(),
+		WithApplyFactory(func(context.Context) (proto.RpcFs_ApplyClient, error) {
+			return nil, errors.New("server unreachable")
+		}),
+		WithVolume("vol-cap"),
+		WithCaps(0, 8),
+		WithFlushTimeout(200*time.Millisecond),
+	)
+	s.Require().NoError(coord.RecordOp(Op{Kind: OpWrite, Path: "dir/a", Data: make([]byte, 8)}))
+	start := time.Now()
+	err := coord.RecordOp(Op{Kind: OpWrite, Path: "dir/a", Offset: 8, Data: []byte("x")})
+	s.Require().ErrorIs(err, ErrWALFull)
+	s.GreaterOrEqual(time.Since(start), 200*time.Millisecond)
+	s.Equal(int64(1), coord.log.PendingOps(), "the refused op was not logged")
+}
+
 // ── Test 4: Fsync flushes synchronously ──────────────────────────────────────
 
 func (s *FlushSuite) TestFsync_FlushesBlockinglyAndReturnsError() {

@@ -29,6 +29,13 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 - A clean unmount releases the client's delegations, so the next client does not wait. A reconnecting client learns at once (from the server's answer to its Recall-stream hello) which of its delegations were fenced while it was away, instead of at its next failed flush; a client returning after the window with nobody else around keeps its delegation.
 - **Wire:** `RecallAck` gains `volume`/`wal_epoch` (a hello sent on every Recall-stream open) and `RecallMsg` gains `hello_reply`/`held_gens` (the answer); new `RpcFs.ReleaseDelegations`. Grant, fence and dedup keys now use the authenticated principal (they used the bound identity's, which is empty on a non-root server): pending write-cache ops recorded by older clients are not deduplicated against their earlier watermark — unmount write-caching clients before upgrading.
 
+### Write caching: bounded resources
+
+- **The deferred write log is bounded.** New client keys `wal.max_pending_ops` (10000) and `wal.max_pending_bytes` (64 MiB): at the cap a write waits for a flush, and fails with `EIO` after `wal.flush_timeout` (60 s) if the server is not draining the log — memory no longer grows without bound while a server is unreachable.
+- **A crash backlog no longer OOMs the server**: the startup replay goes through the same bounded Apply batches as a normal flush (it sent one unbounded stream).
+- Every background flush (interval, cap drain, unmount) is bounded by `wal.flush_timeout`; `fsync` reports `EIO` instead of success when the write log cannot be read; pending-state checks no longer scan the whole log on every fsync, tick and write.
+- The server chart refuses to render with `config.server.delegation.policy` set but `statePersistence.enabled=false`.
+
 ### Fixes — reconnecting after a server restart
 
 - **The first operations after a server restart could fail.** A request still carrying the old session id was refused with `NotFound`, which the client reported as `ENOENT` (a rename of an existing directory "not found"), or, for a mutation retried across the session change, `EIO`. An unknown session is now `Aborted` ("not executed"): the client retries it on its re-established session, for every kind of operation (path mutations only bail if an earlier attempt may already have executed). fd operations on a lost session reopen their fd instead of failing `ESTALE` (**wire contract change**).
