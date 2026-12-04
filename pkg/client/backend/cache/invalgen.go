@@ -54,3 +54,26 @@ func (g *invalGen) bump(path string) { g.stripeOf(path).Add(1) }
 // bumpPrefix records a subtree invalidation: every in-flight fetch is
 // invalidated (conservative — subtree invalidations are rare).
 func (g *invalGen) bumpPrefix() { g.prefix.Add(1) }
+
+// genSnapshot is a copy of the whole table, for fetches that return entries
+// for paths not known before the RPC (a directory listing's children).
+type genSnapshot struct {
+	stripes [invalGenStripes]uint64
+	prefix  uint64
+}
+
+// snapshot captures every stripe (call BEFORE the RPC). The prefix is read
+// first so a subtree invalidation racing the copy is still detected.
+func (g *invalGen) snapshot() *genSnapshot {
+	s := &genSnapshot{prefix: g.prefix.Load()}
+	for i := range g.stripes {
+		s.stripes[i] = g.stripes[i].Load()
+	}
+	return s
+}
+
+// tokenAt returns path's token as of snap; with put*If it rejects the insert if
+// path was invalidated at any point since the snapshot.
+func (s *genSnapshot) tokenAt(path string) genToken {
+	return genToken{stripe: s.stripes[xxh3.HashString(path)%invalGenStripes], prefix: s.prefix}
+}

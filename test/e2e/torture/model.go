@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // node is one entry of the model tree.
@@ -380,4 +381,32 @@ func observe(root string, paths []string) *model {
 		}
 	}
 	return out
+}
+
+// ancestry describes what the mount reports for every ancestor of paths (type
+// and inode number) — the first thing to look at when an op fails with
+// ENOTDIR/ENOENT on a path the model says is valid.
+func ancestry(root string, paths []string) string {
+	seen := map[string]bool{}
+	var lines []string
+	for _, p := range paths {
+		for d := p; d != ""; d = parent(d) {
+			if seen[d] {
+				continue
+			}
+			seen[d] = true
+			fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(d)))
+			if err != nil {
+				lines = append(lines, fmt.Sprintf("  %s: %v", d, err))
+				continue
+			}
+			var ino uint64
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				ino = st.Ino
+			}
+			lines = append(lines, fmt.Sprintf("  %s: %s ino=%#x size=%d", d, fi.Mode().Type(), ino, fi.Size()))
+		}
+	}
+	sort.Strings(lines)
+	return "mount view:\n" + strings.Join(lines, "\n")
 }

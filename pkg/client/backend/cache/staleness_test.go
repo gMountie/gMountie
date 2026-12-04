@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"syscall"
 	"testing"
 	"time"
 
@@ -230,6 +231,77 @@ func (s *StalenessSuite) TestDiskLoadRacingInvalidationIsNotPromoted() {
 	be.attr.st.loader = inner
 	_, hit, _ = be.attr.get("f")
 	s.False(hit, "and must not have been promoted")
+}
+
+// TestLookupDuringInvalidationDiskDeleteIsNotResurrected: a lookup that runs
+// while an invalidation is deleting the disk copy must not leave the old entry
+// in memory afterwards. With memory removed first, the lookup missed memory,
+// loaded the not-yet-deleted disk copy and promoted it after the memory delete
+// — trusted for good (found by the torture harness: a peer's append was never
+// seen).
+func (s *StalenessSuite) TestLookupDuringInvalidationDiskDeleteIsNotResurrected() {
+	p, err := persist.Open(persist.Options{Root: s.T().TempDir()})
+	s.Require().NoError(err)
+	be := s.newBackend(p)
+	be.validity.markGlobalVerified()
+	be.attr.putPositiveAt("f", &backend.Attr{Version: 1, Size: 1}, be.validity.currentEpoch())
+
+	remover := be.attr.st.remover
+	be.attr.st.remover = func(key string) {
+		_, _, _ = be.attr.get(key) // the concurrent lookup, mid-invalidation
+		remover(key)
+	}
+	be.attr.invalidate("f")
+	be.attr.st.remover = remover
+
+	_, hit, _ := be.attr.get("f")
+	s.False(hit, "the invalidated entry must not survive in either tier")
+}
+
+// TestListingRacingChildInvalidationDoesNotPrimeChild: a listing sampled
+// before a push invalidation of one of its children must not prime that
+// child's (older) attrs — the child's token has to predate the RPC (found by
+// the torture harness: a peer's append was never seen).
+func (s *StalenessSuite) TestListingRacingChildInvalidationDoesNotPrimeChild() {
+	be := s.newBackend(nil)
+	be.validity.markGlobalVerified()
+	s.inner.EXPECT().ListDir(mock.Anything, "d").RunAndReturn(func(context.Context, string) ([]backend.DirEntryPlus, proto.FsError) {
+		be.attr.invalidate("d/f") // MUTATED d/f lands mid-listing
+		return []backend.DirEntryPlus{
+			{DirEntry: backend.DirEntry{Name: "f", Mode: syscall.S_IFREG}, Attr: &backend.Attr{Version: 1, Size: 10}},
+			{DirEntry: backend.DirEntry{Name: "g", Mode: syscall.S_IFREG}, Attr: &backend.Attr{Version: 1, Size: 5}},
+		}, proto.FsError_FS_OK
+	}).Once()
+	_, st := be.ListDir(context.Background(), "d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit, _ := be.attr.get("d/f")
+	s.False(hit, "the invalidated child must not be primed")
+	_, hit, _ = be.attr.get("d/g")
+	s.True(hit, "untouched children are still primed")
+}
+
+// TestMutationReplyRacingInvalidationIsNotCached: the attrs a mutation RPC
+// returned must not be cached when a peer's change of the same path landed
+// during the call — the reply may predate it.
+func (s *StalenessSuite) TestMutationReplyRacingInvalidationIsNotCached() {
+	be := s.newBackend(nil)
+	be.validity.markGlobalVerified()
+	s.inner.EXPECT().SetAttr(mock.Anything, "f", mock.Anything).RunAndReturn(func(context.Context, string, backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+		be.attr.invalidate("f") // the peer's MUTATED f lands mid-RPC
+		return &backend.Attr{Version: 1, Size: 10}, proto.FsError_FS_OK
+	}).Once()
+	_, st := be.SetAttr(context.Background(), "f", backend.SetAttrIn{Valid: backend.FATTR_SIZE, Size: 10})
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit, _ := be.attr.get("f")
+	s.False(hit, "a reply that raced an invalidation must not be cached")
+
+	s.inner.EXPECT().Unlink(mock.Anything, "g").RunAndReturn(func(context.Context, string) proto.FsError {
+		be.attr.invalidate("g") // the peer re-created g right after our unlink
+		return proto.FsError_FS_OK
+	}).Once()
+	s.Require().Equal(proto.FsError_FS_OK, be.Unlink(context.Background(), "g"))
+	_, hit, _ = be.attr.get("g")
+	s.False(hit, "no negative entry over the peer's re-create")
 }
 
 func TestStalenessSuite(t *testing.T) {

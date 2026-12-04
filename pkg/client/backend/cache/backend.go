@@ -271,6 +271,7 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 	// stamp leaked into the new epoch and served stale attrs.
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(path)
+	dirTok := b.dir.token(path)
 	attrs, notMod, st := b.Inner.GetAttrIfChanged(ctx, path, cachedVersion)
 	if st != proto.FsError_FS_OK && st != proto.FsError_FS_ENOENT {
 		b.rec.CacheRevalidationInc("error")
@@ -279,8 +280,8 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 	if notMod {
 		// Unchanged: the cached attr (and a listing for a dir path) is trusted
 		// for the rest of this epoch.
-		b.attr.restamp(path, epoch)
-		b.dir.restamp(path, epoch)
+		b.attr.restamp(path, epoch, tok)
+		b.dir.restamp(path, epoch, dirTok)
 		b.rec.CacheRevalidationInc("not_modified")
 		return revalidateResult{notModified: true, epoch: epoch}
 	}
@@ -440,6 +441,10 @@ func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backe
 	b.rec.CacheMissInc("dir")
 	epoch := b.validity.currentEpoch()
 	dirTok := b.dir.token(p) // any child change invalidates p's listing too
+	// Children's attrs are only known after the RPC: snapshot every path's
+	// generation now, so a push invalidation of a child landing while the
+	// listing is in flight rejects that child's (older) attrs.
+	attrSnap := b.attr.snapshot()
 	entries, st := b.Inner.ListDir(ctx, p)
 	if st == proto.FsError_FS_OK {
 		// Prime the attr cache (standard positive TTL, same as Stat) from each
@@ -454,7 +459,7 @@ func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backe
 				// Child attrs sampled with the listing: skip if the directory
 				// (hence possibly this child) was invalidated meanwhile.
 				child := joinPath(p, e.Name)
-				b.attr.putPositiveIf(child, e.Attr, epoch, b.attr.token(child))
+				b.attr.putPositiveIf(child, e.Attr, epoch, attrSnap.tokenAt(child))
 			}
 			if e.XattrListed {
 				// Cache the names (empty == "no xattrs"), so the kernel's per-file
@@ -670,18 +675,18 @@ func (b *cachedBackend) Access(ctx context.Context, p string, mode uint32) proto
 // failed) leave the entry invalidated so the next Stat refetches.
 func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
+	tok := b.attr.token(linkPath)
 	a, st := b.Inner.Symlink(ctx, target, linkPath)
 	if st != proto.FsError_FS_OK {
 		return nil, st
 	}
+	untouched := b.attr.current(linkPath, tok)
 	parent := pathParent(linkPath)
 	b.dir.invalidate(parent)
 	b.attr.bumpParentEntryAdded(parent) // #158: symlink create doesn't change parent nlink (see Create)
 	b.attr.invalidate(linkPath)
 	b.access.invalidate(linkPath)
-	if a != nil {
-		b.attr.putPositiveAt(linkPath, a, epoch)
-	}
+	b.attr.putReply(linkPath, a, epoch, untouched)
 	return a, proto.FsError_FS_OK
 }
 
@@ -771,10 +776,12 @@ func (b *cachedBackend) Open(ctx context.Context, p string, flags uint32) (backe
 func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
 	full := joinPath(parent, name)
 	epoch := b.validity.currentEpoch()
+	tok := b.attr.token(full)
 	h, a, st := b.Inner.Create(ctx, parent, name, flags, mode)
 	if st != proto.FsError_FS_OK {
 		return nil, nil, st
 	}
+	untouched := b.attr.current(full, tok)
 	b.dir.invalidate(parent)
 	// #158: refresh the parent's mtime/ctime instead of evicting it. Adding a
 	// regular-file entry doesn't change the parent's mode/uid/gid (what
@@ -789,9 +796,7 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 	// local cache hit instead of one RPC per written file. A later SetXAttr on
 	// this path invalidates the getxattr cache, so this can't go stale.
 	b.getxattr.put(full, securityCapabilityXAttr, nil, proto.FsError_FS_ENO_XATTR)
-	if a != nil {
-		b.attr.putPositiveAt(full, a, epoch)
-	}
+	b.attr.putReply(full, a, epoch, untouched)
 	return newCachedHandle(h, full), a, proto.FsError_FS_OK
 }
 
@@ -874,26 +879,28 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 // failed) just drop any negative-cached entry so the next Stat refetches.
 func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
+	tok := b.attr.token(p)
 	a, st := b.Inner.Mkdir(ctx, p, mode)
 	if st != proto.FsError_FS_OK {
 		return nil, st
 	}
+	untouched := b.attr.current(p, tok)
 	parent := pathParent(p)
 	b.dir.invalidate(parent)
 	b.attr.invalidate(parent)
 	b.attr.invalidate(p) // drop any negative-cached entry for the just-created path
 	b.access.invalidate(p)
-	if a != nil {
-		b.attr.putPositiveAt(p, a, epoch)
-	}
+	b.attr.putReply(p, a, epoch, untouched)
 	return a, proto.FsError_FS_OK
 }
 
 func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
+	tok := b.attr.token(p)
 	st := b.Inner.Rmdir(ctx, p)
 	if st != proto.FsError_FS_OK {
 		return st
 	}
+	untouched := b.attr.current(p, tok)
 	b.attr.invalidate(p)
 	b.access.invalidate(p)
 	b.getxattr.invalidate(p)
@@ -901,15 +908,17 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	parent := pathParent(p)
 	b.dir.invalidate(parent)
 	b.attr.invalidate(parent) // Rmdir changes the parent's mtime
-	b.attr.putNegativeAt(p, b.validity.currentEpoch())
+	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
 }
 
 func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
+	tok := b.attr.token(p)
 	st := b.Inner.Unlink(ctx, p)
 	if st != proto.FsError_FS_OK {
 		return st
 	}
+	untouched := b.attr.current(p, tok)
 	b.attr.invalidate(p)
 	b.access.invalidate(p)
 	b.getxattr.invalidate(p)
@@ -917,15 +926,17 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	parent := pathParent(p)
 	b.dir.invalidate(parent)
 	b.attr.invalidate(parent) // Unlink changes the parent's mtime
-	b.attr.putNegativeAt(p, b.validity.currentEpoch())
+	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
 }
 
 func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
+	tok := b.attr.token(oldPath)
 	st := b.Inner.Rename(ctx, oldPath, newPath)
 	if st != proto.FsError_FS_OK {
 		return st
 	}
+	untouched := b.attr.current(oldPath, tok)
 	// #159: a rename moves a whole subtree in one op. Invalidate the full
 	// subtree under BOTH old and new paths across every cache (memory + disk),
 	// not just the two path keys — otherwise descendants like oldPath/.git
@@ -940,7 +951,7 @@ func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) pro
 	b.dir.invalidate(newParent)
 	b.attr.invalidate(oldParent) // Rename changes the mtime of both parent dirs
 	b.attr.invalidate(newParent)
-	b.attr.putNegativeAt(oldPath, b.validity.currentEpoch())
+	b.attr.putNegativeReply(oldPath, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
 }
 
@@ -954,7 +965,9 @@ func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) pro
 // conservatively rather than assuming nothing changed.
 func (b *cachedBackend) SetAttr(ctx context.Context, p string, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
+	tok := b.attr.token(p)
 	a, st := b.Inner.SetAttr(ctx, p, in)
+	untouched := b.attr.current(p, tok)
 	// chmod/chown change the access decision; invalidate even on partial failure
 	// (the server applies size→mode→owner→times in order before stopping).
 	b.access.invalidate(p)
@@ -968,11 +981,12 @@ func (b *cachedBackend) SetAttr(ctx context.Context, p string, in backend.SetAtt
 		b.attr.invalidate(p)
 		return nil, st
 	}
-	if a != nil {
-		b.attr.putPositiveAt(p, a, epoch)
+	if a != nil && untouched {
+		b.attr.putReply(p, a, epoch, true)
 	} else {
-		// Server omitted the final attrs: drop the stale entry so the next
-		// Stat refetches.
+		// Server omitted the final attrs, or a peer's change of p landed
+		// during the call (the reply may predate it): drop the stale entry
+		// so the next Stat refetches.
 		b.attr.invalidate(p)
 	}
 	return a, proto.FsError_FS_OK

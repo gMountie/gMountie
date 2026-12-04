@@ -155,7 +155,7 @@ func (rn *runner) step(i int) {
 	mt := rn.mounts[rn.r.IntN(len(rn.mounts))]
 	rn.log = append(rn.log, fmt.Sprintf("#%d %s: %s", i, mt.name, o))
 	if err := exec(mt.root, o); err != nil {
-		rn.fail("op failed on %s: %s: %v", mt.name, o, err)
+		rn.fail("op failed on %s: %s: %v\n%s", mt.name, o, err, ancestry(mt.root, o.touched()))
 	}
 	rn.m.apply(o)
 	if !rn.coherence {
@@ -174,7 +174,7 @@ func (rn *runner) step(i int) {
 				break
 			}
 			if time.Now().After(deadline) {
-				rn.fail("mount %s did not converge after %s on %s:\n%s", other.name, o, mt.name, d)
+				rn.fail("mount %s did not converge after %s on %s:\n%s\n%s", other.name, o, mt.name, d, ancestry(other.root, o.touched()))
 			}
 			time.Sleep(50 * time.Millisecond)
 		}

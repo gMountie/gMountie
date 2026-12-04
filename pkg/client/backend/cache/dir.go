@@ -91,23 +91,25 @@ func (c *dirCache) putAtIf(path string, entries []backend.DirEntry, epoch uint64
 }
 
 // restamp marks the cached listing for path (if any) trusted in epoch.
-func (c *dirCache) restamp(path string, epoch uint64) {
+// tok guards it like attrCache.restamp.
+func (c *dirCache) restamp(path string, epoch uint64, tok genToken) {
+	current := func() bool { return c.gen.current(path, tok) }
+	if !current() {
+		return
+	}
 	e := c.st.get(path)
 	if e == nil {
 		return
 	}
 	if de, _ := e.value.(*dirEntry); de != nil {
 		de.epoch.Store(epoch)
-		if c.st.putter != nil {
-			c.st.putter(path, de, e.size) // keep the trust across a disk reload
-		}
+		c.st.persistChecked(e, current) // keep the trust across a disk reload
 	}
 }
 
 func (c *dirCache) invalidate(path string) {
 	c.gen.bump(path)
-	c.st.remove(path)
-	c.gen.bump(path) // see attrCache.invalidate
+	c.st.invalidateKey(path, func() { c.gen.bump(path) }) // see store.invalidateKey
 }
 
 // invalidatePrefix drops the listing for path and every descendant directory,
@@ -115,11 +117,11 @@ func (c *dirCache) invalidate(path string) {
 // rename / recursive delete.
 func (c *dirCache) invalidatePrefix(path string) {
 	c.gen.bumpPrefix()
-	c.st.removeMatching(subtreePred(path))
+	var diskPrefix func()
 	if c.prefixRemover != nil {
-		c.prefixRemover(path)
+		diskPrefix = func() { c.prefixRemover(path) }
 	}
-	c.gen.bumpPrefix() // see attrCache.invalidate
+	c.st.invalidateMatching(subtreePred(path), diskPrefix, c.gen.bumpPrefix) // see store.invalidateKey
 }
 
 // dirPerEntryOverheadBytes is the non-name resident cost of one cached
