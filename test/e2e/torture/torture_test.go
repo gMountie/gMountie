@@ -264,13 +264,7 @@ func (s *TortureSuite) TestTwoClientsWAL() {
 }
 
 // testRestart runs a single WAL writer through server restarts mid-stream.
-// Gated (GMOUNTIE_TORTURE_WAL_RESTART=1): they still fail intermittently —
-// graceful ~1 in 10 (deferred ops missing on the server), crash ~1 in 50
-// (EIO on a rename) — and are tracked with grant reclaim.
 func (s *TortureSuite) testRestart(restart func(*utils.AppTestingContext) error) {
-	if os.Getenv("GMOUNTIE_TORTURE_WAL_RESTART") == "" {
-		s.T().Skip("write-caching restart torture: set GMOUNTIE_TORTURE_WAL_RESTART=1 (known intermittent failures)")
-	}
 	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithTCPTransport())
 	rn := s.newRunner([]mount{e.first}, false)
 	n := opsBudget(300)

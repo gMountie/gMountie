@@ -232,7 +232,7 @@ func (s *RpcFileServerTestSuite) TestUnknownSessionReturnsError() {
 	s.Require().Error(err)
 	st, ok := status.FromError(err)
 	s.Require().True(ok)
-	s.Assert().Equal(codes.NotFound, st.Code())
+	s.Assert().Equal(codes.Aborted, st.Code())
 }
 
 func (s *RpcFileServerTestSuite) TestOpenEmptyRequestIDFails() {

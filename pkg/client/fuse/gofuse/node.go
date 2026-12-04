@@ -15,6 +15,7 @@ import (
 	"context"
 	"math"
 	"path"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -186,12 +187,32 @@ func (n *gMountieNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno
 	return fs.NewListDirStream(fuseEntries), 0
 }
 
+// goneIsStale maps the errno of an operation the kernel addressed to an
+// EXISTING inode by path (getattr/open/setattr/readlink/access/xattrs). A
+// server ENOENT there means the inode's path vanished — a peer deleted or
+// renamed it — while the kernel still holds a dentry for it (cached for
+// fuse.entry_timeout, or until the push-invalidation notify lands). Returning
+// ESTALE makes the Linux VFS redo the path walk once with LOOKUP_REVAL
+// (retry_estale), which re-looks the name up: open(O_CREAT) then creates the
+// file instead of failing ENOENT, stat reports the fresh state. Found by the
+// torture harness (a peer unlink, then a local create of the same name).
+// Linux only: other kernels do not retry ESTALE, so ENOENT is kept there.
+func goneIsStale(st proto.FsError) syscall.Errno {
+	if st == proto.FsError_FS_ENOENT && runtime.GOOS == "linux" {
+		return syscall.ESTALE
+	}
+	return fserr.ToErrno(st)
+}
+
 // --- Getattr ---
 
-func (n *gMountieNode) Getattr(ctx context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	a, st := n.backend.Stat(ctx, n.path())
 	if st != proto.FsError_FS_OK {
-		return fserr.ToErrno(st)
+		if fh != nil {
+			return fserr.ToErrno(st) // fstat: no path walk to retry
+		}
+		return goneIsStale(st)
 	}
 	setAttrFromBackend(&out.Attr, a)
 	return 0
@@ -214,7 +235,11 @@ func (n *gMountieNode) Getattr(ctx context.Context, _ fs.FileHandle, out *fuse.A
 // local→server on the request and server→local on the reply, so this adapter
 // is namespace-agnostic. The fs.FileHandle argument is ignored, as before —
 // the wire SetAttr is path-based.
-func (n *gMountieNode) Setattr(ctx context.Context, _ fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	errno := goneIsStale
+	if fh != nil {
+		errno = fserr.ToErrno // ftruncate/fchmod: no path walk to retry
+	}
 	p := n.path()
 	var req backend.SetAttrIn
 	if sz, ok := in.GetSize(); ok {
@@ -247,7 +272,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, _ fs.FileHandle, in *fuse.Se
 	}
 	a, st := n.backend.SetAttr(ctx, p, req)
 	if st != proto.FsError_FS_OK {
-		return fserr.ToErrno(st)
+		return errno(st)
 	}
 	// The server omits attrs only when its post-apply stat failed. Fall back
 	// to Stat rather than handing the kernel a zero fuse.Attr — the kernel
@@ -256,7 +281,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, _ fs.FileHandle, in *fuse.Se
 	if a == nil {
 		a, st = n.backend.Stat(ctx, p)
 		if st != proto.FsError_FS_OK {
-			return fserr.ToErrno(st)
+			return errno(st)
 		}
 	}
 	setAttrFromBackend(&out.Attr, a)
@@ -289,7 +314,7 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 	flags &^= fmodeExec
 	h, st := n.backend.Open(ctx, p, flags)
 	if st != proto.FsError_FS_OK {
-		return nil, 0, fserr.ToErrno(st)
+		return nil, 0, goneIsStale(st)
 	}
 	var fuseFlags uint32
 	if n.wantDirectIO(p) {
@@ -385,7 +410,7 @@ func (n *gMountieNode) Symlink(ctx context.Context, target, name string, out *fu
 func (n *gMountieNode) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
 	target, st := n.backend.Readlink(ctx, n.path())
 	if st != proto.FsError_FS_OK {
-		return nil, fserr.ToErrno(st)
+		return nil, goneIsStale(st)
 	}
 	return []byte(target), 0
 }
@@ -463,7 +488,7 @@ func (n *gMountieNode) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.
 // --- Access ---
 
 func (n *gMountieNode) Access(ctx context.Context, mask uint32) syscall.Errno {
-	return fserr.ToErrno(n.backend.Access(ctx, n.path(), mask))
+	return goneIsStale(n.backend.Access(ctx, n.path(), mask))
 }
 
 // --- Getxattr ---
@@ -471,7 +496,7 @@ func (n *gMountieNode) Access(ctx context.Context, mask uint32) syscall.Errno {
 func (n *gMountieNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
 	data, st := n.backend.GetXAttr(ctx, n.path(), xattrNameToBackend(attr))
 	if st != proto.FsError_FS_OK {
-		return 0, fserr.ToErrno(st)
+		return 0, goneIsStale(st)
 	}
 	if len(data) > len(dest) {
 		return uint32(len(data)), syscall.Errno(fuse.ERANGE)
@@ -495,7 +520,7 @@ func (n *gMountieNode) Removexattr(ctx context.Context, attr string) syscall.Err
 func (n *gMountieNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
 	backendNames, st := n.backend.ListXAttr(ctx, n.path())
 	if st != proto.FsError_FS_OK {
-		return 0, fserr.ToErrno(st)
+		return 0, goneIsStale(st)
 	}
 	// Present backend names to the kernel under their original namespace
 	// (user.com.apple.* -> com.apple.*); a no-op off the macFUSE path. Build a

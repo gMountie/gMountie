@@ -783,7 +783,19 @@ func (c *AppTestingContext) waitHealthy(deadline time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 	for {
-		_, err := c.client.Version().Get(ctx, &proto.VersionRequest{})
+		var err error
+		if c.tcpListener != nil {
+			// Probe the server's own listener: the main client's channel may
+			// be in reconnect backoff (or cut off by Proxy().Sever()) across
+			// a restart, which says nothing about the server's health.
+			var conn net.Conn
+			conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", c.tcpListener.Addr().String())
+			if err == nil {
+				_ = conn.Close()
+			}
+		} else {
+			_, err = c.client.Version().Get(ctx, &proto.VersionRequest{})
+		}
 		if err == nil {
 			return nil
 		}

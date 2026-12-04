@@ -147,7 +147,7 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	// use-case, where the process outlives a failed mount.
 	defer func() {
 		if err != nil {
-			m.releaseVolume(volume)
+			_ = m.releaseVolume(volume) // failure rollback: the mount error is what matters
 		}
 	}()
 
@@ -523,7 +523,7 @@ func (m *SingleVolumeMounterImpl) Wait(volume string) {
 	handle.Wait()
 	// The handle is gone; drop bookkeeping so a later Unmount/Close is a clean
 	// no-op (and we don't redundantly fusermount an already-detached path).
-	m.releaseVolume(volume)
+	_ = m.releaseVolume(volume) // server-exit path: nothing to report to
 }
 
 // Unmount unmounts a volume
@@ -536,7 +536,14 @@ func (m *SingleVolumeMounterImpl) Unmount(volume string) error {
 	if err := handle.Unmount(mountPath); err != nil {
 		return err
 	}
-	m.releaseVolume(volume)
+	if err := m.releaseVolume(volume); err != nil {
+		// The FUSE mount is gone; what failed is closing the backend — most
+		// importantly the final WAL flush. Unflushed writes stay in wal.db and
+		// are replayed by the next mount; say so instead of reporting success.
+		log.Log.Error("unmounted volume, but closing its backend failed (unflushed writes stay in wal.db for the next mount)",
+			zap.String("volume", volume), zap.Error(err))
+		return errors.Wrap(err, "unmounted, but pending writes were not flushed")
+	}
 	log.Log.Info("unmounted volume", zap.String("volume", volume))
 	return nil
 }
@@ -546,15 +553,20 @@ func (m *SingleVolumeMounterImpl) Unmount(volume string) error {
 // atomic LoadAndDelete guarantees each backend/persist is closed exactly once,
 // which matters because both Unmount (signal path) and Wait (server-exit path)
 // can race to release the same volume after a clean unmount.
-func (m *SingleVolumeMounterImpl) releaseVolume(volume string) {
+//
+// It returns the backend's Close error (the final WAL flush, if any); callers
+// on the failure/exit paths ignore it.
+func (m *SingleVolumeMounterImpl) releaseVolume(volume string) error {
 	m.mounts.Delete(volume)
 	m.mountPaths.Delete(volume)
+	var err error
 	if be, ok := m.backends.LoadAndDelete(volume); ok {
-		_ = be.Close()
+		err = be.Close()
 	}
 	if p, ok := m.persists.LoadAndDelete(volume); ok {
 		_ = p.Close()
 	}
+	return err
 }
 
 // UnmountAll unmounts all volumes

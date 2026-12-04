@@ -11,6 +11,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 ### Fixes — client cache (found by the new torture harness)
 
 - **A peer's change could be missed for good.** Two races let a stale attribute or listing back into a client's cache after a push invalidation, where it was then trusted indefinitely: a fetch that sampled the server just before the invalidation, and a disk-tier load that read the old entry while the invalidation was deleting it. Both are now guarded by a per-path invalidation generation — as are the other ways an entry reaches the cache: a directory listing priming its children, the attrs a create/mkdir/setattr returns, the negative entry after an unlink, revalidation re-stamps and in-place size/mtime bumps. An invalidation also now deletes the disk copy before the memory copy, so a lookup racing it can no longer reload and keep the old entry.
+- **A create right after another client deleted the same name could fail** (`ENOENT`, or `EISDIR` when the name had been a directory): the kernel still used its cached dentry for the old object. On Linux, an operation addressed by path to an inode whose path has vanished on the server now returns `ESTALE`, which makes the kernel redo the path walk with a fresh lookup.
 - **Writes could land on the wrong file after another client renamed it.** The kernel keeps name→inode entries for `fuse.entry_timeout`; after a peer renamed a file away, a local open of the old name could reach the moved inode and write to a different file. Push events now invalidate the kernel's dentry/attr/page caches too (Linux and macFUSE; FUSE-T still relies on the timeouts).
 
 ### Fixes — write caching
@@ -21,9 +22,15 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 - **`ENOTDIR` after replacing a file with a directory.** With the unlink and mkdir both pending, lookups and listings under the new directory went to the server, which still had the file. Pending deletes and pending directories now hide the server's view beneath them. (Hardening: overlay inode numbers no longer overlap real ones or the root's.)
 - A synchronous rename into a directory that existed only in the WAL failed `ENOENT` (the server had not seen the directory yet); it now flushes first.
 
+### Fixes — reconnecting after a server restart
+
+- **The first operations after a server restart could fail.** A request still carrying the old session id was refused with `NotFound`, which the client reported as `ENOENT` (a rename of an existing directory "not found"), or, for a mutation retried across the session change, `EIO`. An unknown session is now `Aborted` ("not executed"): the client retries it on its re-established session, for every kind of operation (path mutations only bail if an earlier attempt may already have executed). fd operations on a lost session reopen their fd instead of failing `ESTALE` (**wire contract change**).
+- **Unmount right after a restart left writes behind.** The final write-cache flush failed while the session was still recovering, the writes stayed in `wal.db` for the next mount, and unmount reported success. The final flush now retries transient failures for up to 30 s, and unmount returns an error if writes still could not be flushed.
+- Clients reconnect within 5 s of the server coming back (gRPC's default reconnect backoff grows to 2 minutes).
+
 ### Testing
 
-- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI except the write-caching server-restart ones (`GMOUNTIE_TORTURE_WAL_RESTART=1`), which still fail intermittently: occasionally deferred ops are missing on the server after a graceful restart, and rarely a rename returns EIO after a crash restart. A rare (~1 in 140) two-client `EISDIR` remains in the cache scenario (a window between a push invalidation and the kernel dentry notify).
+- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI.
 
 ## [v0.29.0-alpha.1] — 2026-12-03
 

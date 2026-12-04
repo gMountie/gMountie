@@ -48,6 +48,8 @@ import (
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 // ErrTransientHalt marks a flush halted by transient delegation contention
@@ -84,6 +86,39 @@ type flushConfig struct {
 	// handler return between batches so GC reclaims the burst. 0 ⇒ defaults below.
 	maxApplyOps   int
 	maxApplyBytes int
+
+	// closeFlushWindow bounds how long Close keeps retrying a final flush that
+	// failed transiently (server restarting, session being re-established).
+	// 0 ⇒ defaultCloseFlushWindow; negative ⇒ a single attempt.
+	closeFlushWindow time.Duration
+}
+
+// defaultCloseFlushWindow: an unmount right after a server restart must not
+// leave the writes in wal.db just because the session was still recovering.
+const defaultCloseFlushWindow = 30 * time.Second
+
+// WithCloseFlushWindow overrides how long Close retries a transiently failing
+// final flush (negative = one attempt).
+func WithCloseFlushWindow(d time.Duration) Option {
+	return func(c *Coordinator) { c.cfg.closeFlushWindow = d }
+}
+
+// isTransientFlushErr reports whether a Flush error may succeed on retry: a
+// transport failure (server unreachable, restarting, unknown session) or a
+// transient ordered halt (EAGAIN: a recall in flight). Ordered-halt losses
+// are final (the ops were discarded) and are not retried.
+func isTransientFlushErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if stderrors.Is(err, ErrTransientHalt) {
+		return true
+	}
+	switch grpcstatus.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Aborted:
+		return true
+	}
+	return false
 }
 
 const (

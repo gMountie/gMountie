@@ -28,9 +28,9 @@ const reapGrace = 200 * time.Millisecond
 //
 //   - Resume on a reaped session returns resumed=false (not an error): the
 //     signal the client's recovery loop keys on to fall back to Create.
-//   - fd-ops referencing the reaped session fail with codes.NotFound
-//     ("session not found"), the defined permanent status that makes the
-//     client short-circuit instead of retrying.
+//   - fd-ops referencing the reaped session fail with codes.Aborted
+//     ("session not found"): not executed, so the client retries once its
+//     session is re-established (reopening the fd) instead of failing.
 //   - A fresh Create fully restores service: new session id, usable fds.
 //
 // The suite drives raw proto clients over a dedicated conn (NewRawConn), so
@@ -95,7 +95,7 @@ func (s *SessionReapE2ESuite) reapSession(sid string) {
 
 // TestReapPastGraceWireContract walks the full failure half of the session
 // contract over the wire: live session works → reap past grace →
-// Resume(resumed=false) → old-fd op fails NotFound → fresh Create restores
+// Resume(resumed=false) → old-fd op fails Aborted → fresh Create restores
 // service.
 func (s *SessionReapE2ESuite) TestReapPastGraceWireContract() {
 	ctx := context.Background()
@@ -138,15 +138,15 @@ func (s *SessionReapE2ESuite) TestReapPastGraceWireContract() {
 	s.Require().False(resumed.GetResumed(),
 		"Resume on a reaped session must report resumed=false")
 
-	// Contract 2: an fd-op carrying the reaped session id fails with the
-	// defined permanent status codes.NotFound ("session not found"), so a
-	// client short-circuits cleanly instead of retrying.
+	// Contract 2: an fd-op carrying the reaped session id fails with
+	// codes.Aborted ("session not found"): the server did not execute it, so a
+	// client retries on its re-established session.
 	_, err = s.file.Flush(ctx, &proto.FlushRequest{Volume: s.volName, Fd: fd, SessionId: sid})
 	s.Require().Error(err, "fd-op on a reaped session must fail")
 	st, ok := status.FromError(err)
 	s.Require().True(ok, "error must be a gRPC status")
-	s.Require().Equal(codes.NotFound, st.Code(),
-		"fd-op on a reaped session must surface codes.NotFound, got %s: %s", st.Code(), st.Message())
+	s.Require().Equal(codes.Aborted, st.Code(),
+		"fd-op on a reaped session must surface codes.Aborted, got %s: %s", st.Code(), st.Message())
 
 	// Contract 3: a fresh Create fully restores service — new session id,
 	// new usable fds.

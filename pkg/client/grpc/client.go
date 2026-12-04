@@ -17,6 +17,7 @@ import (
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -565,6 +566,9 @@ func resolverDialTarget(endpoint string) string {
 	return "passthrough:///" + endpoint
 }
 
+// reconnectMaxDelay caps the gRPC reconnect backoff (see getDialOptions).
+const reconnectMaxDelay = 5 * time.Second
+
 func (c *ClientImpl) getDialOptions() []grpc.DialOption {
 	streamInterceptors := append(
 		[]grpc.StreamClientInterceptor{c.sessionIDStreamInterceptor()},
@@ -575,6 +579,18 @@ func (c *ClientImpl) getDialOptions() []grpc.DialOption {
 			c.getInterceptors()...,
 		),
 		grpc.WithChainStreamInterceptor(streamInterceptors...),
+		// Reconnect quickly after a server restart: gRPC's default backoff
+		// grows to 120s, so a mount could sit idle long after the server is
+		// back. Cap at reconnectMaxDelay.
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay:  250 * time.Millisecond,
+				Multiplier: 1.6,
+				Jitter:     0.2,
+				MaxDelay:   reconnectMaxDelay,
+			},
+			MinConnectTimeout: 5 * time.Second,
+		}),
 	}
 
 	// Append the dial options (includes transport credentials from factory).
