@@ -76,6 +76,12 @@ type flushConfig struct {
 	// capOps is the maximum number of pending WAL entries before backpressure
 	// kicks in. 0 means no cap.
 	capOps int
+	// capBytes caps the pending write payload the same way (0 = no cap).
+	capBytes int64
+	// flushTimeout bounds every background flush (interval, cap drain, final,
+	// replay): a stuck server must not pin them forever. 0 = defaultFlushTimeout.
+	// It is also how long a capped RecordOp waits for room before failing.
+	flushTimeout time.Duration
 
 	// maxApplyOps / maxApplyBytes bound a SINGLE Apply stream. A flush of a large
 	// backlog (e.g. an offline/backlogged client reconnecting, or a recall flush
@@ -180,6 +186,40 @@ func WithOnCleanClose(fn func()) Option {
 	return func(c *Coordinator) { c.onCleanClose = fn }
 }
 
+// defaultFlushTimeout bounds a background flush when none is configured.
+const defaultFlushTimeout = 60 * time.Second
+
+// ErrWALFull is returned by RecordOp when the pending WAL stayed at its cap
+// (wal.max_pending_ops / max_pending_bytes) for flush_timeout: the server is
+// not draining it. The write fails (EIO) rather than growing memory without
+// bound — and it does not go synchronous either, which could reach the server
+// ahead of that path's older pending ops and be overwritten by their replay.
+var ErrWALFull = stderrors.New("wal: pending write log full (server not draining it)")
+
+// WithCaps bounds the pending WAL: at maxOps ops or maxBytes write payload
+// (0 = unbounded) RecordOp blocks until a flush makes room.
+func WithCaps(maxOps int, maxBytes int64) Option {
+	return func(c *Coordinator) {
+		c.cfg.capOps = maxOps
+		c.cfg.capBytes = maxBytes
+	}
+}
+
+// WithFlushTimeout bounds background flushes and the cap wait (see
+// config.flushTimeout).
+func WithFlushTimeout(d time.Duration) Option {
+	return func(c *Coordinator) { c.cfg.flushTimeout = d }
+}
+
+// flushCtx returns a context bounded by the flush timeout.
+func (c *Coordinator) flushCtx() (context.Context, context.CancelFunc) {
+	d := c.cfg.flushTimeout
+	if d <= 0 {
+		d = defaultFlushTimeout
+	}
+	return context.WithTimeout(context.Background(), d)
+}
+
 // WithCapOps sets the backpressure cap: RecordOp blocks when the WAL has more
 // than capOps pending entries, until a flush drains it below the cap.
 // 0 means no cap (default).
@@ -252,12 +292,18 @@ func (c *Coordinator) applyOps(ctx context.Context, ops []Op) (*proto.ApplyAck, 
 // Flush is safe for concurrent callers: only one Apply stream runs at a time
 // (flushMu). If no ops are pending in [watermark+1..throughSeq] it is a no-op.
 func (c *Coordinator) Flush(ctx context.Context, throughSeq uint64) error {
+	return c.flushRange(ctx, 0, throughSeq, "apply-failure")
+}
+
+// flushRange streams the pending ops with from < seq ≤ throughSeq (and above
+// the committed watermark) in bounded Apply batches. reason labels a loss.
+func (c *Coordinator) flushRange(ctx context.Context, from, throughSeq uint64, reason string) error {
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
 
 	ops := c.log.Prefix(throughSeq)
 	// Filter to the contiguous window above the current watermark.
-	wm := c.watermark.Load()
+	wm := max(c.watermark.Load(), from)
 	var pending []Op
 	for _, op := range ops {
 		if op.Seq > wm {
@@ -288,7 +334,7 @@ func (c *Coordinator) Flush(ctx context.Context, throughSeq uint64) error {
 		}
 		batch := pending[start:end]
 		ack, err := c.applyOps(ctx, batch)
-		if perr := c.processAck("apply-failure", ack, batch, err); perr != nil {
+		if perr := c.processAck(reason, ack, batch, err); perr != nil {
 			return perr
 		}
 		start = end
@@ -396,14 +442,10 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 // FUSE Fsync handler for delegated files. Returns FS_OK on success; otherwise
 // the FsError that best describes the failure.
 func (c *Coordinator) Fsync(ctx context.Context) proto.FsError {
-	// Determine the current highest seq.
-	ops, err := c.log.Replay(0)
-	if err != nil || len(ops) == 0 {
+	if c.log.PendingOps() == 0 {
 		return proto.FsError_FS_OK
 	}
-	maxSeq := ops[len(ops)-1].Seq
-
-	if err := c.Flush(ctx, maxSeq); err != nil {
+	if err := c.Flush(ctx, c.log.LastSeq()); err != nil {
 		return proto.FsError_FS_EIO
 	}
 	return proto.FsError_FS_OK
@@ -444,15 +486,13 @@ func (c *Coordinator) Fsync(ctx context.Context) proto.FsError {
 // unrelated write traffic.
 func (c *Coordinator) FlushForRecall(ctx context.Context, root string) error {
 	c.recordMu.Lock()
-	ops, err := c.log.Replay(0)
+	through := c.log.LastSeq()
+	pending := c.log.PendingOps()
 	c.recordMu.Unlock()
-	if err != nil {
-		return errors.Wrap(err, "wal: FlushForRecall read log")
-	}
-	if len(ops) == 0 {
+	if pending == 0 {
 		return nil
 	}
-	return c.Flush(ctx, ops[len(ops)-1].Seq)
+	return c.Flush(ctx, through)
 }
 
 // ── Replay ────────────────────────────────────────────────────────────────────
@@ -460,20 +500,14 @@ func (c *Coordinator) FlushForRecall(ctx context.Context, root string) error {
 // Replay is called on reconnect: it fetches all ops with seq > resumeWatermark
 // from the durable log and streams them to the server via Apply. On ordered
 // halt or gen-fence the onLoss hook fires.
+//
+// The backlog goes through the same bounded Apply batches as Flush: a crash
+// backlog of thousands of ops in one stream OOM'd the server.
 func (c *Coordinator) Replay(ctx context.Context, resumeWatermark uint64) error {
-	ops, err := c.log.Replay(resumeWatermark)
-	if err != nil {
-		return errors.Wrap(err, "wal: Replay read log")
-	}
-	if len(ops) == 0 {
+	if c.log.PendingOps() == 0 {
 		return nil
 	}
-
-	c.flushMu.Lock()
-	defer c.flushMu.Unlock()
-
-	ack, applyErr := c.applyOps(ctx, ops)
-	return c.processAck("gen-fenced", ack, ops, applyErr)
+	return c.flushRange(ctx, resumeWatermark, c.log.LastSeq(), "gen-fenced")
 }
 
 // ── Op → WalOp conversion ─────────────────────────────────────────────────────
@@ -625,17 +659,13 @@ func (c *Coordinator) StartIntervalFlusher(d time.Duration) {
 			case <-c.flushStop:
 				return
 			case <-t.C:
-				ops, err := c.log.Replay(0)
-				if err != nil {
-					log.Log.Warn("wal interval flusher: log.Replay failed", zap.Error(err))
+				if c.log.PendingOps() == 0 {
 					continue
 				}
-				if len(ops) == 0 {
-					continue
-				}
-				log.Log.Debug("wal interval flusher: tick", zap.Int("ops_in_log", len(ops)), zap.Uint64("max_seq", ops[len(ops)-1].Seq))
-				// Use a background context — the interval flush is best-effort.
-				_ = c.Flush(context.Background(), ops[len(ops)-1].Seq)
+				log.Log.Debug("wal interval flusher: tick", zap.Int64("pending_ops", c.log.PendingOps()), zap.Uint64("max_seq", c.log.LastSeq()))
+				ctx, cancel := c.flushCtx()
+				_ = c.Flush(ctx, c.log.LastSeq())
+				cancel()
 			}
 		}
 	}()
@@ -657,18 +687,14 @@ func (c *Coordinator) stopFlusher() {
 
 // ── size-cap helpers ──────────────────────────────────────────────────────────
 
-// pendingCount returns the number of ops in the log above the current watermark.
-// This is an approximate count used for backpressure — exact consistency is not
-// required (the log Replay is the authoritative sequence).
-func (c *Coordinator) pendingCount() int {
-	ops, err := c.log.Replay(c.watermark.Load())
-	if err != nil {
-		return 0
-	}
-	return len(ops)
+// overCap reports whether the pending WAL is at either cap.
+func (c *Coordinator) overCap() bool {
+	return (c.cfg.capOps > 0 && c.log.PendingOps() >= int64(c.cfg.capOps)) ||
+		(c.cfg.capBytes > 0 && c.log.PendingBytes() >= c.cfg.capBytes)
 }
 
-// waitForCap blocks until the pending WAL count drops below cfg.capOps.
+// waitForCap blocks while the pending WAL is at its cap, kicking a drain
+// flush, and fails with ErrWALFull if no room appears within flush_timeout.
 // Must be called WITHOUT flushMu held (it needs to release capMu for the
 // flusher to signal capCond). capMu is the mutex on capCond.
 //
@@ -676,21 +702,37 @@ func (c *Coordinator) pendingCount() int {
 // the goroutine is spawned and cleared (under capMu) with a Broadcast after
 // Flush returns. This prevents unbounded goroutine accumulation under
 // sustained over-cap pressure.
-func (c *Coordinator) waitForCap() {
-	if c.cfg.capOps == 0 {
-		return
+func (c *Coordinator) waitForCap() error {
+	if (c.cfg.capOps == 0 && c.cfg.capBytes == 0) || !c.overCap() {
+		return nil
 	}
+	wait := c.cfg.flushTimeout
+	if wait <= 0 {
+		wait = defaultFlushTimeout
+	}
+	deadline := time.Now().Add(wait)
+	wake := time.AfterFunc(wait, func() {
+		c.capMu.Lock()
+		c.capCond.Broadcast()
+		c.capMu.Unlock()
+	})
+	defer wake.Stop()
+
 	c.capMu.Lock()
 	defer c.capMu.Unlock()
-	for c.pendingCount() >= c.cfg.capOps {
+	for c.overCap() {
+		if !time.Now().Before(deadline) {
+			log.Log.Error("wal: pending write log stayed full; failing the write",
+				zap.String("volume", c.cfg.volume), zap.Int64("pending_ops", c.log.PendingOps()),
+				zap.Int64("pending_bytes", c.log.PendingBytes()))
+			return ErrWALFull
+		}
 		// Spawn a drain flush only when no flush is already in flight.
 		if c.flushing.CompareAndSwap(false, true) {
 			go func() {
-				ops, err := c.log.Replay(c.watermark.Load())
-				if err == nil && len(ops) > 0 {
-					maxSeq := ops[len(ops)-1].Seq
-					_ = c.Flush(context.Background(), maxSeq)
-				}
+				ctx, cancel := c.flushCtx()
+				_ = c.Flush(ctx, c.log.LastSeq())
+				cancel()
 				// Signal under capMu so no wakeup can be missed.
 				c.capMu.Lock()
 				c.flushing.Store(false)
@@ -700,6 +742,7 @@ func (c *Coordinator) waitForCap() {
 		}
 		c.capCond.Wait()
 	}
+	return nil
 }
 
 // flushMuType is a named alias so wal.go's struct field is explicit in godoc.

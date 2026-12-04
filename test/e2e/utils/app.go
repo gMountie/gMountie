@@ -704,7 +704,7 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 	// WAL/delegation defaults to disabled for the harness-mounted client; the
 	// dedicated WAL e2e suites build their backend stack directly (newWALStack),
 	// not through this mounter.
-	appCtx.clientCtx = client.NewAppContext(c, appCtx.fuseCfg, appCtx.cacheCfg, &clientConfig.WALConfig{Enabled: appCtx.walEnabled})
+	appCtx.clientCtx = client.NewAppContext(c, appCtx.fuseCfg, appCtx.cacheCfg, testWALConfig(appCtx.walEnabled))
 	return appCtx, nil
 }
 
@@ -921,7 +921,7 @@ func (c *AppTestingContext) newSiblingClient(endpoint string, cacheCfg *clientCo
 		_ = siblingClient.Close()
 		return nil, errors.Wrap(err, "sibling client session handshake failed")
 	}
-	return client.NewAppContext(siblingClient, c.fuseCfg, cacheCfg, &clientConfig.WALConfig{Enabled: c.walEnabled}), nil
+	return client.NewAppContext(siblingClient, c.fuseCfg, cacheCfg, testWALConfig(c.walEnabled)), nil
 }
 
 // NewClientAs builds a raw gRPC client that authenticates as the named
@@ -1242,4 +1242,15 @@ func (c *AppTestingContext) Close() error {
 
 	c.closeErr = stderrors.Join(errs...)
 	return c.closeErr
+}
+
+// testWALConfig is the client WAL config of the harness's mounts: production
+// defaults (caps, flush timeout), enabled per WithClientWAL.
+func testWALConfig(enabled bool) *clientConfig.WALConfig {
+	return &clientConfig.WALConfig{
+		Enabled:         enabled,
+		MaxPendingOps:   clientConfig.DefaultWALMaxPendingOps,
+		MaxPendingBytes: clientConfig.DefaultWALMaxPendingBytes,
+		FlushTimeout:    clientConfig.DefaultWALFlushTimeout,
+	}
 }

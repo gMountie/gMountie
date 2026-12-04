@@ -13,6 +13,7 @@ package wal
 import (
 	"encoding/binary"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -92,6 +93,35 @@ var (
 type BboltLog struct {
 	db    *bolt.DB
 	epoch string // stable per-wal.db UUID, minted on first Open
+
+	// Pending-state counters, so the coordinator never scans the log to
+	// learn how much is pending (per fsync / tick / cap check): seeded by one
+	// scan at Open, maintained by Append and Truncate.
+	statMu  sync.Mutex
+	sizes   map[uint64]int // seq → write payload bytes, for ops still in the log
+	bytes   int64
+	lastSeq uint64 // highest seq ever appended
+}
+
+// PendingOps is the number of ops in the log.
+func (l *BboltLog) PendingOps() int64 {
+	l.statMu.Lock()
+	defer l.statMu.Unlock()
+	return int64(len(l.sizes))
+}
+
+// PendingBytes is the write payload held by the ops in the log.
+func (l *BboltLog) PendingBytes() int64 {
+	l.statMu.Lock()
+	defer l.statMu.Unlock()
+	return l.bytes
+}
+
+// LastSeq is the highest seq ever appended (0 = none).
+func (l *BboltLog) LastSeq() uint64 {
+	l.statMu.Lock()
+	defer l.statMu.Unlock()
+	return l.lastSeq
 }
 
 // Epoch returns the stable per-wal.db UUID minted on first Open. The client
@@ -130,7 +160,18 @@ func Open(path string) (*BboltLog, error) {
 		_ = db.Close()
 		return nil, errors.Wrap(err, "create wal buckets")
 	}
-	return &BboltLog{db: db, epoch: epoch}, nil
+	l := &BboltLog{db: db, epoch: epoch, sizes: map[uint64]int{}}
+	ops, err := l.Replay(0)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	for _, op := range ops {
+		l.sizes[op.Seq] = len(op.Data)
+		l.bytes += int64(len(op.Data))
+		l.lastSeq = max(l.lastSeq, op.Seq)
+	}
+	return l, nil
 }
 
 // Append assigns the next monotone seq to op, persists it durably, and
@@ -173,6 +214,11 @@ func (l *BboltLog) Append(op Op) (uint64, error) {
 	if err != nil {
 		return 0, errors.Wrap(err, "wal Append")
 	}
+	l.statMu.Lock()
+	l.sizes[assigned] = len(op.Data)
+	l.bytes += int64(len(op.Data))
+	l.lastSeq = max(l.lastSeq, assigned)
+	l.statMu.Unlock()
 	return assigned, nil
 }
 
@@ -221,19 +267,32 @@ func (l *BboltLog) Replay(fromSeq uint64) ([]Op, error) {
 // It does NOT reset the high-water seq, so reopening after a full truncate
 // continues the seq above the previous maximum.
 func (l *BboltLog) Truncate(throughSeq uint64) error {
-	return errors.Wrap(l.db.Update(func(tx *bolt.Tx) error {
+	var deleted []uint64
+	err := l.db.Update(func(tx *bolt.Tx) error {
 		ob := tx.Bucket(bucketOps)
 		c := ob.Cursor()
 		for k, _ := c.First(); k != nil; k, _ = c.Next() {
-			if binary.BigEndian.Uint64(k) > throughSeq {
+			seq := binary.BigEndian.Uint64(k)
+			if seq > throughSeq {
 				break
 			}
 			if err := c.Delete(); err != nil {
 				return err
 			}
+			deleted = append(deleted, seq)
 		}
 		return nil
-	}), "wal Truncate")
+	})
+	if err != nil {
+		return errors.Wrap(err, "wal Truncate")
+	}
+	l.statMu.Lock()
+	for _, seq := range deleted {
+		l.bytes -= int64(l.sizes[seq])
+		delete(l.sizes, seq)
+	}
+	l.statMu.Unlock()
+	return nil
 }
 
 // Prefix returns all persisted ops with seq ≤ throughSeq, in ascending order.
