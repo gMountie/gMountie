@@ -56,6 +56,13 @@ type store struct {
 	// path was invalidated after the job was queued.
 	genOf     func(key string) uint64
 	onPersist func(job persistJob)
+
+	// inval, when set (attr/dir stores), guards the loader promotion: a disk
+	// read that raced an invalidation of the same key (memory removed, disk
+	// delete not yet committed) must not be promoted into memory, or the
+	// stale entry — with its persisted trust epoch — would be served as
+	// trusted indefinitely.
+	inval *invalGen
 }
 
 // persistJob is one deferred write-through enqueued by put when async
@@ -129,6 +136,10 @@ func (s *store) get(key string) *entry {
 	if s.genOf != nil {
 		gen0 = s.genOf(key)
 	}
+	var tok genToken
+	if s.inval != nil {
+		tok = s.inval.token(key)
+	}
 	value, size, hit := s.loader(key)
 	if !hit {
 		// Both tiers missed; caller (backend.go) bumps CacheMiss.
@@ -138,15 +149,20 @@ func (s *store) get(key string) *entry {
 		// Invalidated mid-read; do not promote possibly-stale bytes.
 		return nil
 	}
+	if s.inval != nil && !s.inval.current(key, tok) {
+		return nil // invalidated mid-read (see store.inval)
+	}
 	s.rec.CacheHitInc("disk", s.cacheType)
 	// Promote into the MEMORY tier only: the value came FROM the lower (disk)
 	// tier, so it is already persisted there. Re-persisting it would, under a
 	// racing invalidation, resurrect a chunk the cleaner just removed (the
 	// async-persist stale-read race); a memory-only promotion never can.
-	s.putMemoryOnly(key, value, size)
-	s.mu.RLock()
-	e = s.entries[key]
-	s.mu.RUnlock()
+	e = s.insertMem(key, value, size)
+	if s.inval != nil && !s.inval.current(key, tok) {
+		// An invalidation landed between the check above and the insert.
+		s.removeIfSame(key, e)
+		return nil
+	}
 	return e
 }
 
@@ -192,18 +208,32 @@ func (s *store) putGen(key string, value any, size int, gen uint64) {
 	}
 }
 
-// putMemoryOnly inserts or replaces key in the memory tier with no
-// write-through. Used by the loader-promote path: the value already lives in the
-// lower tier, so re-persisting it is pointless and, under a racing
-// invalidation, unsafe (it could resurrect a just-removed chunk).
-func (s *store) putMemoryOnly(key string, value any, size int) {
-	_ = s.insertMem(key, value, size)
+// putChecked is put for a fetch-sourced value: it inserts and writes through,
+// then re-checks stillCurrent; if an invalidation raced the insert it removes
+// the entry it just inserted (memory, only if still its own) and the lower-tier
+// copy. Returns false when the value was dropped.
+func (s *store) putChecked(key string, value any, size int, stillCurrent func() bool) bool {
+	if !stillCurrent() {
+		return false
+	}
+	e := s.insertMem(key, value, size)
+	if s.putter != nil {
+		s.putter(key, value, size)
+	}
+	if stillCurrent() {
+		return true
+	}
+	s.removeIfSame(key, e)
+	if s.remover != nil {
+		s.remover(key)
+	}
+	return false
 }
 
 // insertMem inserts or replaces the entry in the memory tier and updates the
 // accountant. If a prior entry existed it is removed from the accountant first
 // (so bytes don't double-count). The accountant work runs outside the store
-// lock. Shared by put/putGen/putMemoryOnly.
+// lock. Shared by putGen, putChecked and the loader promotion in get.
 func (s *store) insertMem(key string, value any, size int) *entry {
 	e := &entry{key: key, value: value, size: size, remove: s.removeKey}
 	s.mu.Lock()

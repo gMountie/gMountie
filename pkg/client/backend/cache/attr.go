@@ -36,6 +36,9 @@ type attrCache struct {
 	now         func() time.Time
 	attrTTL     time.Duration
 	negativeTTL time.Duration
+	// gen guards against stale re-inserts by fetches that raced an
+	// invalidation (see invalGen).
+	gen invalGen
 	// prefixRemover, when non-nil, deletes a whole path subtree from the disk
 	// tier (set only for the persist-backed cache). The memory tier is handled
 	// by st.removeMatching; the disk tier needs a separate prefix delete because
@@ -111,6 +114,26 @@ func (c *attrCache) putPositiveAt(path string, attr *backend.Attr, epoch uint64)
 	c.st.put(path, ae, attrEntrySize(path, ae))
 }
 
+// token captures path's invalidation generation; call BEFORE the fetch RPC
+// whose result will be passed to putPositiveIf/putNegativeIf.
+func (c *attrCache) token(path string) genToken { return c.gen.token(path) }
+
+// putPositiveIf caches a fetched Stat result unless path was invalidated after
+// tok was captured (the result may predate that invalidation).
+func (c *attrCache) putPositiveIf(path string, attr *backend.Attr, epoch uint64, tok genToken) {
+	if attr == nil {
+		return
+	}
+	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch)
+	c.st.putChecked(path, ae, attrEntrySize(path, ae), func() bool { return c.gen.current(path, tok) })
+}
+
+// putNegativeIf caches a fetched ENOENT unless path was invalidated since tok.
+func (c *attrCache) putNegativeIf(path string, epoch uint64, tok genToken) {
+	ae := newAttrEntry(nil, true, c.now().Add(c.negativeTTL), epoch)
+	c.st.putChecked(path, ae, attrEntrySize(path, ae), func() bool { return c.gen.current(path, tok) })
+}
+
 // putNegative caches an ENOENT result with no trust stamp (tests).
 func (c *attrCache) putNegative(path string) {
 	c.putNegativeAt(path, 0)
@@ -138,9 +161,16 @@ func (c *attrCache) restamp(path string, epoch uint64) {
 	}
 }
 
-// invalidate drops the cached entry for path (positive or negative).
+// invalidate drops the cached entry for path (positive or negative). The
+// generation is bumped first so an in-flight fetch can't re-insert behind it.
 func (c *attrCache) invalidate(path string) {
+	c.gen.bump(path)
 	c.st.remove(path)
+	// Second bump AFTER the disk delete: a concurrent lookup that missed
+	// memory after the removal above but read the disk copy before the delete
+	// committed captured its token between the two bumps, so its promotion is
+	// refused (store.get); any later lookup finds the disk copy gone.
+	c.gen.bump(path)
 }
 
 // invalidatePrefix drops the cached entry for path AND every descendant
@@ -149,10 +179,12 @@ func (c *attrCache) invalidate(path string) {
 // leave descendant entries behind, which then resurface as phantom
 // "already exists" results when a directory of the same name is recreated.
 func (c *attrCache) invalidatePrefix(path string) {
+	c.gen.bumpPrefix()
 	c.st.removeMatching(subtreePred(path))
 	if c.prefixRemover != nil {
 		c.prefixRemover(path)
 	}
+	c.gen.bumpPrefix() // see invalidate
 }
 
 // bumpParentEntryAdded refreshes a cached parent directory's attr after a child
@@ -284,6 +316,7 @@ func newAttrCacheWithPersist(acct *accountant, attrTTL, negativeTTL time.Duratio
 	}
 	remover := func(key string) { _ = p.DeleteAttrBytes(key) }
 	c.st = newStoreWithPersist(acct, loader, putter, remover, "attr", rec)
+	c.st.inval = &c.gen
 	c.prefixRemover = func(prefix string) { _ = p.DeleteAttrPrefix(prefix) }
 	return c
 }

@@ -8,6 +8,7 @@ package cache
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
@@ -54,6 +55,9 @@ type cachedBackend struct {
 	subscriber *subscribeConsumer
 	subCancel  context.CancelFunc
 	subDone    chan struct{} // closed when the subscriber goroutine exits
+	// onRemote receives applied remote changes (kernel-cache invalidation by
+	// the FUSE adapter). nil until SetRemoteChangeListener.
+	onRemote atomic.Pointer[backend.RemoteChangeListener]
 	// oracle is the optional delegation oracle. When non-nil, cached attrs for a
 	// delegated path are served without a GetAttrIfChanged RTT — the delegation
 	// guarantee (recall-before-change) makes revalidation redundant. Nil oracle
@@ -180,6 +184,22 @@ func (a *subscribeBackendAdapter) invalidateXAttr(p string) {
 	a.b.xattr.invalidate(p)
 	a.b.getxattr.invalidate(p)
 }
+func (a *subscribeBackendAdapter) notifyRemote(c backend.RemoteChange) {
+	if l := a.b.onRemote.Load(); l != nil {
+		(*l)(c)
+	}
+}
+
+// SetRemoteChangeListener registers l to be told about every remote change
+// after the cache applied it (backend.RemoteChangeSource).
+func (b *cachedBackend) SetRemoteChangeListener(l backend.RemoteChangeListener) {
+	if l == nil {
+		b.onRemote.Store(nil)
+		return
+	}
+	b.onRemote.Store(&l)
+}
+
 func (a *subscribeBackendAdapter) putNegative(p string) {
 	a.b.attr.putNegativeAt(p, a.b.validity.currentEpoch()) // server-pushed truth
 }
@@ -238,6 +258,7 @@ type revalidateResult struct {
 	freshAttrs  *backend.Attr // new attrs when version changed
 	fallback    bool          // revalidation RPC itself failed; caller falls through to inner
 	epoch       uint64        // trust epoch captured before the RPC; stamp freshAttrs with it
+	tok         genToken      // invalidation token captured before the RPC
 }
 
 // revalidate calls GetAttrIfChanged on inner and interprets the result,
@@ -249,6 +270,7 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 	// non-authoritative — closing the CQ-M2 lost-update where a prior-epoch
 	// stamp leaked into the new epoch and served stale attrs.
 	epoch := b.validity.currentEpoch()
+	tok := b.attr.token(path)
 	attrs, notMod, st := b.Inner.GetAttrIfChanged(ctx, path, cachedVersion)
 	if st != proto.FsError_FS_OK && st != proto.FsError_FS_ENOENT {
 		b.rec.CacheRevalidationInc("error")
@@ -268,12 +290,12 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 	b.dir.invalidate(path)
 	b.dir.invalidate(pathParent(path))
 	if st == proto.FsError_FS_ENOENT {
-		b.attr.putNegativeAt(path, epoch)
+		b.attr.putNegativeIf(path, epoch, tok)
 		b.rec.CacheRevalidationInc("enoent")
 		return revalidateResult{enoent: true, epoch: epoch}
 	}
 	b.rec.CacheRevalidationInc("changed")
-	return revalidateResult{freshAttrs: attrs, epoch: epoch}
+	return revalidateResult{freshAttrs: attrs, epoch: epoch, tok: tok}
 }
 
 // --- Read path ---
@@ -324,7 +346,7 @@ func (b *cachedBackend) cachedAttrLookup(
 	case r.enoent:
 		return nil, proto.FsError_FS_ENOENT
 	case r.freshAttrs != nil:
-		b.attr.putPositiveAt(key, r.freshAttrs, r.epoch)
+		b.attr.putPositiveIf(key, r.freshAttrs, r.epoch, r.tok)
 		return r.freshAttrs, proto.FsError_FS_OK
 	default: // fallback: revalidation RPC itself failed
 		return fromInner()
@@ -341,11 +363,12 @@ func (b *cachedBackend) Stat(ctx context.Context, p string) (*backend.Attr, prot
 func (b *cachedBackend) statFromInner(ctx context.Context, p string) (*backend.Attr, proto.FsError) {
 	b.rec.CacheMissInc("attr")
 	epoch := b.validity.currentEpoch() // before the RPC (see validityTracker.currentEpoch)
+	tok := b.attr.token(p)             // before the RPC: a racing invalidation wins
 	a, st := b.Inner.Stat(ctx, p)
 	if st == proto.FsError_FS_OK && a != nil {
-		b.attr.putPositiveAt(p, a, epoch)
+		b.attr.putPositiveIf(p, a, epoch, tok)
 	} else if st == proto.FsError_FS_ENOENT {
-		b.attr.putNegativeAt(p, epoch)
+		b.attr.putNegativeIf(p, epoch, tok)
 	}
 	return a, st
 }
@@ -361,11 +384,12 @@ func (b *cachedBackend) Lookup(ctx context.Context, parent, name string) (*backe
 func (b *cachedBackend) lookupFromInner(ctx context.Context, parent, name, full string) (*backend.Attr, proto.FsError) {
 	b.rec.CacheMissInc("attr")
 	epoch := b.validity.currentEpoch()
+	tok := b.attr.token(full)
 	a, st := b.Inner.Lookup(ctx, parent, name)
 	if st == proto.FsError_FS_OK && a != nil {
-		b.attr.putPositiveAt(full, a, epoch)
+		b.attr.putPositiveIf(full, a, epoch, tok)
 	} else if st == proto.FsError_FS_ENOENT {
-		b.attr.putNegativeAt(full, epoch)
+		b.attr.putNegativeIf(full, epoch, tok)
 	}
 	return a, st
 }
@@ -415,6 +439,7 @@ func (b *cachedBackend) ListDir(ctx context.Context, p string) ([]backend.DirEnt
 func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backend.DirEntryPlus, proto.FsError) {
 	b.rec.CacheMissInc("dir")
 	epoch := b.validity.currentEpoch()
+	dirTok := b.dir.token(p) // any child change invalidates p's listing too
 	entries, st := b.Inner.ListDir(ctx, p)
 	if st == proto.FsError_FS_OK {
 		// Prime the attr cache (standard positive TTL, same as Stat) from each
@@ -425,8 +450,11 @@ func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backe
 		stripped := make([]backend.DirEntry, len(entries))
 		for i, e := range entries {
 			stripped[i] = e.DirEntry
-			if e.Attr != nil {
-				b.attr.putPositiveAt(joinPath(p, e.Name), e.Attr, epoch)
+			if e.Attr != nil && b.dir.current(p, dirTok) {
+				// Child attrs sampled with the listing: skip if the directory
+				// (hence possibly this child) was invalidated meanwhile.
+				child := joinPath(p, e.Name)
+				b.attr.putPositiveIf(child, e.Attr, epoch, b.attr.token(child))
 			}
 			if e.XattrListed {
 				// Cache the names (empty == "no xattrs"), so the kernel's per-file
@@ -438,7 +466,7 @@ func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backe
 		// the attr cache only (one source of truth — duplicating them in the
 		// listing would drift on per-path invalidation), and the persisted gob
 		// format stays unchanged.
-		b.dir.putAt(p, stripped, epoch)
+		b.dir.putAtIf(p, stripped, epoch, dirTok)
 	}
 	return entries, st
 }

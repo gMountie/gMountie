@@ -301,12 +301,13 @@ func (m *Manager) BeginDrain(root string) (release func()) {
 // GrantedRoot is a denial and is silently ignored.
 func (m *Manager) Apply(grant *proto.DelegationGrant) {
 	if grant.GetGrantedRoot() == "" {
-		return
+		return // denied
 	}
+	root := fromWireRoot(grant.GetGrantedRoot())
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.grants[grant.GrantedRoot] = grantState{
-		grantedRoot:   grant.GrantedRoot,
+	m.grants[root] = grantState{
+		grantedRoot:   root,
 		excludedPaths: grant.ExcludedPaths,
 		gen:           grant.GetGen(),
 	}
@@ -316,11 +317,32 @@ func (m *Manager) Apply(grant *proto.DelegationGrant) {
 // on the next mutating RPC. Returns "" when there is nothing to request or when
 // the LCA is already fully delegated (no need to ask again).
 func (m *Manager) RequestedRoot() string {
-	r := m.ws.root()
-	if r == "" {
+	r, ok := m.ws.rootOK()
+	if !ok {
 		return ""
 	}
 	if m.IsDelegated(r) {
+		return ""
+	}
+	return toWireRoot(r)
+}
+
+// WireVolumeRoot names the whole volume as a delegation root on the wire.
+// Internally the volume root is "" (it contains every path), but on the wire
+// an empty root means "no request" / "denied", so the root is sent as ".".
+// Without it a writer whose paths spread across the tree (LCA = volume root)
+// could never be granted — the WAL never deferred anything for it.
+const WireVolumeRoot = "."
+
+func toWireRoot(r string) string {
+	if r == "" {
+		return WireVolumeRoot
+	}
+	return r
+}
+
+func fromWireRoot(r string) string {
+	if r == WireVolumeRoot {
 		return ""
 	}
 	return r
@@ -351,6 +373,7 @@ func (m *Manager) Record(path string) {
 // nil flusher or no pending WAL ops: flush is skipped, and Phase-1 behaviour
 // (drop + invalidate) is preserved unchanged.
 func (m *Manager) OnRecall(ctx context.Context, root string) error {
+	root = fromWireRoot(root)
 	// Step 1: flush the entire pending WAL prefix (a correct superset of root).
 	// The full-pending-prefix approach is correct because every deferred write
 	// belongs to at least one grant that is being recalled or superseded; the

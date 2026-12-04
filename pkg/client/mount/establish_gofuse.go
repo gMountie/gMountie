@@ -15,7 +15,16 @@ import (
 )
 
 // gofuseHandle wraps a go-fuse server as a mountHandle.
-type gofuseHandle struct{ server *fuse.Server }
+type gofuseHandle struct {
+	server *fuse.Server
+	root   gofs.InodeEmbedder
+}
+
+// kernelNotifier lets remote (Subscribe) changes invalidate the kernel's
+// dentry/attr/page caches for this mount (see gofuse.KernelNotifier).
+func (h *gofuseHandle) kernelNotifier() backend.RemoteChangeListener {
+	return gofuse.KernelNotifier(h.root)
+}
 
 func (h *gofuseHandle) Wait() { h.server.Wait() }
 func (h *gofuseHandle) Unmount(mountPath string) error {
@@ -35,5 +44,5 @@ func establishGoFuse(mountPath, volume, endpoint string, backend backend.FileSys
 	if err := wrapMountError(err); err != nil {
 		return nil, errors.Wrap(err, "mount fail")
 	}
-	return &gofuseHandle{server: server}, nil
+	return &gofuseHandle{server: server, root: root}, nil
 }

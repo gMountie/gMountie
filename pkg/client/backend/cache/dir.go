@@ -21,6 +21,8 @@ type dirCache struct {
 	st     *store
 	now    func() time.Time
 	dirTTL time.Duration
+	// gen guards against stale re-inserts (see invalGen).
+	gen invalGen
 	// prefixRemover deletes a path subtree from the disk tier (persist-backed
 	// cache only); see attrCache.prefixRemover for the rationale.
 	prefixRemover func(prefix string)
@@ -73,6 +75,21 @@ func (c *dirCache) putAt(path string, entries []backend.DirEntry, epoch uint64) 
 	c.st.put(path, de, dirEntrySize(path, de))
 }
 
+// token captures path's invalidation generation (call BEFORE the ListDir RPC).
+func (c *dirCache) token(path string) genToken { return c.gen.token(path) }
+
+// current reports whether path's listing was not invalidated since tok.
+func (c *dirCache) current(path string, tok genToken) bool { return c.gen.current(path, tok) }
+
+// putAtIf caches a fetched listing unless path was invalidated since tok.
+func (c *dirCache) putAtIf(path string, entries []backend.DirEntry, epoch uint64, tok genToken) {
+	stored := make([]backend.DirEntry, len(entries))
+	copy(stored, entries)
+	de := &dirEntry{entries: stored, expiresAt: c.now().Add(c.dirTTL)}
+	de.epoch.Store(epoch)
+	c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, tok) })
+}
+
 // restamp marks the cached listing for path (if any) trusted in epoch.
 func (c *dirCache) restamp(path string, epoch uint64) {
 	e := c.st.get(path)
@@ -87,16 +104,22 @@ func (c *dirCache) restamp(path string, epoch uint64) {
 	}
 }
 
-func (c *dirCache) invalidate(path string) { c.st.remove(path) }
+func (c *dirCache) invalidate(path string) {
+	c.gen.bump(path)
+	c.st.remove(path)
+	c.gen.bump(path) // see attrCache.invalidate
+}
 
 // invalidatePrefix drops the listing for path and every descendant directory,
 // across both tiers — the dir-cache half of subtree invalidation on a directory
 // rename / recursive delete.
 func (c *dirCache) invalidatePrefix(path string) {
+	c.gen.bumpPrefix()
 	c.st.removeMatching(subtreePred(path))
 	if c.prefixRemover != nil {
 		c.prefixRemover(path)
 	}
+	c.gen.bumpPrefix() // see attrCache.invalidate
 }
 
 // dirPerEntryOverheadBytes is the non-name resident cost of one cached
@@ -156,6 +179,7 @@ func newDirCacheWithPersist(acct *accountant, dirTTL time.Duration, now func() t
 	}
 	remover := func(key string) { _ = p.DeleteDirBytes(key) }
 	c.st = newStoreWithPersist(acct, loader, putter, remover, "dir", rec)
+	c.st.inval = &c.gen
 	c.prefixRemover = func(prefix string) { _ = p.DeleteDirPrefix(prefix) }
 	return c
 }

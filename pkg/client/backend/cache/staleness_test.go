@@ -180,6 +180,58 @@ func (s *StalenessSuite) TestTrustSurvivesMemoryEviction() {
 	s.Require().Equal(proto.FsError_FS_OK, st)
 }
 
+// TestFetchRacingInvalidationIsNotCached: a Stat that sampled the server
+// before a push invalidation of the same path (event delivered while the RPC
+// was in flight) must not insert its now-stale result — it would be served as
+// trusted with no later event to heal it (found by the torture harness: a
+// peer's append was never seen).
+func (s *StalenessSuite) TestFetchRacingInvalidationIsNotCached() {
+	be := s.newBackend(nil)
+	be.validity.markGlobalVerified()
+	s.inner.EXPECT().Stat(mock.Anything, "f").RunAndReturn(func(context.Context, string) (*backend.Attr, proto.FsError) {
+		be.attr.invalidate("f") // the MUTATED event lands mid-RPC
+		return &backend.Attr{Version: 1, Size: 10}, proto.FsError_FS_OK
+	}).Once()
+	a, st := be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal(uint64(10), a.Size, "the caller still gets its answer")
+	_, hit, _ := be.attr.get("f")
+	s.False(hit, "a result sampled before an invalidation must not be cached")
+
+	s.inner.EXPECT().Stat(mock.Anything, "f").Return(&backend.Attr{Version: 2, Size: 20}, proto.FsError_FS_OK).Once()
+	a, st = be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal(uint64(20), a.Size, "the next access refetches")
+}
+
+// TestDiskLoadRacingInvalidationIsNotPromoted: a lookup that misses memory
+// right after an invalidation removed the entry, but reads the DISK copy
+// before the invalidation's disk delete commits, must not promote that copy —
+// it carries a persisted trust epoch and would be served as trusted forever
+// (found by the torture harness: a peer's append was never seen).
+func (s *StalenessSuite) TestDiskLoadRacingInvalidationIsNotPromoted() {
+	p, err := persist.Open(persist.Options{Root: s.T().TempDir()})
+	s.Require().NoError(err)
+	be := s.newBackend(p)
+	be.validity.markGlobalVerified()
+	be.attr.putPositiveAt("f", &backend.Attr{Version: 1, Size: 1}, be.validity.currentEpoch())
+	be.attr.st.removeKey("f") // memory gone, disk copy remains
+
+	// Simulate the interleaving: the invalidation runs while the loader is
+	// reading the disk tier (after the load started, before it returns).
+	inner := be.attr.st.loader
+	be.attr.st.loader = func(key string) (any, int, bool) {
+		v, n, ok := inner(key)
+		be.attr.invalidate(key)
+		return v, n, ok
+	}
+	_, hit, _ := be.attr.get("f")
+	s.False(hit, "a disk load that raced an invalidation must not be served")
+	be.attr.st.loader = inner
+	_, hit, _ = be.attr.get("f")
+	s.False(hit, "and must not have been promoted")
+}
+
 func TestStalenessSuite(t *testing.T) {
 	suite.Run(t, new(StalenessSuite))
 }

@@ -8,6 +8,7 @@ import (
 	"path"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
@@ -26,6 +27,9 @@ type subscribeBackendOps interface {
 	invalidateXAttr(path string)
 	invalidateSubtree(path string)
 	putNegative(path string)
+	// notifyRemote forwards an applied change to the registered listener
+	// (the FUSE adapter's kernel-cache invalidation). No-op without one.
+	notifyRemote(change backend.RemoteChange)
 }
 
 // subscribeStream is the subset of proto.RpcFs_SubscribeClient the
@@ -156,6 +160,7 @@ func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
 	case proto.SubscribeEvent_MUTATED:
 		c.rec.SubscribeEventReceivedInc("mutated")
 		c.invalidatePathAndParent(ev.Path)
+		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteMutated, Path: ev.Path})
 	case proto.SubscribeEvent_DELETED:
 		c.rec.SubscribeEventReceivedInc("deleted")
 		c.invalidatePathAndParent(ev.Path)
@@ -164,6 +169,7 @@ func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
 		// descendant can't resurface if the path is recreated (issue #159).
 		c.cache.invalidateSubtree(ev.Path)
 		c.cache.putNegative(ev.Path)
+		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteDeleted, Path: ev.Path})
 	case proto.SubscribeEvent_RENAMED:
 		c.rec.SubscribeEventReceivedInc("renamed")
 		for _, p := range []string{ev.Path, ev.NewPath} {
@@ -171,6 +177,7 @@ func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
 			c.cache.invalidateSubtree(p) // a renamed directory moves its whole subtree (issue #159)
 		}
 		c.cache.putNegative(ev.Path)
+		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteRenamed, Path: ev.Path, NewPath: ev.NewPath})
 	case proto.SubscribeEvent_HEARTBEAT:
 		c.rec.SubscribeEventReceivedInc("heartbeat")
 		// verified-state flip is handled by runOnce after the first heartbeat
