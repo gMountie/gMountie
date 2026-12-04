@@ -19,13 +19,21 @@ import (
 type MountParams struct {
 	MaxWriteBytes      int
 	DefaultPermissions bool
+	// OwnerUID/OwnerGID: the server-space identity new files are created as
+	// (WhoAmI; the process ids on a raw-ids mount). The write cache stamps
+	// deferred creates with it so they render like the server will make them.
+	OwnerUID, OwnerGID uint32
 }
 
 // negotiateMountParams runs version negotiation and (unless rawIDs) WhoAmI,
 // returning the resolved params and an optional IDRewriter. Soft-fails to
 // configured/raw defaults exactly as the prior inline code did.
 func negotiateMountParams(client grpc.Client, fuseCfg *config.FUSEConfig, rawIDs bool, volume string) (MountParams, *identity.IDRewriter) {
-	params := MountParams{MaxWriteBytes: negotiateMaxWriteBytes(client, fuseCfg)}
+	params := MountParams{
+		MaxWriteBytes: negotiateMaxWriteBytes(client, fuseCfg),
+		OwnerUID:      uint32(os.Getuid()),
+		OwnerGID:      uint32(os.Getgid()),
+	}
 	if rawIDs {
 		return params, nil
 	}
@@ -37,6 +45,9 @@ func negotiateMountParams(client grpc.Client, fuseCfg *config.FUSEConfig, rawIDs
 		return params, nil
 	}
 	rewriter := identity.NewIDRewriter(identityFromProto(idResp), uint32(os.Getuid()), uint32(os.Getgid()))
+	if id := identityFromProto(idResp); id != nil {
+		params.OwnerUID, params.OwnerGID = id.Uid, id.Gid
+	}
 	params.DefaultPermissions = idResp.GetMappingMode() == mappingModeSquash
 	return params, rewriter
 }

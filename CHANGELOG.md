@@ -2,6 +2,17 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## Unreleased
+
+### Fixes — write caching (found dogfooding v0.30.0-alpha.0 over a 40 ms link)
+
+- **Writes into new directories failed (`EACCES`) on squash-mapped volumes.** Files and directories created while their creation was still deferred showed as owned by `nobody`, so with `default_permissions` (squash mapping) the kernel refused the user's own creates inside them (`tar x` failed). Deferred creates now carry the identity the server will create them as.
+- **An unmount could leave the last deferred writes unflushed** — and the next mount then lost them. Two causes: the unmount returned (and the CLI exited) while the final flush was still running in another goroutine; and writes drained from the kernel's late file releases arrived after the final flush's snapshot. The final flush now runs to an empty log before the delegation is released, and every unmount path waits for it and reports its error.
+- **A holder whose Recall stream dropped was fenced at once** when another client showed up — even while it was still alive (e.g. finishing that final flush), discarding its writes. An unreachable holder now gets `server.delegation.reclaim_wait` to flush, release or reconnect, like a disconnected one.
+- **Faster:** the kernel's `security.capability` probe before each write to a deferred file is answered locally (it cost one round trip per file).
+
+Measured (3000 files / 526 directories, `tar x`, 40 ms RTT): 580 s without write caching → **87 s** with it (6.7×), all data on the server 1.5 s after `tar` returned; a server `kill -9` mid-extract and a 90 s client freeze lost nothing.
+
 ## [v0.30.0-alpha.0] — 2026-12-04
 
 **Upgrade servers before clients** (wire changes: `Aborted` for unknown sessions, Recall-stream hello, `ReleaseDelegations`), and unmount write-caching clients before upgrading a server that has a delegation policy set.

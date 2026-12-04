@@ -192,12 +192,11 @@ func (s *ArbiterSuite) TestGrantThenForeignMutationRecalls() {
 	s.Empty(fr.calls)
 }
 
-// TestNoStreamRecallFencesAndHandsOff pins the corruption-safe contended
-// handoff: when the holder's recall stream is gone (ErrNoStream), a contender
-// takes over — the holder's gen is fenced (so its un-flushed WAL can never
-// clobber the contender if it resurrects and replays) and the contender
-// proceeds. This replaces the unsafe "release on stream close, defer revoke"
-// approach, where a crashed holder could resurrect within grace and clobber.
+// TestNoStreamRecallFencesAndHandsOff: when the holder's recall stream is
+// gone (ErrNoStream) its session may still be alive — flushing during an
+// unmount, or reconnecting — so the contender waits reclaim_wait for it, and
+// only then fences its gen (so its un-flushed WAL can never clobber the
+// contender) and takes over.
 func (s *ArbiterSuite) TestNoStreamRecallFencesAndHandsOff() {
 	fr := &fakeRecaller{noStreamOn: map[string]bool{"sessA": true}}
 	st := newFakeStore()
@@ -206,20 +205,46 @@ func (s *ArbiterSuite) TestNoStreamRecallFencesAndHandsOff() {
 	g := a.Request("sessA", "proj", "alice", "vol", "ep-A")
 	s.Require().NotZero(g.Gen)
 
-	// Contender B mutates A's subtree; A is unreachable (no recall stream).
-	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/file"),
-		"contender must proceed when the holder is unreachable")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	s.Require().ErrorIs(a.OnMutationCtx(ctx, "sessB", "vol", "proj/file"), context.DeadlineExceeded,
+		"an unreachable holder is given reclaim_wait first")
+	s.Empty(st.revokedGensCopy(), "not fenced while it may still flush or reconnect")
 
-	// Corruption prevention: A's gen MUST be fenced, under A's epoch fence key.
+	s.advance(DefaultReclaimWait + time.Second)
+	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/file"),
+		"contender must proceed once the holder stayed unreachable")
 	s.Require().Contains(st.revokedGensCopy(), g.Gen,
 		"unreachable holder's gen must be revoked on contended handoff")
 	s.Require().Contains(st.revokedKeysCopy(),
 		watermark.Key{Identity: "alice", Volume: "vol", Epoch: "ep-A"},
 		"revoke must use the holder's epoch fence key")
-
-	// The root is now free for the contender.
 	_, _, owned := a.table.ownerOf("vol", "proj/file")
 	s.False(owned, "root must be free after handoff")
+}
+
+// TestUnreachableHolderThatFlushesAndLeavesIsNotFenced: the holder's recall
+// stream closed because it is unmounting; it finishes its final flush and
+// releases its grant while the contender waits — the contender then proceeds
+// without having fenced anything the holder still had to deliver (found
+// dogfooding: a contender fenced a holder mid-unmount, 179 files lost).
+func (s *ArbiterSuite) TestUnreachableHolderThatFlushesAndLeavesIsNotFenced() {
+	fr := &fakeRecaller{noStreamOn: map[string]bool{"sessA": true}}
+	st := newFakeStore()
+	a := s.newArbiterWithStore(fr, st)
+	a.Request("sessA", WireVolumeRoot, "alice", "vol", "ep-A")
+
+	done := make(chan error, 1)
+	go func() { done <- a.OnMutation("sessB", "vol", "x") }()
+	time.Sleep(3 * dormantPoll)
+	s.Require().NoError(a.OnMutation("sessA", "vol", "y"), "the holder's own flush is self-access")
+	select {
+	case <-done:
+		s.FailNow("the contender must wait for the unreachable holder")
+	default:
+	}
+	s.Equal(1, a.ReleaseIdentity("alice", "vol", "ep-A")) // clean unmount
+	s.Require().NoError(<-done)
 }
 
 // TestNonNoStreamRecallErrorStaysFailClosed: a generic recall error (timeout,
@@ -242,9 +267,9 @@ func (s *ArbiterSuite) TestNonNoStreamRecallErrorStaysFailClosed() {
 	s.Equal("sessA", owner)
 }
 
-// TestNoStreamHandoffCoalescedContendersProceed: contenders coalescing on a
-// no-stream handoff all proceed without error (the leader fences + releases;
-// waiters re-check ownerOf → free).
+// TestNoStreamHandoffCoalescedContendersProceed: contenders coalescing on an
+// unreachable holder all wait like the leader and all proceed once it is
+// fenced after reclaim_wait.
 func (s *ArbiterSuite) TestNoStreamHandoffCoalescedContendersProceed() {
 	block := make(chan struct{})
 	fr := &fakeRecaller{noStreamOn: map[string]bool{"sessA": true}, block: block}
@@ -254,15 +279,16 @@ func (s *ArbiterSuite) TestNoStreamHandoffCoalescedContendersProceed() {
 
 	leaderErr := make(chan error, 1)
 	go func() { leaderErr <- a.OnMutation("sessB", "vol", "proj/file") }()
-	// Wait until the leader is in-flight inside Recall (region registered).
 	s.Require().Eventually(func() bool { return fr.callCount() == 1 }, time.Second, 2*time.Millisecond)
 
 	coalescedErr := make(chan error, 1)
 	go func() { coalescedErr <- a.OnMutation("sessC", "vol", "proj/other") }()
 
-	close(block) // let the no-stream recall complete → fence + handoff
-	s.Require().NoError(<-leaderErr, "leader must proceed on no-stream handoff")
-	s.Require().NoError(<-coalescedErr, "coalesced contender must proceed after handoff")
+	close(block) // the no-stream recall completes → holder dormant
+	time.Sleep(3 * dormantPoll)
+	s.advance(DefaultReclaimWait + time.Second)
+	s.Require().NoError(<-leaderErr, "leader must proceed after the fence")
+	s.Require().NoError(<-coalescedErr, "coalesced contender must proceed after the fence")
 }
 
 // TestRequestEpochKeysFence pins that the delegation gen + revoke fence are

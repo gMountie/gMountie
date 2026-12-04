@@ -435,6 +435,16 @@ func e2eSquashMapping(uid, gid uint32) config.MappingConfig {
 // squash mapping pinned to uid/gid. No random files are pre-created; tests
 // create their own content. Use this in identity-rewrite tests where you
 // need the server to own files as a specific uid/gid.
+// WithExistingSquashVolume is WithExistingVolume with a squash mapping to
+// uid/gid — the client then mounts with default_permissions, so the kernel
+// checks the ownership the client renders (the write cache included).
+func WithExistingSquashVolume(name, srcPath string, uid, gid uint32) TestOptions {
+	return func(c *AppTestingContext) {
+		WithExistingVolume(name, srcPath)(c)
+		c.cfg.Volumes[len(c.cfg.Volumes)-1].Mapping = e2eSquashMapping(uid, gid)
+	}
+}
+
 func WithSquashVolume(uid, gid uint32) TestOptions {
 	return func(c *AppTestingContext) {
 		v, err := NewTestVolume(randstr.String(10), false)

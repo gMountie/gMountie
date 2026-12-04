@@ -76,6 +76,13 @@ type env struct {
 }
 
 func (s *TortureSuite) newEnv(policy string, extra ...utils.TestOptions) *env {
+	return s.newEnvVolume(policy, false, extra...)
+}
+
+// newEnvVolume: squash maps the volume to the test process's own uid/gid,
+// which turns on default_permissions in the client — the kernel then checks
+// the ownership the client renders (the write cache's deferred creates too).
+func (s *TortureSuite) newEnvVolume(policy string, squash bool, extra ...utils.TestOptions) *env {
 	src := s.T().TempDir()
 	const vol = "torture"
 	cache := s.cacheCfg()
@@ -90,7 +97,7 @@ func (s *TortureSuite) newEnv(policy string, extra ...utils.TestOptions) *env {
 	opts := append([]utils.TestOptions{
 		utils.WithServerStreamInterceptors(countApply),
 		utils.WithBasicAuth("test", "test"),
-		utils.WithExistingVolume(vol, src),
+		volumeOpt(vol, src, squash),
 		utils.WithCache(cache),
 		utils.WithClientWAL(),
 		utils.WithDelegationPolicy(policy),
@@ -234,6 +241,33 @@ func (s *TortureSuite) singleWriter(policy string) *env {
 	s.Require().NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
 	rn.verifyServer(e.src)
 	return e
+}
+
+func volumeOpt(vol, src string, squash bool) utils.TestOptions {
+	if squash {
+		return utils.WithExistingSquashVolume(vol, src, uint32(os.Getuid()), uint32(os.Getgid()))
+	}
+	return utils.WithExistingVolume(vol, src)
+}
+
+// TestSingleWriterWALSquash: the single-writer WAL scenario on a squash-mapped
+// volume (default_permissions on), so deferred creates must render with an
+// owner the kernel lets the user write under (found dogfooding: tar x failed
+// EACCES inside deferred directories).
+func (s *TortureSuite) TestSingleWriterWALSquash() {
+	e := s.newEnvVolume(serverconfig.DelegationPolicyExclusive, true)
+	rn := s.newRunner([]mount{e.first}, false)
+	n := opsBudget(300)
+	for i := 0; i < n; i++ {
+		rn.step(i)
+		if i%50 == 49 {
+			rn.verifyMounts(fmt.Sprintf("after op %d", i))
+		}
+	}
+	rn.verifyMounts("end")
+	s.Require().NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	rn.verifyServer(e.src)
+	s.Positive(e.applies.Load(), "a sole writer under exclusive must defer ops through the WAL")
 }
 
 func (s *TortureSuite) TestSingleWriterCache() {

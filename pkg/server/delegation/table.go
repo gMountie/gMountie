@@ -157,6 +157,22 @@ func (t *delegationTable) foreignWithin(volume, root, owner string) []string {
 	return out
 }
 
+// markDormant marks the entry (volume, root) with gen dormant from now (its
+// holder is unreachable) and reports whether it did. The owner is kept: the
+// holder's own session may still flush (self-access) or say hello again.
+func (t *delegationTable) markDormant(volume, root string, gen uint64, now time.Time) bool {
+	for i := range t.entries {
+		e := &t.entries[i]
+		if e.volume == volume && e.root == root && e.gen == gen {
+			if !e.dormant() {
+				e.dormantSince = now
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // volumeEntries returns volume's entries in table order (for persistence).
 func (t *delegationTable) volumeEntries(volume string) []entry {
 	var out []entry

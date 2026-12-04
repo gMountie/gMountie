@@ -124,6 +124,10 @@ type Coordinator struct {
 	// takes it; waitForCap() runs OUTSIDE recordMu (a capped RecordOp must not
 	// hold recordMu while waiting for a flush to drain — that would deadlock).
 	recordMu sync.Mutex
+	// closed (under recordMu) refuses further deferral once Close has drained
+	// the log: a write arriving after that goes synchronous (nothing older is
+	// pending, so it cannot be overtaken).
+	closed bool
 
 	// capMu and capCond guard the size-cap backpressure path.
 	capMu   sync.Mutex
@@ -271,6 +275,9 @@ func (c *Coordinator) RecordOp(op Op) error {
 
 	c.recordMu.Lock()
 	defer c.recordMu.Unlock()
+	if c.closed {
+		return ErrNotDelegated
+	}
 	if !c.mgr.IsWriteDelegated(op.Path) ||
 		(op.NewPath != "" && !c.mgr.IsWriteDelegated(op.NewPath)) {
 		return ErrNotDelegated
@@ -345,6 +352,10 @@ func (c *Coordinator) Stat(path string) (attr *backend.Attr, ok bool, tombstoned
 func (c *Coordinator) Has(path string) bool {
 	return c.overlay.Has(path)
 }
+
+// OwnsFull reports whether path is a file/dir the overlay created (see
+// Overlay.OwnsFull).
+func (c *Coordinator) OwnsFull(path string) bool { return c.overlay.OwnsFull(path) }
 
 // Masked reports whether path's base view is hidden by a pending ancestor
 // (see Overlay.Masked).
@@ -503,14 +514,38 @@ func (c *Coordinator) Close() error {
 	c.stopFlusher()
 	c.flusherWg.Wait()
 
+	// Drain until the log is EMPTY, then close admission atomically with that
+	// observation. A single flush through the last seq is not enough: during
+	// an unmount the kernel's asynchronous RELEASEs still drain buffered
+	// writes into the log after the flush's snapshot — those ops were left in
+	// wal.db, and (with the clean-close release below revoking the gen) fenced
+	// and discarded on the next mount. Found dogfooding a tar extract.
 	var flushErr error
-	if c.cfg.applyFactory != nil && c.log.PendingOps() > 0 {
-		flushErr = c.finalFlush(c.log.LastSeq())
+	for round := 0; ; round++ {
+		c.recordMu.Lock()
+		if c.log.PendingOps() == 0 || c.cfg.applyFactory == nil || flushErr != nil || round >= maxCloseDrainRounds {
+			c.closed = true
+			c.recordMu.Unlock()
+			break
+		}
+		through := c.log.LastSeq()
+		c.recordMu.Unlock()
+		flushErr = c.finalFlush(through)
+	}
+	pending := c.log.PendingOps()
+	if flushErr == nil && pending > 0 && c.cfg.applyFactory != nil {
+		flushErr = errors.Errorf("wal: %d ops still pending after %d close drain rounds", pending, maxCloseDrainRounds)
 	}
 
 	closeErr := c.log.Close()
-	if flushErr == nil && c.onCleanClose != nil {
+	// Release the delegations only when nothing is left to replay: releasing
+	// revokes the gen, which would fence the leftover ops on the next mount.
+	if flushErr == nil && pending == 0 && c.onCleanClose != nil {
 		c.onCleanClose()
 	}
 	return stderrors.Join(flushErr, closeErr)
 }
+
+// maxCloseDrainRounds bounds Close's flush-until-empty loop (each round
+// flushes everything recorded so far; late records are few).
+const maxCloseDrainRounds = 16

@@ -595,6 +595,19 @@ func (s *LayerSuite) TestSyncRenameFlushesPendingDestinationAncestor() {
 	s.True(sawMkdir, "the flush must carry the destination's pending mkdir")
 }
 
+// TestXattrProbeOnOverlayCreatedFileIsLocal: the kernel probes
+// security.capability before every write; for a file that exists only in the
+// overlay the answer (no such xattr) is known locally — no inner call.
+func (s *LayerSuite) TestXattrProbeOnOverlayCreatedFileIsLocal() {
+	_, ferr := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	s.grant("dir")
+	_, _, ferr = s.layer.Create(s.ctx, "dir", "new", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	_, ferr = s.layer.GetXAttr(s.ctx, "dir/new", "security.capability")
+	s.Equal(proto.FsError_FS_ENO_XATTR, ferr, "absent, answered from the overlay (memfs never saw the file)")
+}
+
 // ── Test 8d: rename ownership is decided atomically with the append ──────────
 //
 // TestRecordOpRenameRefusedAfterFlushClearsOwnership pins the RecordOp-side

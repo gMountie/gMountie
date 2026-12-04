@@ -67,6 +67,22 @@ type SingleVolumeMounterImpl struct {
 	mountPaths *xsync.MapOf[string, string]
 	persists   *xsync.MapOf[string, *persist.Persist]
 	backends   *xsync.MapOf[string, backend.FileSystemBackend]
+	// releases holds one release state per mounted volume: releaseVolume can
+	// be reached from two goroutines at unmount (Unmount, and the Wait
+	// goroutine woken by the FUSE detach); whichever runs second must WAIT for
+	// the first's Close (the final write-cache flush) and get its result —
+	// it used to return success at once, the CLI then closed its gRPC client
+	// and exited mid-flush, and the deferred writes were left behind (found
+	// dogfooding: the tail of a tar extract missing on the server).
+	releases *xsync.MapOf[string, *releaseState]
+}
+
+// releaseState makes one volume's release happen once; every caller waits
+// for it and gets its error.
+type releaseState struct {
+	once sync.Once
+	done chan struct{}
+	err  error
 }
 
 // NewSingleVolumeMounter creates a new SingleVolumeMounterImpl. Use ONE
@@ -93,6 +109,7 @@ func NewSingleVolumeMounter(client grpcclient.Client, fuseCfg *config.FUSEConfig
 		mountPaths: xsync.NewMapOf[string, string](),
 		persists:   xsync.NewMapOf[string, *persist.Persist](),
 		backends:   xsync.NewMapOf[string, backend.FileSystemBackend](),
+		releases:   xsync.NewMapOf[string, *releaseState](),
 	}
 }
 
@@ -213,6 +230,7 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 			// and is never dedup-skipped against a prior epoch's watermark.
 			delMgr.SetWalEpoch(walLog.Epoch())
 			overlay := wal.NewOverlay()
+			overlay.SetOwner(params.OwnerUID, params.OwnerGID)
 			// Wire the three flush options so Apply streams actually reach the server.
 			// applyFactory opens a fresh Apply stream per flush using the mounted
 			// volume's gRPC client.
@@ -374,6 +392,7 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	transportBackend := transport.NewBackendClient(m.client, volume, backendOpts...)
 	composed := composeBackend(transportBackend, layers)
 	m.backends.Store(volume, composed)
+	m.releases.Store(volume, &releaseState{done: make(chan struct{})})
 
 	handle, err := establishMount(mountPath, volume, m.client.GetEndpoint(), composed, m.fuse, params.MaxWriteBytes, m.client.MetaTimeout(), params.DefaultPermissions)
 	if err == nil && remoteSrc != nil {
@@ -598,6 +617,24 @@ func (m *SingleVolumeMounterImpl) Unmount(volume string) error {
 // It returns the backend's Close error (the final WAL flush, if any); callers
 // on the failure/exit paths ignore it.
 func (m *SingleVolumeMounterImpl) releaseVolume(volume string) error {
+	rs, ok := m.releases.Load(volume)
+	if !ok {
+		return m.doRelease(volume) // nothing registered (mount failed early)
+	}
+	rs.once.Do(func() {
+		rs.err = m.doRelease(volume)
+		m.releases.Compute(volume, func(cur *releaseState, loaded bool) (*releaseState, bool) {
+			// Drop only OUR state: a remount may already have registered a
+			// new one for the volume.
+			return cur, loaded && cur == rs
+		})
+		close(rs.done)
+	})
+	<-rs.done
+	return rs.err
+}
+
+func (m *SingleVolumeMounterImpl) doRelease(volume string) error {
 	m.mounts.Delete(volume)
 	m.mountPaths.Delete(volume)
 	var err error
