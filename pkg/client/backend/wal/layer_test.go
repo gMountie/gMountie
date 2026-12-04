@@ -530,6 +530,71 @@ func (s *LayerSuite) TestRenameFlushesPendingBaseDeltaBeforeSyncRename() {
 	s.False(sawRename, "the rename must never be deferred through the WAL for a base-delta source")
 }
 
+// TestDirCreatedOverDeletedFileHidesServerFile: unlink a server file and mkdir
+// the same name (both deferred). The server still has the FILE: lookups under
+// the new directory and its listing must not consult it (found by the torture
+// harness as ENOTDIR on the next mkdir inside).
+func (s *LayerSuite) TestDirCreatedOverDeletedFileHidesServerFile() {
+	_, ferr := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	s.writeInner("dir/x", []byte("old file"))
+	s.grant("dir")
+
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "dir/x"))
+	_, ferr = s.layer.Mkdir(s.ctx, "dir/x", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+
+	attr, ferr := s.layer.Lookup(s.ctx, "dir", "x")
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	s.Equal(uint32(syscall.S_IFDIR), attr.Mode&syscall.S_IFMT)
+
+	_, ferr = s.layer.Lookup(s.ctx, "dir/x", "child")
+	s.Equal(proto.FsError_FS_ENOENT, ferr, "a child of an overlay-created dir is not looked up on the server")
+	_, ferr = s.layer.Stat(s.ctx, "dir/x/child")
+	s.Equal(proto.FsError_FS_ENOENT, ferr)
+
+	entries, ferr := s.layer.ListDir(s.ctx, "dir/x")
+	s.Require().Equal(proto.FsError_FS_OK, ferr, "the listing of an overlay-created dir never reads the server's file")
+	s.Empty(entries)
+
+	_, ferr = s.layer.Mkdir(s.ctx, "dir/x/child", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	entries, ferr = s.layer.ListDir(s.ctx, "dir/x")
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	s.Len(entries, 1)
+}
+
+// TestSyncRenameFlushesPendingDestinationAncestor: renaming a server file into
+// a directory that so far exists only in the overlay must flush first — the
+// server cannot rename into a directory it has not seen.
+func (s *LayerSuite) TestSyncRenameFlushesPendingDestinationAncestor() {
+	_, ferr := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	s.writeInner("dir/src", []byte("data"))
+	// The fake Apply stream commits without materialising; pre-create the
+	// directory in the base so the synchronous rename can succeed after the
+	// flush the property is about.
+	_, ferr = s.fs.Mkdir(s.ctx, "dir/new", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	s.grant("dir")
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rmdir(s.ctx, "dir/new"))
+	_, ferr = s.layer.Mkdir(s.ctx, "dir/new", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/src", "dir/new/src"))
+
+	ops, err := s.log.Replay(0)
+	s.Require().NoError(err)
+	s.Empty(ops, "the pending ancestor must be flushed before the synchronous rename")
+	var sawMkdir bool
+	for _, op := range s.sentOps() {
+		if op.GetMkdir() != nil {
+			sawMkdir = true
+		}
+	}
+	s.True(sawMkdir, "the flush must carry the destination's pending mkdir")
+}
+
 // ── Test 8d: rename ownership is decided atomically with the append ──────────
 //
 // TestRecordOpRenameRefusedAfterFlushClearsOwnership pins the RecordOp-side

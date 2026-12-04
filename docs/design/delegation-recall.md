@@ -223,7 +223,12 @@ closes; there is nothing to batch.
   late contenders queue on the in-flight handoff.
 
 Injected via `AppContext`; wired into the `ReleaseSession` reap hook so
-delegations are dropped when a session expires.
+delegations are dropped (and their gens revoked) when a session expires or is
+revoked — i.e. when its client is gone. A server shutdown does **not** run the
+hook: shutdown is not client death, and revoking there fenced every client's
+pending ops (`ESTALE`, discarded) once it reattached after the restart. A
+restart therefore behaves like a crash: the table is rebuilt from re-requests
+and the clients' WAL replays are deduplicated by the durable watermark.
 
 **Wire — `RpcFs.Recall` bidi stream:**
 
