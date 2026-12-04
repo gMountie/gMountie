@@ -389,10 +389,19 @@ func (x *ReleaseDelegationsReply) GetReleased() uint32 {
 // RecallMsg is pushed server->client on the Recall stream: "release your
 // delegation covering root; flush+invalidate, then ack." recall_id correlates
 // the ack.
+//
+// HELLO REPLY (hello_reply = true, recall_id = 0): the server's answer to the
+// client's hello — held_gens are the delegation generations the client's WAL
+// identity still holds after the reclaim. A grant the client believes it holds
+// whose gen is missing was fenced while it was away: the client must drop it
+// (and stop trusting cached data under it) instead of learning only from its
+// next failed flush.
 type RecallMsg struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Root          string                 `protobuf:"bytes,1,opt,name=root,proto3" json:"root,omitempty"`
 	RecallId      uint64                 `protobuf:"varint,2,opt,name=recall_id,json=recallId,proto3" json:"recall_id,omitempty"`
+	HelloReply    bool                   `protobuf:"varint,3,opt,name=hello_reply,json=helloReply,proto3" json:"hello_reply,omitempty"`
+	HeldGens      []uint64               `protobuf:"varint,4,rep,packed,name=held_gens,json=heldGens,proto3" json:"held_gens,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -439,6 +448,20 @@ func (x *RecallMsg) GetRecallId() uint64 {
 		return x.RecallId
 	}
 	return 0
+}
+
+func (x *RecallMsg) GetHelloReply() bool {
+	if x != nil {
+		return x.HelloReply
+	}
+	return false
+}
+
+func (x *RecallMsg) GetHeldGens() []uint64 {
+	if x != nil {
+		return x.HeldGens
+	}
+	return nil
 }
 
 // RecallAck is the client's confirmation that the recall is complete (cache
@@ -3794,10 +3817,13 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\"5\n" +
 	"\x17ReleaseDelegationsReply\x12\x1a\n" +
-	"\breleased\x18\x01 \x01(\rR\breleased\"<\n" +
+	"\breleased\x18\x01 \x01(\rR\breleased\"z\n" +
 	"\tRecallMsg\x12\x12\n" +
 	"\x04root\x18\x01 \x01(\tR\x04root\x12\x1b\n" +
-	"\trecall_id\x18\x02 \x01(\x04R\brecallId\"\x9a\x01\n" +
+	"\trecall_id\x18\x02 \x01(\x04R\brecallId\x12\x1f\n" +
+	"\vhello_reply\x18\x03 \x01(\bR\n" +
+	"helloReply\x12\x1b\n" +
+	"\theld_gens\x18\x04 \x03(\x04R\bheldGens\"\x9a\x01\n" +
 	"\tRecallAck\x12\x1b\n" +
 	"\trecall_id\x18\x01 \x01(\x04R\brecallId\x12\x12\n" +
 	"\x04done\x18\x02 \x01(\bR\x04done\x12'\n" +

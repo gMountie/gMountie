@@ -333,26 +333,24 @@ func (s *TortureSuite) TestRestartContenderNotClobbered() {
 	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
 		utils.WithDelegationReclaimWait(2*time.Second))
 	r := s.Require()
+	restarted := time.Now()
 	name := s.restartHolderSetup(e)
 
 	bRoot, unmountB := s.mountDirect(e)
-	start := time.Now()
 	r.NoError(os.WriteFile(filepath.Join(bRoot, name), []byte("from B, later"), 0o644))
-	s.GreaterOrEqual(time.Since(start), time.Second, "B must wait for the absent holder first")
+	s.GreaterOrEqual(time.Since(restarted), 2*time.Second, "B must wait reclaim_wait for the absent holder first")
 	r.NoError(unmountB())
 	got, err := os.ReadFile(filepath.Join(e.src, name))
 	r.NoError(err)
 	r.Equal("from B, later", string(got))
 
 	e.ctx.Proxy().Restore()
-	s.Eventually(func() bool { // A's replay is fenced; its view converges on B's data
-		if f, err := os.OpenFile(filepath.Join(e.first.root, name), os.O_RDONLY, 0); err == nil {
-			_ = f.Sync() // drive A's flush (else the 30s interval)
-			_ = f.Close()
-		}
+	// No flush is driven here: A must learn of the fence from the server's
+	// answer to its Recall-stream hello, drop the grant and see B's data.
+	s.Eventually(func() bool {
 		b, err := os.ReadFile(filepath.Join(e.first.root, name))
 		return err == nil && string(b) == "from B, later"
-	}, 30*time.Second, 200*time.Millisecond, "A must drop its fenced grant and see B's write")
+	}, 15*time.Second, 200*time.Millisecond, "A must drop its fenced grant on reconnect and see B's write")
 	_ = e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]) // reports the discarded ops
 	got, err = os.ReadFile(filepath.Join(e.src, name))
 	r.NoError(err)
@@ -364,7 +362,7 @@ func (s *TortureSuite) TestRestartContenderNotClobbered() {
 // contention recalls A, A's pending write lands, then B's — nothing lost.
 func (s *TortureSuite) TestRestartHolderReclaimsWithinWindow() {
 	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
-		utils.WithDelegationReclaimWait(20*time.Second))
+		utils.WithDelegationReclaimWait(time.Minute))
 	r := s.Require()
 	name := s.restartHolderSetup(e)
 
@@ -392,6 +390,25 @@ func (s *TortureSuite) TestRestartHolderReclaimsWithinWindow() {
 	got, err = os.ReadFile(filepath.Join(e.src, "from-b"))
 	r.NoError(err)
 	s.Equal("B", string(got))
+}
+
+// TestRestartHolderReturnsAfterWindowKeepsItsWrites: nobody else touches the
+// volume; A comes back only after reclaim_wait. Its first operations (before
+// its Recall-stream hello reached the server) must not fence its own grant —
+// its deferred write lands.
+func (s *TortureSuite) TestRestartHolderReturnsAfterWindowKeepsItsWrites() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
+		utils.WithDelegationReclaimWait(time.Second))
+	r := s.Require()
+	name := s.restartHolderSetup(e)
+	time.Sleep(2 * time.Second) // past the window, nobody contends
+
+	e.ctx.Proxy().Restore()
+	_, _ = os.Stat(filepath.Join(e.first.root, "never-cached")) // a first read RPC
+	r.NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	got, err := os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err, "the returning holder's deferred write must not be fenced")
+	s.Equal("from A", string(got))
 }
 
 func TestTortureSuite(t *testing.T) {

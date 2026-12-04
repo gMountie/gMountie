@@ -54,9 +54,18 @@ message ReleaseDelegationsReply {
 // RecallMsg is pushed server->client on the Recall stream: "release your
 // delegation covering root; flush+invalidate, then ack." recall_id correlates
 // the ack.
+//
+// HELLO REPLY (hello_reply = true, recall_id = 0): the server's answer to the
+// client's hello — held_gens are the delegation generations the client's WAL
+// identity still holds after the reclaim. A grant the client believes it holds
+// whose gen is missing was fenced while it was away: the client must drop it
+// (and stop trusting cached data under it) instead of learning only from its
+// next failed flush.
 message RecallMsg {
-  string root      = 1;
-  uint64 recall_id = 2;
+  string          root        = 1;
+  uint64          recall_id   = 2;
+  bool            hello_reply = 3;
+  repeated uint64 held_gens   = 4;
 }
 
 // RecallAck is the client's confirmation that the recall is complete (cache

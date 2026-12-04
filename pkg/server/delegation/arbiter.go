@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
+	"go.gmountie.dev/gmountie/pkg/server/principal"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 )
@@ -51,6 +52,14 @@ const (
 // dormantPoll is how often a contender re-checks a dormant grant it waits on.
 const dormantPoll = 50 * time.Millisecond
 
+// helloGrace: a session that has not yet introduced its WAL identity (the
+// Recall-stream hello) gets this long from first being seen before it may
+// fence an expired dormant grant of its own principal — it may BE that grant's
+// holder, back after the window, whose hello is still on its way (the client
+// reopens the Recall stream within 5s). Without it a holder returning late with
+// nobody else around fenced itself on its first read.
+const helloGrace = 10 * time.Second
+
 // errCoalescedRecallFailed is returned by a coalesced OnMutation waiter when
 // the in-flight leader recall failed and the root is still foreign-owned.
 // arbitrateContention maps any non-nil error to FS_EAGAIN.
@@ -82,11 +91,15 @@ type Arbiter struct {
 	metrics     Metrics // nil = no-op
 	store       watermark.Store
 
-	mu         sync.Mutex
-	table      *delegationTable
-	cooldown   *cooldownTable
-	regions    map[regionKey]*regionState // keyed by (volume, delegated root) being recalled
-	grantCount atomic.Int64               // maintained at every table mutation (under mu)
+	mu       sync.Mutex
+	table    *delegationTable
+	cooldown *cooldownTable
+	regions  map[regionKey]*regionState // keyed by (volume, delegated root) being recalled
+	// introduced: sessions that named their WAL identity (Reclaim); firstSeen:
+	// when a not-yet-introduced session was first arbitrated (helloGrace).
+	introduced map[string]bool
+	firstSeen  map[string]time.Time
+	grantCount atomic.Int64 // maintained at every table mutation (under mu)
 
 	// testHookAfterGrantInsert, when non-nil, runs (under a.mu) between the
 	// table insert in Request and the counter re-derivation that follows. It
@@ -113,6 +126,8 @@ func NewArbiter(r Recaller, cfg Config, now func() time.Time, store watermark.St
 		table:       newDelegationTable(),
 		cooldown:    newCooldownTable(cfg.Cooldown),
 		regions:     make(map[regionKey]*regionState),
+		introduced:  make(map[string]bool),
+		firstSeen:   make(map[string]time.Time),
 		reclaimWait: cfg.ReclaimWait,
 		dormantTTL:  cfg.DormantTTL,
 	}
@@ -174,6 +189,21 @@ func (a *Arbiter) fenceLocked(e entry, why string) error {
 	return nil
 }
 
+// HeldGens returns the gens of the grants the WAL identity (principal,
+// volume, epoch) holds — the hello reply, from which a returning client learns
+// which of its grants were fenced while it was away.
+func (a *Arbiter) HeldGens(principal, volume, epoch string) []uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []uint64
+	for _, e := range a.table.entries {
+		if e.volume == volume && e.principal == principal && e.epoch == epoch && e.gen > 0 {
+			out = append(out, e.gen)
+		}
+	}
+	return out
+}
+
 // ReleaseIdentity drops every grant of the WAL identity (principal, volume,
 // epoch): its holder is leaving cleanly with nothing left to flush (unmount),
 // so nobody should wait reclaim_wait for it. The gens are revoked anyway, so
@@ -231,11 +261,13 @@ func (a *Arbiter) sweepExpiredLocked(now time.Time) {
 // announces its identity (Recall-stream hello) and by Apply. Returns how many
 // grants were reclaimed.
 func (a *Arbiter) Reclaim(owner, principal, volume, epoch string) int {
-	if epoch == "" || a.grantCount.Load() == 0 {
+	if epoch == "" {
 		return 0
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.introduced[owner] = true
+	delete(a.firstSeen, owner)
 	n := a.table.rebind(principal, volume, epoch, owner)
 	if n > 0 {
 		log.Log.Info("delegation: grants reclaimed by their WAL identity",
@@ -405,6 +437,24 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 			}
 			return a.OnMutationCtx(ctx, contender, volume, path) // re-arbitrate
 		}
+		// Expired. If the contender could be the holder itself (same
+		// principal) and has not introduced its WAL identity yet, give its
+		// hello helloGrace to arrive before fencing — else a holder back after
+		// the window fences itself on its first read.
+		if p, _ := principal.FromContext(ctx); p == cov.principal && !a.introduced[contender] {
+			first, seen := a.firstSeen[contender]
+			if !seen {
+				first = a.now()
+				a.firstSeen[contender] = first
+			}
+			if helloBy := first.Add(helloGrace); a.now().Before(helloBy) {
+				a.mu.Unlock()
+				if err := a.waitHello(ctx, contender, cov, helloBy); err != nil {
+					return err
+				}
+				return a.OnMutationCtx(ctx, contender, volume, path) // re-arbitrate
+			}
+		}
 		err := a.fenceLocked(cov, "holder did not reclaim within reclaim_wait")
 		a.mu.Unlock()
 		return err
@@ -511,12 +561,28 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 // when nobody else ever wanted the region. A contender now waits for a
 // reclaim and fences only then (OnMutationCtx); an uncontended dormant grant
 // is fenced after the dormant TTL.
+//
+// An untagged grant (no wal_epoch: no WAL identity) can never be reclaimed,
+// so it is fenced at once instead of making contenders wait for nobody.
 func (a *Arbiter) ReleaseSession(sessionID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if detached := a.table.detachOwner(sessionID, a.now()); len(detached) > 0 {
+	delete(a.introduced, sessionID)
+	delete(a.firstSeen, sessionID)
+	detached := a.table.detachOwner(sessionID, a.now())
+	dormant := 0
+	for _, e := range detached {
+		if e.epoch != "" {
+			dormant++
+			continue
+		}
+		if err := a.fenceLocked(e, "untagged holder's session gone (no WAL identity to reclaim)"); err != nil {
+			log.Log.Error("delegation: fencing an untagged grant failed; keeping it dormant", zap.Error(err))
+		}
+	}
+	if dormant > 0 {
 		log.Log.Info("delegation: session gone; its grants are dormant until reclaimed",
-			zap.Int("grants", len(detached)), zap.Duration("reclaim_wait", a.reclaimWait))
+			zap.Int("grants", dormant), zap.Duration("reclaim_wait", a.reclaimWait))
 	}
 }
 
@@ -533,6 +599,27 @@ func (a *Arbiter) waitDormant(ctx context.Context, cov entry, deadline time.Time
 		changed := !ok || !cur.dormant() || cur.gen != cov.gen
 		a.mu.Unlock()
 		if changed || !a.now().Before(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// waitHello blocks until session contender introduces its WAL identity, the
+// dormant grant cov changes, deadline passes, or ctx ends (returned).
+func (a *Arbiter) waitHello(ctx context.Context, contender string, cov entry, deadline time.Time) error {
+	t := time.NewTicker(dormantPoll)
+	defer t.Stop()
+	for {
+		a.mu.Lock()
+		cur, ok := a.table.entryForRoot(cov.volume, cov.root)
+		done := a.introduced[contender] || !ok || !cur.dormant() || cur.gen != cov.gen
+		a.mu.Unlock()
+		if done || !a.now().Before(deadline) {
 			return nil
 		}
 		select {

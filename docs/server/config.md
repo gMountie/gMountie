@@ -141,6 +141,10 @@ stream, which every mount opens unless its cache or `cache.subscribe_enabled`
 is off. A mount without one is not seen by the grant check, but it is still
 protected: its first contending operation recalls the holder.
 
+A contender's operation blocks while it waits, so keep `reclaim_wait` well
+below the clients' `rpc.retry_window` (default 60s), or that operation fails
+`EIO` instead of proceeding.
+
 Write caching is experimental; leave `policy: off` unless you are testing it.
 With `exclusive` or `subtree`, keep the server state directory (`watermark.db`)
 on persistent storage: it also holds the grant table, so a restarted server

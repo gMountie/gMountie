@@ -237,13 +237,21 @@ client's WAL identity `(principal, volume, wal_epoch)`, not to a session:
   wal_epoch}`); `Arbiter.Reclaim` re-binds that identity's entries to the new
   session. A piggybacked `DelegationRequest` and an `Apply` stream do the same,
   so the returning holder is never a contender of its own grant and keeps its
-  gen (its pending ops stay valid). An untagged client (no `wal_epoch`) never
-  reclaims.
+  gen (its pending ops stay valid). The server **answers the hello**
+  (`RecallMsg{hello_reply, held_gens}`): any grant the client holds whose gen
+  is missing was fenced while it was away and is dropped at once
+  (`Manager.Confirm`) — not at its next, failing flush. An untagged client (no
+  `wal_epoch`) never reclaims; its grants are fenced as soon as its session is
+  reaped.
 - **Contention with a dormant holder** does not recall (nobody would answer):
   the contender waits until `dormantSince + reclaim_wait` (default 30 s,
   bounded by the contender's RPC context; a retry waits out the rest). If the
   holder reclaims meanwhile, the normal recall follows — its pending writes
-  land, then the contender's. If not, the grant is **fenced**: gen revoked
+  land, then the contender's. Past the window, a contender of the same
+  principal that has not sent its hello yet gets `helloGrace` (10 s from first
+  being seen) — it may be the holder itself, back late with its hello in
+  flight; without this a late holder fenced itself on its first read. If not,
+  the grant is **fenced**: gen revoked
   (persist-before-handoff), entry dropped, contender proceeds. The holder's
   later replay is halted with `ESTALE`; the client logs the loss and drops the
   grant (`Manager.Fenced`, which also invalidates the subtree in its cache).

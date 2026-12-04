@@ -83,6 +83,25 @@ func (s *ManagerSuite) TestVolumeRootRequestAndGrant() {
 	s.False(m.IsDelegated("a/x"), "a volume-root recall drops the grant")
 }
 
+// TestConfirmDropsGrantsFencedWhileAway: the hello reply lists the gens the
+// server still holds; a grant missing from it was fenced while this client was
+// away and is dropped (and its subtree invalidated) right away.
+func (s *ManagerSuite) TestConfirmDropsGrantsFencedWhileAway() {
+	inv := &fakeInv{}
+	m := NewManager(inv)
+	defer m.Close()
+	m.Apply(&proto.DelegationGrant{GrantedRoot: "kept", Gen: 4})
+	m.Apply(&proto.DelegationGrant{GrantedRoot: "fenced", Gen: 3})
+
+	m.Confirm([]uint64{4})
+	s.True(m.IsDelegated("kept/x"))
+	s.False(m.IsDelegated("fenced/x"), "a fenced grant must not be trusted")
+	s.Equal([]string{"fenced"}, inv.subtrees)
+
+	m.Fenced(4)
+	s.False(m.IsDelegated("kept/x"))
+}
+
 func (s *ManagerSuite) TestApplyThenIsDelegated() {
 	m := NewManager(&fakeInv{})
 	defer m.Close()
