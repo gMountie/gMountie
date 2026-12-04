@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -496,6 +497,69 @@ func (s *FlushSuite) TestCapBytesFailsWriteWhenNotDraining() {
 	s.Require().ErrorIs(err, ErrWALFull)
 	s.GreaterOrEqual(time.Since(start), 200*time.Millisecond)
 	s.Equal(int64(1), coord.log.PendingOps(), "the refused op was not logged")
+}
+
+// TestRefusedOpIsQuarantinedNotDiscarded (D8): the server permanently refuses
+// an op (ENOENT). It and the queued ops on its paths move to the quarantine —
+// kept, with their data — while unrelated queued ops still flush in the same
+// Flush; the poisoned paths stop being deferred.
+func (s *FlushSuite) TestRefusedOpIsQuarantinedNotDiscarded() {
+	qpath := filepath.Join(s.T().TempDir(), QuarantineFile)
+	q, err := OpenQuarantine(qpath)
+	s.Require().NoError(err)
+	s.coord.quarantine = q
+
+	paths := map[uint64]string{}
+	add := func(kind OpKind, p string) uint64 {
+		seq := s.appendOp(kind, p)
+		paths[seq] = p
+		return seq
+	}
+	ok1 := add(OpMkdir, "good")
+	bad := add(OpCreate, "bad/f")
+	add(OpWrite, "bad/f")
+	ok2 := add(OpMkdir, "good/sub")
+
+	var applied []string
+	s.coord.cfg.applyFactory = func(_ context.Context) (proto.RpcFs_ApplyClient, error) {
+		st := &fakeApplyStream{}
+		st.onClose = func() *proto.ApplyAck {
+			var wm uint64
+			for _, op := range st.sent {
+				if p := paths[op.Seq]; p == "bad/f" {
+					return &proto.ApplyAck{Watermark: wm, FailedSeq: op.Seq, Fserr: proto.FsError_FS_ENOENT}
+				}
+				applied = append(applied, paths[op.Seq])
+				wm = op.Seq
+			}
+			return &proto.ApplyAck{Watermark: wm}
+		}
+		return st, nil
+	}
+
+	s.Require().NoError(s.coord.Flush(context.Background(), ok2), "the rest of the log still flushes")
+	s.Equal([]string{"good", "good/sub"}, applied)
+	s.Zero(s.log.PendingOps())
+
+	entries, err := ReadQuarantine(qpath)
+	s.Require().NoError(err)
+	s.Require().Len(entries, 2, "the refused op and the op that depends on it are kept")
+	s.Equal(bad, entries[0].Op.Seq)
+	s.Equal("refused", entries[0].Reason)
+	s.Equal("FS_ENOENT", entries[0].FsError)
+	s.Equal("depends", entries[1].Reason)
+	_ = ok1
+
+	s.True(q.Covers("bad/f"))
+	s.True(q.Covers("bad")) // an ancestor rename would move it
+	s.False(q.Covers("good/x"))
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "."})
+	s.Require().ErrorIs(s.coord.RecordOp(Op{Kind: OpWrite, Path: "bad/f", Data: []byte("x")}), ErrNotDelegated,
+		"a poisoned path is written synchronously")
+
+	reopened, err := OpenQuarantine(qpath)
+	s.Require().NoError(err)
+	s.True(reopened.Covers("bad/f"), "the poison survives a remount")
 }
 
 // ── Test 4: Fsync flushes synchronously ──────────────────────────────────────

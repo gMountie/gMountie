@@ -97,6 +97,9 @@ type Coordinator struct {
 	// onCleanClose, when set, runs at the end of a Close whose final flush
 	// succeeded (nothing left pending): the WAL identity is leaving cleanly.
 	onCleanClose func()
+	// quarantine, when set, keeps ops the server permanently refused instead
+	// of discarding them (D8); nil = the old discard-and-log behaviour.
+	quarantine *Quarantine
 
 	// onFlushed, if set, is called with the flushed ops in processAck just before
 	// the overlay is cleared for them. The Layer wires it to invalidate the inner
@@ -270,6 +273,12 @@ func (c *Coordinator) RecordOp(op Op) error {
 	defer c.recordMu.Unlock()
 	if !c.mgr.IsWriteDelegated(op.Path) ||
 		(op.NewPath != "" && !c.mgr.IsWriteDelegated(op.NewPath)) {
+		return ErrNotDelegated
+	}
+	// A poisoned path (a refused op is quarantined there) is written
+	// synchronously: the server's verdict reaches the application directly
+	// instead of piling more deferred ops onto a path that cannot apply.
+	if q := c.quarantine; q != nil && (q.Covers(op.Path) || q.Covers(op.NewPath)) {
 		return ErrNotDelegated
 	}
 	// A rename's overlay-ownership decision must be atomic with the append:

@@ -13,6 +13,7 @@ package wal
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 
@@ -38,6 +39,33 @@ const (
 	OpSetXAttr    OpKind = 9
 	OpRemoveXAttr OpKind = 10
 )
+
+// String names the op kind (for `gmountie wal status` and logs).
+func (k OpKind) String() string {
+	switch k {
+	case OpWrite:
+		return "write"
+	case OpCreate:
+		return "create"
+	case OpSetAttr:
+		return "setattr"
+	case OpMkdir:
+		return "mkdir"
+	case OpRename:
+		return "rename"
+	case OpUnlink:
+		return "unlink"
+	case OpRmdir:
+		return "rmdir"
+	case OpSymlink:
+		return "symlink"
+	case OpSetXAttr:
+		return "setxattr"
+	case OpRemoveXAttr:
+		return "removexattr"
+	}
+	return fmt.Sprintf("op(%d)", uint8(k))
+}
 
 // Op is a single WAL entry. Seq is assigned by Append and must not be set by
 // callers — Append overwrites it with the assigned monotone sequence number.
@@ -290,6 +318,34 @@ func (l *BboltLog) Truncate(throughSeq uint64) error {
 	for _, seq := range deleted {
 		l.bytes -= int64(l.sizes[seq])
 		delete(l.sizes, seq)
+	}
+	l.statMu.Unlock()
+	return nil
+}
+
+// Delete removes the ops with the given seqs (quarantined out of the log).
+func (l *BboltLog) Delete(seqs []uint64) error {
+	if len(seqs) == 0 {
+		return nil
+	}
+	err := l.db.Update(func(tx *bolt.Tx) error {
+		ob := tx.Bucket(bucketOps)
+		for _, seq := range seqs {
+			if err := ob.Delete(seqKey(seq)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return errors.Wrap(err, "wal Delete")
+	}
+	l.statMu.Lock()
+	for _, seq := range seqs {
+		if n, ok := l.sizes[seq]; ok {
+			l.bytes -= int64(n)
+			delete(l.sizes, seq)
+		}
 	}
 	l.statMu.Unlock()
 	return nil

@@ -197,6 +197,10 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 			if err := os.MkdirAll(walRoot, 0o700); err != nil {
 				return errors.Wrap(err, "create wal root")
 			}
+			quarantine, qerr := wal.OpenQuarantine(filepath.Join(walRoot, wal.QuarantineFile))
+			if qerr != nil {
+				return errors.Wrap(qerr, "open wal quarantine")
+			}
 			walLog, werr := wal.Open(filepath.Join(walRoot, "wal.db"))
 			if werr != nil {
 				return errors.Wrap(werr, "open wal log")
@@ -228,6 +232,7 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 				wal.WithOnFenced(delMgr.Fenced),
 				wal.WithCaps(m.wal.MaxPendingOps, m.wal.MaxPendingBytes),
 				wal.WithFlushTimeout(m.wal.FlushTimeout),
+				wal.WithQuarantine(quarantine),
 				// Clean unmount (final flush succeeded): release this WAL
 				// identity's grants so the next client does not wait
 				// reclaim_wait for us. Best-effort: if it fails, the grants
