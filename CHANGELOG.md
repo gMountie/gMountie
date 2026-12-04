@@ -11,6 +11,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 ### Fixes — client cache (found by the new torture harness)
 
 - **A peer's change could be missed for good.** Two races let a stale attribute or listing back into a client's cache after a push invalidation, where it was then trusted indefinitely: a fetch that sampled the server just before the invalidation, and a disk-tier load that read the old entry while the invalidation was deleting it. Both are now guarded by a per-path invalidation generation — as are the other ways an entry reaches the cache: a directory listing priming its children, the attrs a create/mkdir/setattr returns, the negative entry after an unlink, revalidation re-stamps and in-place size/mtime bumps. An invalidation also now deletes the disk copy before the memory copy, so a lookup racing it can no longer reload and keep the old entry.
+- **A create right after another client deleted the same name could fail** (`ENOENT`, or `EISDIR` when the name had been a directory): the kernel still used its cached dentry for the old object. On Linux, an operation addressed by path to an inode whose path has vanished on the server now returns `ESTALE`, which makes the kernel redo the path walk with a fresh lookup.
 - **Writes could land on the wrong file after another client renamed it.** The kernel keeps name→inode entries for `fuse.entry_timeout`; after a peer renamed a file away, a local open of the old name could reach the moved inode and write to a different file. Push events now invalidate the kernel's dentry/attr/page caches too (Linux and macFUSE; FUSE-T still relies on the timeouts).
 
 ### Fixes — write caching
@@ -29,7 +30,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 
 ### Testing
 
-- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI. A rare (~1 in 140) two-client `EISDIR` remains in the cache scenario (a window between a push invalidation and the kernel dentry notify).
+- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI.
 
 ## [v0.29.0-alpha.1] — 2026-12-03
 
