@@ -2,7 +2,9 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
-## Unreleased
+## [v0.30.0-alpha.0] — 2026-12-04
+
+**Upgrade servers before clients** (wire changes: `Aborted` for unknown sessions, Recall-stream hello, `ReleaseDelegations`), and unmount write-caching clients before upgrading a server that has a delegation policy set.
 
 ### ⚠ Breaking changes
 
@@ -35,6 +37,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 - **A crash backlog no longer OOMs the server**: the startup replay goes through the same bounded Apply batches as a normal flush (it sent one unbounded stream).
 - Every background flush (interval, cap drain, unmount) is bounded by `wal.flush_timeout`; `fsync` reports `EIO` instead of success when the write log cannot be read; pending-state checks no longer scan the whole log on every fsync, tick and write.
 - The server chart refuses to render with `config.server.delegation.policy` set but `statePersistence.enabled=false`.
+- **Writes the server refuses are kept, not discarded.** If the server permanently rejects a deferred write (for example its directory was removed by someone else meanwhile), it and the queued writes on the same paths are quarantined with their data in `<cache.path>/<volume>/wal-quarantine.jsonl`, those paths are written synchronously from then on, and the rest of the queue still flushes. New command **`gmountie wal status <volume>`** lists them (`--clear` drops them).
 
 ### Fixes — reconnecting after a server restart
 

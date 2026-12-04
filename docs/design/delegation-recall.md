@@ -671,6 +671,7 @@ the same fail-closed barrier).
 | Client cut off / asleep, nobody else writes | No deferred data; no loss | Grant stays dormant (up to `dormant_ttl`, 7 d); on return the client reclaims it and flushes → zero loss |
 | Client cut off, another client writes the region | No deferred data; no loss | The newcomer waits `reclaim_wait` (30 s) for a reclaim, then fences the absent holder: the holder's un-flushed ops are rejected on replay and logged as data loss — never a silent overwrite of the newer data |
 | Server restart (graceful or crash) | No deferred data; no loss | Grant table persisted; holders reclaim on reconnect (hello) → zero loss |
+| The server permanently refuses a deferred write (e.g. its directory was removed) | n/a | Quarantined with its data (`gmountie wal status`), its paths go synchronous, the rest flushes → nothing silently dropped |
 | Machine death (never comes back) | No deferred data; no loss | Its un-flushed WAL is lost — same as local-FS power loss; its grant is fenced on contention or after `dormant_ttl` |
 
 ---
@@ -756,10 +757,16 @@ principal.
   flushes are bounded by `flush_timeout`; the log tracks pending ops / bytes /
   last seq instead of being scanned per fsync, tick or write.
 - The server chart requires `statePersistence.enabled` with a policy set.
-- **Open:** a *permanent* Apply failure still discards the failed tail (logged
-  as data loss). The plan is to poison the affected subtree instead — keep the
-  queued ops, go synchronous there, surface them via `gmountie wal status` —
-  before `wal.enabled` is recommended.
+- **Refused ops are quarantined, not discarded (D8).** On a permanent ordered
+  halt (any `FsError` but the `ESTALE` fence and the transient `EAGAIN`), the
+  refused op and every queued op touching its paths move from `wal.db` to
+  `<cache>/<volume>/wal-quarantine.jsonl` (durable, with their data); the
+  rest of the log keeps flushing in the same flush. The quarantined paths are
+  *poisoned*: `RecordOp` refuses to defer under them (`ErrNotDelegated`), so
+  the client writes them synchronously and the server's verdict reaches the
+  application. `gmountie wal status <volume>` lists the quarantine;
+  `--clear` drops it (remount to lift the poison). A fenced replay (`ESTALE`)
+  is still discarded and logged: another client legitimately owns the region.
 
 ### 10.5 Proof gate
 

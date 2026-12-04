@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
 	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
@@ -64,10 +65,11 @@ func (s *TortureSuite) cacheCfg() clientconfig.CacheConfig {
 
 // env is one scenario's server + first mount.
 type env struct {
-	ctx    *utils.AppTestingContext
-	src    string
-	volume string
-	first  mount
+	ctx       *utils.AppTestingContext
+	cachePath string // the first mount's cache root
+	src       string
+	volume    string
+	first     mount
 	// applies counts Apply streams the server accepted — evidence that
 	// deferred (write-cached) ops were actually flushed through the WAL.
 	applies atomic.Int64
@@ -76,7 +78,8 @@ type env struct {
 func (s *TortureSuite) newEnv(policy string, extra ...utils.TestOptions) *env {
 	src := s.T().TempDir()
 	const vol = "torture"
-	e := &env{src: src, volume: vol}
+	cache := s.cacheCfg()
+	e := &env{src: src, volume: vol, cachePath: cache.Path}
 	countApply := func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		err := handler(srv, ss)
 		if err == nil && strings.HasSuffix(info.FullMethod, "/Apply") {
@@ -88,7 +91,7 @@ func (s *TortureSuite) newEnv(policy string, extra ...utils.TestOptions) *env {
 		utils.WithServerStreamInterceptors(countApply),
 		utils.WithBasicAuth("test", "test"),
 		utils.WithExistingVolume(vol, src),
-		utils.WithCache(s.cacheCfg()),
+		utils.WithCache(cache),
 		utils.WithClientWAL(),
 		utils.WithDelegationPolicy(policy),
 		utils.WithSessionGracePeriod(10 * time.Second),
@@ -409,6 +412,65 @@ func (s *TortureSuite) TestRestartHolderReturnsAfterWindowKeepsItsWrites() {
 	got, err := os.ReadFile(filepath.Join(e.src, name))
 	r.NoError(err, "the returning holder's deferred write must not be fenced")
 	s.Equal("from A", string(got))
+}
+
+// TestRefusedWriteIsQuarantined (D8): a deferred create whose directory was
+// removed on the server meanwhile is refused at flush. It is quarantined —
+// kept with its data, listed by `gmountie wal status` — not discarded, and the
+// other queued writes still land.
+func (s *TortureSuite) TestRefusedWriteIsQuarantined() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive)
+	r := s.Require()
+	r.NoError(os.Mkdir(filepath.Join(e.src, "p"), 0o755))
+
+	var name string
+	for i := 0; i < 50 && name == ""; i++ {
+		n := fmt.Sprintf("p/f%d", i)
+		r.NoError(os.WriteFile(filepath.Join(e.first.root, n), []byte("precious"), 0o644))
+		if _, err := os.Stat(filepath.Join(e.src, n)); os.IsNotExist(err) {
+			name = n // deferred
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.NotEmpty(name, "no write was deferred")
+	r.NoError(os.Mkdir(filepath.Join(e.first.root, "ok"), 0o755))
+	r.NoError(os.RemoveAll(filepath.Join(e.src, "p"))) // behind the client's back
+
+	flush := func() { // fsync a regular file: flushes the whole WAL
+		if f, err := os.OpenFile(filepath.Join(e.first.root, "ok", "trigger"), os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			_ = f.Sync()
+			_ = f.Close()
+		}
+	}
+	flush()
+	r.Eventually(func() bool {
+		_, err := os.Stat(filepath.Join(e.src, "ok"))
+		return err == nil
+	}, 10*time.Second, 100*time.Millisecond, "the unrelated queued mkdir must still land")
+
+	qfile := filepath.Join(e.cachePath, e.volume, wal.QuarantineFile)
+	r.Eventually(func() bool {
+		flush() // keep driving flushes until the refusal is handled
+		entries, err := wal.ReadQuarantine(qfile)
+		if err != nil {
+			return false
+		}
+		for _, q := range entries {
+			if q.Op.Path == name && q.Reason == "refused" {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, 100*time.Millisecond, "the refused write must be quarantined, not discarded")
+	entries, err := wal.ReadQuarantine(qfile)
+	r.NoError(err)
+	var kept []byte
+	for _, q := range entries {
+		if q.Op.Path == name && q.Op.Kind == wal.OpWrite {
+			kept = append(kept, q.Op.Data...)
+		}
+	}
+	s.Equal("precious", string(kept), "the quarantine keeps the write's data")
 }
 
 func TestTortureSuite(t *testing.T) {

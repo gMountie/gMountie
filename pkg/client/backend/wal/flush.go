@@ -220,6 +220,17 @@ func (c *Coordinator) flushCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
 }
 
+// WithQuarantine keeps ops the server permanently refuses in q (and writes
+// their paths synchronously from then on) instead of discarding them.
+func WithQuarantine(q *Quarantine) Option {
+	return func(c *Coordinator) { c.quarantine = q }
+}
+
+// errQuarantined: an ordered halt was handled by quarantining the refused op
+// (and the queued ops on its paths); the rest of the log is intact and the
+// flush can continue.
+var errQuarantined = stderrors.New("wal: refused op quarantined")
+
 // WithCapOps sets the backpressure cap: RecordOp blocks when the WAL has more
 // than capOps pending entries, until a flush drains it below the cap.
 // 0 means no cap (default).
@@ -301,6 +312,21 @@ func (c *Coordinator) flushRange(ctx context.Context, from, throughSeq uint64, r
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
 
+	for round := 0; ; round++ {
+		err := c.flushRangeOnce(ctx, from, throughSeq, reason)
+		if !stderrors.Is(err, errQuarantined) || round >= maxQuarantineRounds {
+			return err
+		}
+		// A refused op was quarantined; the rest of the log is intact —
+		// carry on flushing it.
+	}
+}
+
+// maxQuarantineRounds bounds how many refused ops one flush quarantines
+// before giving up until the next flush trigger.
+const maxQuarantineRounds = 64
+
+func (c *Coordinator) flushRangeOnce(ctx context.Context, from, throughSeq uint64, reason string) error {
 	ops := c.log.Prefix(throughSeq)
 	// Filter to the contiguous window above the current watermark.
 	wm := max(c.watermark.Load(), from)
@@ -404,6 +430,15 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 		// Signal backpressure waiters.
 		c.capCond.Broadcast()
 		return nil
+	}
+
+	// Permanent refusal (not a fence): quarantine instead of discarding.
+	if c.quarantine != nil && ack.GetFserr() != proto.FsError_FS_ESTALE {
+		if qerr := c.quarantineRefused(reason, committed, failedSeq, ack.GetFserr()); qerr == nil {
+			return errQuarantined
+		} else {
+			log.Log.Error("wal: quarantining a refused op failed; discarding the failed tail instead", zap.Error(qerr))
+		}
 	}
 
 	// Ordered halt: ops at/after failedSeq are lost (discarded, not re-sent).
@@ -747,3 +782,73 @@ func (c *Coordinator) waitForCap() error {
 
 // flushMuType is a named alias so wal.go's struct field is explicit in godoc.
 type flushMuType = sync.Mutex
+
+// quarantineRefused handles a permanent ordered halt at failedSeq: the
+// committed prefix is dropped as usual; the refused op and every op still in
+// the log that touches its paths move to the quarantine (durably, with their
+// data); everything else stays queued for the next flush. Atomic with
+// RecordOp (recordMu), like commitFlushed.
+func (c *Coordinator) quarantineRefused(reason string, committed, failedSeq uint64, fe proto.FsError) error {
+	c.recordMu.Lock()
+	defer c.recordMu.Unlock()
+	if committed > 0 {
+		if err := c.log.Truncate(committed); err != nil {
+			return err
+		}
+	}
+	ops, err := c.log.Replay(0)
+	if err != nil {
+		return err
+	}
+	var refused *Op
+	for i := range ops {
+		if ops[i].Seq == failedSeq {
+			refused = &ops[i]
+			break
+		}
+	}
+	if refused == nil {
+		return errors.Errorf("refused op seq %d not in the log", failedSeq)
+	}
+	roots := &Quarantine{roots: nil}
+	roots.addRootsLocked(*refused)
+	now := time.Now()
+	var entries []QuarantinedOp
+	var seqs []uint64
+	for _, op := range ops {
+		if op.Seq < failedSeq {
+			continue
+		}
+		why := "depends"
+		switch {
+		case op.Seq == failedSeq:
+			why = "refused"
+		case !roots.Covers(op.Path) && !roots.Covers(op.NewPath):
+			continue
+		}
+		entries = append(entries, QuarantinedOp{Op: op, Reason: why, FsError: fe.String(), At: now})
+		seqs = append(seqs, op.Seq)
+	}
+	if err := c.quarantine.Add(entries); err != nil {
+		return err
+	}
+	if err := c.log.Delete(seqs); err != nil {
+		return err
+	}
+	remaining, err := c.log.Replay(0)
+	if err != nil {
+		c.overlay.DropSubtree("")
+	} else {
+		c.overlay.Reset(remaining)
+	}
+	c.watermark.Store(committed)
+	c.capCond.Broadcast()
+	paths := make([]string, 0, len(entries))
+	for _, e := range entries {
+		paths = append(paths, e.Op.Path)
+	}
+	log.Log.Error("wal: the server refused deferred writes; they are QUARANTINED (kept, not applied) and these paths now write synchronously — inspect with `gmountie wal status`",
+		zap.String("volume", c.cfg.volume), zap.String("reason", reason), zap.String("fserr", fe.String()),
+		zap.Int("ops", len(entries)), zap.Strings("paths", paths), zap.String("quarantine_file", c.quarantine.path))
+	return nil
+}

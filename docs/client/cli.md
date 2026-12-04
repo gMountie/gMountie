@@ -126,6 +126,24 @@ To unmount a filesystem:
 
 2. Or press Ctrl+C in the terminal where gMountie is running
 
+## Write cache: refused writes (`gmountie wal status`)
+
+With write caching (`wal.enabled`), writes are deferred and flushed in batches.
+If the server permanently refuses one — say its directory was removed by
+someone else in the meantime — the write is **not discarded**: it and the
+queued writes on the same paths are quarantined, with their data, in
+`<cache.path>/<volume>/wal-quarantine.jsonl`, and those paths are written
+synchronously from then on (so further errors reach the application). The
+other queued writes still flush.
+
+```bash
+gmountie wal status data            # list quarantined writes for volume "data"
+gmountie wal status data --clear    # drop them; remount to lift the sync mode
+```
+
+The file is JSON lines (one deferred op per line, `Data` base64-encoded) if you
+need to recover a write by hand.
+
 ## Common Issues
 
 1. Permission Denied

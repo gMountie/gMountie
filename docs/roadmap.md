@@ -288,7 +288,7 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
 
 ## In progress / next (2026-12)
 
-- **Write caching: supported single-writer mode** — DONE: server `delegation.policy: off | exclusive | subtree` (#212), model-checked torture harness (#213–#215), grant lifetime tied to the client WAL (dormant/reclaim, persisted grant table). bounded WAL resources (caps, chunked replay, flush deadlines). REMAINING: on a *permanent* Apply failure, poison the affected subtree (keep the queued ops, go synchronous there, surface them via a `gmountie wal status` command) instead of discarding the failed tail — today that tail is logged as data loss. `wal.enabled` stays off until then.
+- **Write caching: supported single-writer mode** — DONE: server `delegation.policy: off | exclusive | subtree` (#212), model-checked torture harness (#213–#215), grant lifetime tied to the client WAL (dormant/reclaim, persisted grant table). bounded WAL resources (caps, chunked replay, flush deadlines). quarantine of permanently refused writes (`gmountie wal status`). The single-writer design is complete; `wal.enabled` stays off by default pending real-world (WAN) validation.
 - **Known follow-ups from the 2026-12 review** (tracked, not scheduled):
   - Delete/rename push events each run an O(cache) subtree scan on the subscriber goroutine (a peer's large `rm -rf` is deletes × cache size).
   - Locally written files keep their pre-write attr version, so their cached chunks drop at the first server refresh; `WriteAndFlush.FinalAttr` could re-prime instead.
