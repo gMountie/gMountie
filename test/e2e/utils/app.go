@@ -1104,11 +1104,12 @@ func (c *AppTestingContext) RestartServerCrash() error {
 }
 
 // RestartServerGraceful simulates an orderly server shutdown + restart: the
-// old SessionManager is stopped first, which reaps every session with reason
-// "shutdown" (running OnReap, i.e. the arbiter's ReleaseSession, as the real
-// shutdown path does), then the in-memory state is replaced as in
+// old SessionManager is stopped first, as the real shutdown path does (it
+// releases every session's fds but — shutdown not being client death — does
+// not release their delegations), then the in-memory state is replaced as in
 // RestartServerCrash. Requires WithTCPTransport.
 func (c *AppTestingContext) RestartServerGraceful() error {
+	c.serverCtx.SessionManager.BeginShutdown()
 	c.KillServer() // GracefulStop would block on the live Keepalive/Subscribe streams
 	if err := c.serverCtx.SessionManager.Stop(context.Background()); err != nil {
 		return errors.Wrap(err, "stop session manager")

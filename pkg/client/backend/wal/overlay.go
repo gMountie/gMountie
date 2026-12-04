@@ -103,6 +103,11 @@ type overlayNode struct {
 	// modified. Only meaningful when baseDelta=true; for full-create nodes the
 	// entire Attr is authoritative.
 	valid uint32
+
+	// baseLimit (base-delta nodes only) is the lowest size a pending truncate
+	// set, or -1 when none did: base bytes at or past it are gone (a shrink
+	// discards them, a later extend re-exposes zeros, never the old bytes).
+	baseLimit int64
 }
 
 // byteRange is a half-open byte interval [start, end).
@@ -225,9 +230,16 @@ type Overlay struct {
 func NewOverlay() *Overlay {
 	return &Overlay{
 		nodes:   make(map[string]*overlayNode),
-		nextIno: 1,
+		nextIno: overlayInoBase,
 	}
 }
+
+// overlayInoBase starts the overlay's inode numbers in a range no real
+// filesystem hands out (top bit set). The FUSE adapter keys kernel inodes by
+// this number: a small counter collided with the root (1) and with other
+// live inodes, so a deferred mkdir could come back as an existing file's
+// inode (ENOTDIR on the next lookup through it).
+const overlayInoBase = uint64(1) << 63
 
 func (ov *Overlay) allocIno() uint64 {
 	ino := ov.nextIno
@@ -274,6 +286,7 @@ func (ov *Overlay) newBaseDeltaNode() *overlayNode {
 		xattrs:       make(map[string][]byte),
 		xattrRemoved: make(map[string]struct{}),
 		baseDelta:    true,
+		baseLimit:    -1,
 	}
 }
 
@@ -326,10 +339,18 @@ func (ov *Overlay) applyLocked(op Op) {
 func (ov *Overlay) Reset(ops []Op) {
 	ov.mu.Lock()
 	defer ov.mu.Unlock()
+	prev := ov.nodes
 	ov.nodes = make(map[string]*overlayNode, len(ops))
-	ov.nextIno = 1
 	for _, op := range ops {
 		ov.applyLocked(op)
+	}
+	// Keep a surviving overlay-created node's inode number stable across the
+	// rebuild (numbers are never reused: nextIno only grows).
+	for p, n := range ov.nodes {
+		if o := prev[p]; o != nil && !o.tomb && !o.baseDelta && !n.tomb && !n.baseDelta &&
+			o.mode&syscall.S_IFMT == n.mode&syscall.S_IFMT {
+			n.ino = o.ino
+		}
 	}
 }
 
@@ -451,6 +472,9 @@ func (ov *Overlay) applySetAttr(op Op) {
 			n.data = n.data[:newSize]
 		}
 		n.clampIntervals(newSize)
+		if n.baseDelta && (n.baseLimit < 0 || newSize < n.baseLimit) {
+			n.baseLimit = newSize
+		}
 		n.valid |= backend.FATTR_SIZE
 	}
 	if op.Valid&backend.FATTR_ATIME != 0 {
@@ -579,6 +603,56 @@ func (ov *Overlay) OwnsFull(path string) bool {
 }
 
 // Has returns true if path has any pending state (including a tombstone).
+// Masked reports whether the base (server) view of path is hidden by pending
+// state on a strict ancestor: a tombstone (the ancestor is gone) or an
+// overlay-created node (the overlay knows the ancestor's whole content — e.g.
+// a directory created where the server still has a file of the same name).
+// A masked path absent from the overlay does not exist; the base must not be
+// consulted for it (it would answer for the old object: ENOTDIR, stale
+// entries).
+func (ov *Overlay) Masked(path string) bool {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	for d := parentOf(path); ; d = parentOf(d) {
+		if n, ok := ov.nodes[d]; ok && d != "" && (n.tomb || !n.baseDelta) {
+			return true
+		}
+		if d == "" {
+			return false
+		}
+	}
+}
+
+// OwnsDir reports whether path is a directory the overlay created, i.e. its
+// full listing is in the overlay and the base listing must be ignored.
+func (ov *Overlay) OwnsDir(path string) bool {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	n, ok := ov.nodes[path]
+	return ok && !n.tomb && !n.baseDelta && n.mode&syscall.S_IFMT == syscall.S_IFDIR
+}
+
+// HasAncestor reports whether any strict ancestor of path has pending state
+// (so the server may not yet have path's parent chain as the overlay shows it).
+func (ov *Overlay) HasAncestor(path string) bool {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	for d := path; d != ""; {
+		d = parentOf(d)
+		if _, ok := ov.nodes[d]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func parentOf(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[:i]
+	}
+	return ""
+}
+
 func (ov *Overlay) Has(path string) bool {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()
@@ -658,66 +732,58 @@ func (ov *Overlay) ListMerge(dirPath string, base []backend.DirEntryPlus) []back
 	return out
 }
 
-// ReadMerge overlays pending bytes for path over the base byte slice.
-// The read logical offset is off (the start of the base slice in file-space).
-// Pending write intervals that intersect [off, off+len(base)) override those
-// bytes; pending writes beyond base EOF extend the result.
-// Returns base unchanged if there is no pending write state for path.
+// ReadMerge overlays pending state for path over the base byte slice, the
+// inner read of [off, off+len(base)) (short at the base EOF). It returns base
+// unchanged when path has no pending state. The result may run past the
+// caller's buffer; callers copy what fits.
+//
+//   - Full-create node: the overlay holds every byte of the file (n.data,
+//     zero-filled wherever nothing was written, including a truncate-extend);
+//     base is ignored.
+//   - Base-delta node: base bytes up to baseLimit (the lowest pending truncate),
+//     zeros from there up to the file's logical end, pending write intervals on
+//     top. The logical end is the overlay size when a truncate set it
+//     (FATTR_SIZE), else max(base end, last write end).
 func (ov *Overlay) ReadMerge(path string, off int64, base []byte) []byte {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()
 
 	n, ok := ov.nodes[path]
-	if !ok || n.tomb || len(n.intervals) == 0 {
+	if !ok || n.tomb {
+		return base
+	}
+	if !n.baseDelta {
+		if off >= int64(len(n.data)) {
+			return []byte{}
+		}
+		return append([]byte(nil), n.data[off:]...)
+	}
+	if len(n.intervals) == 0 && n.baseLimit < 0 {
 		return base
 	}
 
-	baseEnd := off + int64(len(base))
-
-	// Compute the maximum end among all pending intervals.
-	maxEnd := baseEnd
+	if n.baseLimit >= 0 && off+int64(len(base)) > n.baseLimit {
+		keep := max(n.baseLimit-off, 0)
+		base = base[:keep]
+	}
+	end := off + int64(len(base))
+	if n.valid&backend.FATTR_SIZE != 0 {
+		end = max(end, int64(n.size()))
+	}
 	for _, r := range n.intervals {
-		if r.end > maxEnd {
-			maxEnd = r.end
-		}
+		end = max(end, r.end)
 	}
-
-	var out []byte
-	if maxEnd > baseEnd {
-		// Result is larger than base: allocate and copy base in.
-		out = make([]byte, maxEnd-off)
-		copy(out, base)
-	} else {
-		out = make([]byte, len(base))
-		copy(out, base)
+	if end <= off {
+		return []byte{}
 	}
-
-	// Overlay each pending interval.
+	out := make([]byte, end-off)
+	copy(out, base)
 	for _, r := range n.intervals {
-		// Intersect interval [r.start, r.end) with our output range [off, off+len(out)).
-		srcStart := r.start // position in file-space
-		srcEnd := r.end     // position in file-space
-		outStart := srcStart - off
-		outEnd := srcEnd - off
-
-		// Clamp to output bounds.
-		dataOff := int64(0) // offset into n.data for this interval's start
-		if outStart < 0 {
-			dataOff = -outStart
-			outStart = 0
+		lo, hi := max(r.start, off), min(r.end, end)
+		if lo < hi {
+			copy(out[lo-off:hi-off], n.data[lo:hi])
 		}
-		if outEnd > int64(len(out)) {
-			outEnd = int64(len(out))
-		}
-		if outStart >= outEnd {
-			continue
-		}
-
-		// Copy from n.data[r.start-off+dataOff : ...] into out[outStart:outEnd].
-		dataSrc := r.start + dataOff
-		copy(out[outStart:outEnd], n.data[dataSrc:dataSrc+(outEnd-outStart)])
 	}
-
 	return out
 }
 

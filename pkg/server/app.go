@@ -408,6 +408,10 @@ func Start(ctx context.Context, cfg *config.Config) error {
 		// Flip health to NOT_SERVING immediately so external probes see
 		// the drain before GracefulStop runs.
 		s.HealthService.SetNotServing()
+		// Clients detaching during the drain are not gone: their sessions'
+		// grace reapers must not revoke their delegations (that would fence
+		// their pending write-cached ops after the restart).
+		appCtx.SessionManager.BeginShutdown()
 
 		stopped := make(chan struct{})
 		go func() {

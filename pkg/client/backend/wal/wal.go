@@ -326,6 +326,17 @@ func (c *Coordinator) Has(path string) bool {
 	return c.overlay.Has(path)
 }
 
+// Masked reports whether path's base view is hidden by a pending ancestor
+// (see Overlay.Masked).
+func (c *Coordinator) Masked(path string) bool { return c.overlay.Masked(path) }
+
+// HasAncestor reports whether a strict ancestor of path has pending state.
+func (c *Coordinator) HasAncestor(path string) bool { return c.overlay.HasAncestor(path) }
+
+// OwnsDir reports whether path is an overlay-created directory (see
+// Overlay.OwnsDir).
+func (c *Coordinator) OwnsDir(path string) bool { return c.overlay.OwnsDir(path) }
+
 // HasSubtree reports whether any pending overlay state exists at or under root.
 // See Overlay.HasSubtree.
 func (c *Coordinator) HasSubtree(root string) bool {

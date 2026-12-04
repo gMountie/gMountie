@@ -16,10 +16,14 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 ### Fixes — write caching
 
 - A writer whose changes spread across the tree (common-ancestor = volume root) could never obtain a write delegation, so its WAL never deferred anything. The volume root is now requestable (sent as `.` on the wire).
+- **A server restart discarded every client's unflushed writes.** Graceful shutdown ended each session through the client-death path, which revokes its delegation gens; after the restart the server fenced the reattached clients' pending ops (`ESTALE`) and the clients dropped them. Shutdown (including grace reaps of clients that detach during the drain) no longer releases delegations, so a restart now behaves like a crash: pending ops are replayed and deduplicated. **Known gap until grant reclaim lands:** nothing yet stops *another* client from writing the same paths while the holder is reconnecting, and the holder's replay then overwrites that write.
+- **Read-your-own-writes after a truncate.** An extending truncate of a pending file read back short (the zero-filled tail was missing, also after renaming it); a shrinking truncate of a server file still served the server's bytes past the new end.
+- **`ENOTDIR` after replacing a file with a directory.** With the unlink and mkdir both pending, lookups and listings under the new directory went to the server, which still had the file. Pending deletes and pending directories now hide the server's view beneath them. (Hardening: overlay inode numbers no longer overlap real ones or the root's.)
+- A synchronous rename into a directory that existed only in the WAL failed `ENOENT` (the server had not seen the directory yet); it now flushes first.
 
 ### Testing
 
-- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. Cache scenarios run in CI; write-caching scenarios run with `GMOUNTIE_TORTURE_WAL=1` and are the release gate for `wal.enabled` (they currently fail: WAL overlay read-your-own-writes bugs).
+- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI except the write-caching server-restart ones (`GMOUNTIE_TORTURE_WAL_RESTART=1`), which still fail intermittently: occasionally deferred ops are missing on the server after a graceful restart, and rarely a rename returns EIO after a crash restart. A rare (~1 in 140) two-client `EISDIR` remains in the cache scenario (a window between a push invalidation and the kernel dentry notify).
 
 ## [v0.29.0-alpha.1] — 2026-12-03
 

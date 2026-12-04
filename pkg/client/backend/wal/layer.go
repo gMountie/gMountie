@@ -179,8 +179,13 @@ func (l *Layer) invalidateInner(path string) {
 
 // Stat implements the read-your-own-writes view for the delegated subtree.
 func (l *Layer) Stat(ctx context.Context, path string) (*backend.Attr, proto.FsError) {
-	if l.mgr.IsDelegated(path) && l.coord.Has(path) {
-		return l.mergedStat(ctx, path)
+	if l.mgr.IsDelegated(path) {
+		if l.coord.Has(path) {
+			return l.mergedStat(ctx, path)
+		}
+		if l.coord.Masked(path) {
+			return nil, proto.FsError_FS_ENOENT
+		}
 	}
 	return l.Inner.Stat(ctx, path)
 }
@@ -188,8 +193,13 @@ func (l *Layer) Stat(ctx context.Context, path string) (*backend.Attr, proto.FsE
 // Lookup resolves a child entry, merging overlay state when delegated.
 func (l *Layer) Lookup(ctx context.Context, parent, name string) (*backend.Attr, proto.FsError) {
 	path := joinPath(parent, name)
-	if l.mgr.IsDelegated(path) && l.coord.Has(path) {
-		return l.mergedStat(ctx, path)
+	if l.mgr.IsDelegated(path) {
+		if l.coord.Has(path) {
+			return l.mergedStat(ctx, path)
+		}
+		if l.coord.Masked(path) {
+			return nil, proto.FsError_FS_ENOENT
+		}
 	}
 	return l.Inner.Lookup(ctx, parent, name)
 }
@@ -197,8 +207,8 @@ func (l *Layer) Lookup(ctx context.Context, parent, name string) (*backend.Attr,
 // GetAttrIfChanged is forwarded; on a pending delegated path we always return
 // the merged attr (never "unchanged") so callers don't serve stale base attrs.
 func (l *Layer) GetAttrIfChanged(ctx context.Context, path string, knownVersion uint64) (*backend.Attr, bool, proto.FsError) {
-	if l.mgr.IsDelegated(path) && l.coord.Has(path) {
-		attr, ferr := l.mergedStat(ctx, path)
+	if l.mgr.IsDelegated(path) && (l.coord.Has(path) || l.coord.Masked(path)) {
+		attr, ferr := l.Stat(ctx, path)
 		if ferr != proto.FsError_FS_OK {
 			return nil, false, ferr
 		}
@@ -210,6 +220,14 @@ func (l *Layer) GetAttrIfChanged(ctx context.Context, path string, knownVersion 
 // ListDir overlays pending creates/deletes over the base listing.
 func (l *Layer) ListDir(ctx context.Context, path string) ([]backend.DirEntryPlus, proto.FsError) {
 	if l.mgr.IsDelegated(path) {
+		if l.coord.OwnsDir(path) {
+			// Overlay-created: its whole listing is pending; the server may
+			// still hold a different object (a file) under this name.
+			return l.coord.ListMerge(path, nil), proto.FsError_FS_OK
+		}
+		if l.coord.Masked(path) {
+			return nil, proto.FsError_FS_ENOENT
+		}
 		base, ferr := l.Inner.ListDir(ctx, path)
 		if ferr != proto.FsError_FS_OK {
 			// If path itself is an overlay-created dir, inner returns ENOENT;
@@ -569,7 +587,11 @@ func (l *Layer) Rename(ctx context.Context, oldPath, newPath string) proto.FsErr
 	defer releaseOld()
 	releaseNew := l.mgr.BeginDrain(newPath)
 	defer releaseNew()
-	if l.coord.HasSubtree(oldPath) || l.coord.HasSubtree(newPath) {
+	// Flush first when either endpoint, anything under it, or anything above
+	// it is pending: the server must see the same tree the caller does (e.g.
+	// a server directory renamed into a directory only the overlay has yet).
+	if l.coord.HasSubtree(oldPath) || l.coord.HasSubtree(newPath) ||
+		l.coord.HasAncestor(oldPath) || l.coord.HasAncestor(newPath) {
 		if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
 			return st
 		}

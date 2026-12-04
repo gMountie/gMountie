@@ -187,10 +187,9 @@ func (s *OverlaySuite) TestWriteThenReadMergeOverlaysBytes() {
 }
 
 func (s *OverlaySuite) TestByteRangeOverlay() {
-	// Pending covers [10,20); base covers [0,100).
-	// Expect: base[0:10] + pending[0:10] + base[20:100].
+	// Base-delta (the file exists on the server): pending covers [10,20);
+	// base covers [0,100). Expect: base[0:10] + pending[0:10] + base[20:100].
 	ov := s.newOverlay()
-	ov.Apply(s.createOp("file.txt", 0o100644))
 
 	pendingData := bytes10to20() // 10 bytes: "PPPPPPPPPP"
 	ov.Apply(s.writeOp("file.txt", 10, pendingData))
@@ -219,6 +218,69 @@ func (s *OverlaySuite) TestReadMergePendingWritePastEOFExtends() {
 	out := ov.ReadMerge("file.txt", 0, base)
 	s.GreaterOrEqual(len(out), 54, "result should extend to cover pending write")
 	s.Equal([]byte("tail"), out[50:54])
+}
+
+// TestFullCreateTruncateExtendReadsZeros: an extending truncate of a file the
+// overlay created reads back as zeros past the written bytes — not a short
+// read (found by the torture harness: truncate-extend then rename lost the
+// tail).
+func (s *OverlaySuite) TestFullCreateTruncateExtendReadsZeros() {
+	ov := s.newOverlay()
+	ov.Apply(s.createOp("file.txt", 0o100644))
+	ov.Apply(s.writeOp("file.txt", 0, []byte("hello")))
+	ov.Apply(s.setAttrSizeOp("file.txt", 10))
+	ov.Apply(s.renameOp("file.txt", "moved.txt"))
+
+	out := ov.ReadMerge("moved.txt", 0, nil)
+	s.Equal(append([]byte("hello"), make([]byte, 5)...), out)
+	s.Equal([]byte{0, 0}, ov.ReadMerge("moved.txt", 8, nil))
+	s.Empty(ov.ReadMerge("moved.txt", 10, nil))
+}
+
+// TestBaseDeltaTruncateDiscardsBaseTail: a shrinking truncate of a server file
+// hides the base bytes past it; a later extend re-exposes zeros, not them.
+func (s *OverlaySuite) TestBaseDeltaTruncateDiscardsBaseTail() {
+	ov := s.newOverlay()
+	base := []byte("0123456789")
+
+	ov.Apply(s.setAttrSizeOp("file.txt", 4))
+	s.Equal([]byte("0123"), ov.ReadMerge("file.txt", 0, base))
+
+	ov.Apply(s.setAttrSizeOp("file.txt", 8))
+	s.Equal([]byte("0123\x00\x00\x00\x00"), ov.ReadMerge("file.txt", 0, base))
+
+	ov.Apply(s.writeOp("file.txt", 6, []byte("ab")))
+	s.Equal([]byte("0123\x00\x00ab"), ov.ReadMerge("file.txt", 0, base))
+	s.Equal([]byte("\x00ab"), ov.ReadMerge("file.txt", 5, base[5:]))
+}
+
+// TestBaseDeltaTruncateExtendPastBaseEOF: extending a server file pads zeros
+// past the base EOF.
+func (s *OverlaySuite) TestBaseDeltaTruncateExtendPastBaseEOF() {
+	ov := s.newOverlay()
+	ov.Apply(s.setAttrSizeOp("file.txt", 6))
+	s.Equal([]byte("abc\x00\x00\x00"), ov.ReadMerge("file.txt", 0, []byte("abc")))
+}
+
+// TestInodeNumbersNeverCollide: overlay inode numbers live in a range no real
+// filesystem uses (the FUSE adapter keys kernel inodes by them — a small
+// counter collided with the root and with a deleted file's inode → ENOTDIR),
+// are never reused after a rebuild, and stay stable for surviving nodes.
+func (s *OverlaySuite) TestInodeNumbersNeverCollide() {
+	ov := s.newOverlay()
+	ov.Apply(s.createOp("f", 0o100644))
+	ov.Apply(s.mkdirOp("d", 0o40755))
+	f, _, _, _, _ := ov.Stat("f")
+	d, _, _, _, _ := ov.Stat("d")
+	s.GreaterOrEqual(f.Ino, uint64(1)<<63)
+	s.NotEqual(f.Ino, d.Ino)
+
+	ov.Reset([]wal.Op{s.mkdirOp("d", 0o40755), s.mkdirOp("e", 0o40755)})
+	d2, _, _, _, _ := ov.Stat("d")
+	e, _, _, _, _ := ov.Stat("e")
+	s.Equal(d.Ino, d2.Ino, "a surviving node keeps its inode number")
+	s.NotEqual(f.Ino, e.Ino, "numbers are not reused after a rebuild")
+	s.NotEqual(d.Ino, e.Ino)
 }
 
 func (s *OverlaySuite) TestReadMergeNoPendingReturnsBase() {

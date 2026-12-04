@@ -113,8 +113,13 @@ type SessionManager interface {
 	// evict revoked principals/serials without a restart. pred receives the
 	// session's principal and cert SerialKey.
 	ReapIf(pred func(principal, serial string) bool) int
+	// BeginShutdown marks the server as shutting down: from now on a reaped
+	// session (a grace reaper firing because a client detached during the
+	// drain) is released WITHOUT the OnReap client-gone hook. Call it before
+	// draining gRPC, then Stop.
+	BeginShutdown()
 	// Stop cancels any in-flight grace timers and forcibly releases all fds.
-	// Called on server shutdown.
+	// Called on server shutdown; implies BeginShutdown.
 	Stop(ctx context.Context) error
 }
 
@@ -152,9 +157,12 @@ type SessionManagerOptions struct {
 	// substitutes a no-op implementation.
 	Metrics SessionMetrics
 	// OnReap, if set, is called with the session id whenever a session is
-	// removed (grace expiry, revocation ReapIf, or shutdown Stop) AFTER its
-	// fds are released. Used to drop the session's write-delegations so a dead
-	// holder does not orphan a subtree. Must be non-blocking / fast.
+	// removed because its CLIENT is gone (grace expiry, revocation ReapIf)
+	// AFTER its fds are released. Used to drop the session's write-delegations
+	// (revoking their gens) so a dead holder does not orphan a subtree. NOT
+	// called by Stop: a server shutdown is not client death — revoking there
+	// fenced every client's pending write-cached ops (ESTALE → discarded) when
+	// it reattached after the restart. Must be non-blocking / fast.
 	OnReap func(sessionID string)
 	// MaxOpenFiles caps the fds one session may hold open (an authenticated
 	// client could otherwise Open without Release until the server process
@@ -319,6 +327,7 @@ type sessionManagerImpl struct {
 	idempotencyCacheSize int
 	metrics              SessionMetrics
 	onReap               func(sessionID string)
+	shuttingDown         atomic.Bool // BeginShutdown: reaps skip onReap
 	wg                   sync.WaitGroup
 	maxFiles             int
 }
@@ -487,6 +496,7 @@ func (m *sessionManagerImpl) ReapIf(pred func(principal, serial string) bool) in
 }
 
 func (m *sessionManagerImpl) Stop(ctx context.Context) error {
+	m.BeginShutdown()
 	// Cancel all pending reapers — claim each to prevent the goroutine
 	// from doing its own delete.
 	m.reapers.Range(func(id string, r *pendingReap) bool {
@@ -512,7 +522,7 @@ func (m *sessionManagerImpl) Stop(ctx context.Context) error {
 	m.sessions.Range(func(id string, sess *sessionImpl) bool {
 		if _, ok := m.sessions.LoadAndDelete(id); ok {
 			sess.reaped.Store(true) // close RegisterFile before draining (CQ-M1)
-			m.reap(sess, "shutdown")
+			m.release(sess, "shutdown")
 		}
 		return true
 	})
@@ -524,6 +534,16 @@ func (m *sessionManagerImpl) Stop(ctx context.Context) error {
 // lifecycle event under the grace-period model — visible to operators.
 // Callers must have already won the sessions.LoadAndDelete claim.
 func (m *sessionManagerImpl) reap(sess *sessionImpl, reason string) {
+	m.release(sess, reason)
+	if m.onReap != nil && !m.shuttingDown.Load() {
+		m.onReap(sess.id)
+	}
+}
+
+func (m *sessionManagerImpl) BeginShutdown() { m.shuttingDown.Store(true) }
+
+// release is reap without the client-gone hook (shutdown).
+func (m *sessionManagerImpl) release(sess *sessionImpl, reason string) {
 	m.metrics.SessionsActiveDec()
 	m.metrics.SessionsReapedInc(reason)
 	released := sess.ReleaseAll()
@@ -532,7 +552,4 @@ func (m *sessionManagerImpl) reap(sess *sessionImpl, reason string) {
 		zap.String("principal", sess.principal),
 		zap.Int("fds_released", released),
 		zap.String("reason", reason))
-	if m.onReap != nil {
-		m.onReap(sess.id)
-	}
 }

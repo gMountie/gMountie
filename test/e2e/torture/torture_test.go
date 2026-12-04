@@ -209,17 +209,9 @@ func (rn *runner) verifyServer(src string) {
 // --- scenarios ---------------------------------------------------------------
 //
 // Cache-only scenarios (server.delegation.policy=off: every write goes
-// straight to the server) run in CI: they gate the default-on client cache's
-// coherence and durability. The write-caching scenarios run only with
-// GMOUNTIE_TORTURE_WAL=1 until the WAL passes them (they currently find
-// read-your-own-writes bugs in the WAL overlay); they are the release gate
-// for wal.enabled.
-
-func (s *TortureSuite) requireWAL() {
-	if os.Getenv("GMOUNTIE_TORTURE_WAL") == "" {
-		s.T().Skip("write-caching torture: set GMOUNTIE_TORTURE_WAL=1 (known failures until the WAL is fixed)")
-	}
-}
+// straight to the server) gate the default-on client cache's coherence and
+// durability; the write-caching scenarios (policy=exclusive, client WAL) are
+// the release gate for wal.enabled.
 
 // singleWriter runs one client's op stream, checks its view periodically and
 // the server disk after unmount (which flushes anything deferred).
@@ -263,19 +255,22 @@ func (s *TortureSuite) testTwoClients(policy string) {
 func (s *TortureSuite) TestTwoClientsCache() { s.testTwoClients(serverconfig.DelegationPolicyOff) }
 
 func (s *TortureSuite) TestSingleWriterWAL() {
-	s.requireWAL()
 	e := s.singleWriter(serverconfig.DelegationPolicyExclusive)
 	s.Positive(e.applies.Load(), "a sole writer under exclusive must defer ops through the WAL")
 }
 
 func (s *TortureSuite) TestTwoClientsWAL() {
-	s.requireWAL()
 	s.testTwoClients(serverconfig.DelegationPolicyExclusive)
 }
 
 // testRestart runs a single WAL writer through server restarts mid-stream.
+// Gated (GMOUNTIE_TORTURE_WAL_RESTART=1): they still fail intermittently —
+// graceful ~1 in 10 (deferred ops missing on the server), crash ~1 in 50
+// (EIO on a rename) — and are tracked with grant reclaim.
 func (s *TortureSuite) testRestart(restart func(*utils.AppTestingContext) error) {
-	s.requireWAL()
+	if os.Getenv("GMOUNTIE_TORTURE_WAL_RESTART") == "" {
+		s.T().Skip("write-caching restart torture: set GMOUNTIE_TORTURE_WAL_RESTART=1 (known intermittent failures)")
+	}
 	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithTCPTransport())
 	rn := s.newRunner([]mount{e.first}, false)
 	n := opsBudget(300)
