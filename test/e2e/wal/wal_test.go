@@ -353,6 +353,9 @@ func (s *WalE2ESuite) newScenarioCtx(extraOpts ...utils.TestOptions) (
 		utils.WithSessionGracePeriod(5 * time.Second),
 		utils.WithServerAppContextOption(serverapp.WithWatermarkStore(wm)),
 		utils.WithDelegationPolicy(serverconfig.DelegationPolicySubtree),
+		// An unreachable holder is fenced only after reclaim_wait (it may
+		// still flush or reconnect): keep the handoff scenarios quick.
+		utils.WithDelegationReclaimWait(2 * time.Second),
 	}
 	opts = append(opts, extraOpts...)
 

@@ -415,6 +415,13 @@ func (l *Layer) GetXAttr(ctx context.Context, path, attr string) ([]byte, proto.
 		if removed {
 			return nil, proto.FsError_FS_ENO_XATTR
 		}
+		// A file the overlay created exists only here: it has exactly the
+		// xattrs recorded on it, so anything else is authoritatively absent.
+		// No round trip — the kernel probes security.capability before every
+		// write, which cost one RTT per deferred file (found dogfooding).
+		if l.coord.OwnsFull(path) {
+			return nil, proto.FsError_FS_ENO_XATTR
+		}
 		// No pending state for this xattr — fall through to inner.
 	}
 	return l.Inner.GetXAttr(ctx, path, attr)

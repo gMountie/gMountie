@@ -562,6 +562,42 @@ func (s *FlushSuite) TestRefusedOpIsQuarantinedNotDiscarded() {
 	s.True(reopened.Covers("bad/f"), "the poison survives a remount")
 }
 
+// TestCloseDrainsOpsRecordedDuringTheFinalFlush: during an unmount the
+// kernel's asynchronous RELEASEs drain buffered writes into the log while the
+// final flush runs. Close must flush those too before it releases the
+// delegations — they were left in wal.db and then fenced (found dogfooding).
+func (s *FlushSuite) TestCloseDrainsOpsRecordedDuringTheFinalFlush() {
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "."})
+	s.Require().NoError(s.coord.RecordOp(Op{Kind: OpWrite, Path: "a", Data: []byte("1")}))
+
+	var sent []uint64
+	late := true
+	s.coord.cfg.applyFactory = func(_ context.Context) (proto.RpcFs_ApplyClient, error) {
+		st := &fakeApplyStream{}
+		st.onFirstSend = func() {
+			if late { // a RELEASE draining a buffered write mid-flush
+				late = false
+				s.Require().NoError(s.coord.RecordOp(Op{Kind: OpWrite, Path: "b", Data: []byte("2")}))
+			}
+		}
+		st.onClose = func() *proto.ApplyAck {
+			var wm uint64
+			for _, op := range st.sent {
+				sent = append(sent, op.Seq)
+				wm = op.Seq
+			}
+			return &proto.ApplyAck{Watermark: wm}
+		}
+		return st, nil
+	}
+	released := 0
+	s.coord.onCleanClose = func() { released++ }
+
+	s.Require().NoError(s.coord.Close())
+	s.Len(sent, 2, "the op recorded during the final flush must be flushed too")
+	s.Equal(1, released, "delegations are released only once nothing is pending")
+}
+
 // ── Test 4: Fsync flushes synchronously ──────────────────────────────────────
 
 func (s *FlushSuite) TestFsync_FlushesBlockinglyAndReturnsError() {

@@ -470,9 +470,14 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 		// Return an error so the contender maps it to FS_EAGAIN, consistent with
 		// what the leader returns on failure.
 		a.mu.Lock()
-		stillOwner, _, stillOwned := a.table.ownerOf(volume, path)
+		cur, stillOwned := a.table.entryFor(volume, path)
 		a.mu.Unlock()
-		if stillOwned && stillOwner != contender {
+		if stillOwned && cur.owner != contender {
+			if cur.dormant() {
+				// The leader found the holder unreachable and made it
+				// dormant: wait for its reclaim (or fence) like the leader.
+				return a.OnMutationCtx(ctx, contender, volume, path)
+			}
 			return errCoalescedRecallFailed
 		}
 		return nil
@@ -508,6 +513,23 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 	// Here the gen is fenced at the moment of handoff, before the contender
 	// proceeds. A no-CONTENTION blip never reaches here, so it never revokes (no
 	// spurious loss); only an actual contended handoff fences the holder.
+	// Unreachable holder (no Recall stream) with a WAL identity: its session
+	// may be alive — e.g. still flushing during an unmount, or reconnecting
+	// after a network blip — so fencing it now discarded writes it was about
+	// to deliver (found dogfooding). Make it dormant from now and re-arbitrate:
+	// the contender waits reclaim_wait for it to flush and release, or to
+	// reopen its stream (hello → reclaim → normal recall), and fences only if
+	// it does neither. An untagged holder cannot reclaim: fence at once.
+	if errors.Is(err, ErrNoStream) && hasEntry && revokedEntry.epoch != "" {
+		a.mu.Lock()
+		a.table.markDormant(volume, root, revokedEntry.gen, a.now())
+		delete(a.regions, rk)
+		close(rs.done)
+		a.mu.Unlock()
+		log.Log.Info("delegation: holder unreachable on contention; waiting reclaim_wait for it before fencing",
+			zap.String("volume", volume), zap.String("root", root), zap.Duration("reclaim_wait", a.reclaimWait))
+		return a.OnMutationCtx(ctx, contender, volume, path)
+	}
 	handoff := err == nil || errors.Is(err, ErrNoStream)
 	if errors.Is(err, ErrNoStream) {
 		log.Log.Warn("delegation: holder unreachable on contention; fencing its gen and handing off (its un-flushed WAL is discarded on replay)",

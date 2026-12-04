@@ -283,6 +283,24 @@ func (s *OverlaySuite) TestInodeNumbersNeverCollide() {
 	s.NotEqual(d.Ino, e.Ino)
 }
 
+// TestCreatedNodesCarryTheServerOwner: deferred creates render with the
+// identity the server will create them as — not uid/gid 0, which the identity
+// layer showed as nobody's (EACCES under default_permissions; found
+// dogfooding: `tar x` into a squash-mapped volume).
+func (s *OverlaySuite) TestCreatedNodesCarryTheServerOwner() {
+	ov := s.newOverlay()
+	ov.SetOwner(1000, 1001)
+	ov.Apply(s.mkdirOp("d", 0o755))
+	ov.Apply(s.createOp("d/f", 0o644))
+	ov.Apply(wal.Op{Kind: wal.OpSymlink, Path: "d/l", Data: []byte("f")})
+	for _, p := range []string{"d", "d/f", "d/l"} {
+		a, ok, _, _, _ := ov.Stat(p)
+		s.Require().True(ok, p)
+		s.Equal(uint32(1000), a.Uid, p)
+		s.Equal(uint32(1001), a.Gid, p)
+	}
+}
+
 func (s *OverlaySuite) TestReadMergeNoPendingReturnsBase() {
 	ov := s.newOverlay()
 	base := []byte("unchanged")

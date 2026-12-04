@@ -224,6 +224,19 @@ type Overlay struct {
 	mu      sync.RWMutex
 	nodes   map[string]*overlayNode // path → node (incl. tombstones)
 	nextIno uint64
+	// ownerUID/GID stamp overlay-created nodes: the SERVER-space identity the
+	// server will create them as (SetOwner). The overlay sits below the
+	// identity layer, which renders server ids for the kernel — an unset (0)
+	// owner showed new directories as nobody's, and with default_permissions
+	// the kernel refused the user's creates inside them (EACCES).
+	ownerUID, ownerGID uint32
+}
+
+// SetOwner sets the server-space uid/gid stamped on overlay-created nodes.
+func (ov *Overlay) SetOwner(uid, gid uint32) {
+	ov.mu.Lock()
+	defer ov.mu.Unlock()
+	ov.ownerUID, ov.ownerGID = uid, gid
 }
 
 // NewOverlay returns an empty, ready-to-use Overlay.
@@ -253,6 +266,8 @@ func (ov *Overlay) newFileNode(mode uint32) *overlayNode {
 	return &overlayNode{
 		ino:          ov.allocIno(),
 		mode:         mode,
+		uid:          ov.ownerUID,
+		gid:          ov.ownerGID,
 		atime:        now,
 		mtime:        now,
 		ctime:        now,
@@ -267,6 +282,8 @@ func (ov *Overlay) newDirNode(mode uint32) *overlayNode {
 	return &overlayNode{
 		ino:          ov.allocIno(),
 		mode:         mode,
+		uid:          ov.ownerUID,
+		gid:          ov.ownerGID,
 		atime:        now,
 		mtime:        now,
 		ctime:        now,
@@ -497,6 +514,8 @@ func (ov *Overlay) applySymlink(op Op) {
 	n := &overlayNode{
 		ino:          ov.allocIno(),
 		mode:         0o120777, // S_IFLNK | 0o777
+		uid:          ov.ownerUID,
+		gid:          ov.ownerGID,
 		target:       string(op.Data),
 		atime:        now,
 		mtime:        now,
