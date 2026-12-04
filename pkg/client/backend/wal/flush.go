@@ -168,6 +168,18 @@ func WithOnLoss(fn func(reason string, lostOps []Op, fe proto.FsError)) Option {
 	}
 }
 
+// WithOnFenced registers fn to be told the gen of a replay the server fenced
+// (ordered halt with ESTALE): wire it to delegation.Manager.Fenced.
+func WithOnFenced(fn func(gen uint64)) Option {
+	return func(c *Coordinator) { c.onFenced = fn }
+}
+
+// WithOnCleanClose registers fn to run when Close's final flush succeeded —
+// the client leaves with nothing pending and can release its delegations.
+func WithOnCleanClose(fn func()) Option {
+	return func(c *Coordinator) { c.onCleanClose = fn }
+}
+
 // WithCapOps sets the backpressure cap: RecordOp blocks when the WAL has more
 // than capOps pending entries, until a flush drains it below the cap.
 // 0 means no cap (default).
@@ -370,6 +382,9 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 	// Invoke the loss hook before returning the error.
 	if c.onLoss != nil {
 		c.onLoss(reason, lostOps, ack.GetFserr())
+	}
+	if ack.GetFserr() == proto.FsError_FS_ESTALE && c.onFenced != nil && len(lostOps) > 0 {
+		c.onFenced(lostOps[0].Gen)
 	}
 
 	return errors.Errorf("wal: Apply ordered halt at seq %d: %v", failedSeq, ack.GetFserr())

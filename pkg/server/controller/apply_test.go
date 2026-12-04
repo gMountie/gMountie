@@ -48,6 +48,7 @@ import (
 // ---------------------------------------------------------------------------
 
 type fakeWatermarkStore struct {
+	watermark.MemGrants
 	mu      sync.Mutex
 	records map[watermark.Key]watermark.Record
 	advLog  []advanceCall

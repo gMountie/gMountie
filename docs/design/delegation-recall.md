@@ -222,17 +222,47 @@ closes; there is nothing to batch.
   recalls for the same region so at most one recall is in flight per region, and
   late contenders queue on the in-flight handoff.
 
-Injected via `AppContext`; wired into the `ReleaseSession` reap hook so
-delegations are dropped (and their gens revoked) when a session expires or is
-revoked — i.e. when its client is gone. A server shutdown does **not** run the
-hook (`SessionManager.BeginShutdown` before the gRPC drain, then `Stop`):
-shutdown is not client death, and revoking there fenced every client's pending
-ops (`ESTALE`, discarded) once it reattached after the restart. A restart
-therefore behaves like a crash: the table is rebuilt from re-requests and the
-clients' WAL replays are deduplicated by the durable watermark. **Open gap:**
-until grants are persisted and reclaimed after a restart, another client can
-write a region while its previous holder is reconnecting, and the holder's
-replay then overwrites that write.
+Injected via `AppContext`. **Grant lifetime** — a grant belongs to the
+client's WAL identity `(principal, volume, wal_epoch)`, not to a session:
+
+- **Persisted.** Every grant-table change of a volume is saved in the watermark
+  store (`SaveGrants`, durable before the grant is returned). A restarted
+  server loads the table with every entry **dormant** (`dormantSince` = boot).
+- **Reap detaches, does not revoke.** `ReleaseSession` (grace expiry or
+  revocation: the client is gone) makes the session's entries dormant — same
+  root, same gen. A server shutdown runs no hook at all
+  (`SessionManager.BeginShutdown` before the gRPC drain, then `Stop`).
+- **Reclaim.** A returning client names its WAL identity in a **hello** on
+  every (re)opened Recall stream (`RecallAck{recall_id: 0, volume,
+  wal_epoch}`); `Arbiter.Reclaim` re-binds that identity's entries to the new
+  session. A piggybacked `DelegationRequest` and an `Apply` stream do the same,
+  so the returning holder is never a contender of its own grant and keeps its
+  gen (its pending ops stay valid). The server **answers the hello**
+  (`RecallMsg{hello_reply, held_gens}`): any grant the client holds whose gen
+  is missing was fenced while it was away and is dropped at once
+  (`Manager.Confirm`) — not at its next, failing flush. An untagged client (no
+  `wal_epoch`) never reclaims; its grants are fenced as soon as its session is
+  reaped.
+- **Contention with a dormant holder** does not recall (nobody would answer):
+  the contender waits until `dormantSince + reclaim_wait` (default 30 s,
+  bounded by the contender's RPC context; a retry waits out the rest). If the
+  holder reclaims meanwhile, the normal recall follows — its pending writes
+  land, then the contender's. Past the window, a contender of the same
+  principal that has not sent its hello yet gets `helloGrace` (10 s from first
+  being seen) — it may be the holder itself, back late with its hello in
+  flight; without this a late holder fenced itself on its first read. If not,
+  the grant is **fenced**: gen revoked
+  (persist-before-handoff), entry dropped, contender proceeds. The holder's
+  later replay is halted with `ESTALE`; the client logs the loss and drops the
+  grant (`Manager.Fenced`, which also invalidates the subtree in its cache).
+- **Clean leave.** An unmount whose final WAL flush succeeded calls
+  `RpcFs.ReleaseDelegations`: the identity's grants are released (gens
+  revoked) instead of going dormant, so the next client does not wait.
+- **Bounded.** A dormant grant nobody reclaims or contends for is fenced after
+  `dormant_ttl` (default 7 d).
+
+Grant, fence and dedup-watermark keys all use the request's authenticated
+principal (`walPrincipal`), so a reclaim or a fence always finds its grant.
 
 **Wire — `RpcFs.Recall` bidi stream:**
 

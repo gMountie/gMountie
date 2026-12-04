@@ -429,6 +429,51 @@ func (m *Manager) OnRecall(ctx context.Context, root string) error {
 	return nil
 }
 
+// Fenced drops every grant carrying gen: the server rejected a replay tagged
+// with it (ESTALE) because another session took the region over after this
+// client failed to reclaim in time. Deferring more ops under a dead gen would
+// lose them too, and cached data the grant let us trust may have been changed
+// by the new owner — so the grants go and their subtrees are invalidated,
+// exactly as after a recall. The next mutation requests a fresh grant.
+func (m *Manager) Fenced(gen uint64) {
+	if gen == 0 {
+		return
+	}
+	m.dropGrants(func(g grantState) bool { return g.gen == gen })
+}
+
+// Confirm reconciles the held grants with the server's answer to the
+// Recall-stream hello: held are the gens the server still has for this WAL
+// identity. Any grant (with a gen) missing from it was fenced while this
+// client was away — dropped and invalidated now, like Fenced.
+func (m *Manager) Confirm(held []uint64) {
+	keep := make(map[uint64]bool, len(held))
+	for _, g := range held {
+		keep[g] = true
+	}
+	m.dropGrants(func(g grantState) bool { return g.gen != 0 && !keep[g.gen] })
+}
+
+// dropGrants removes the grants matching pred and invalidates their subtrees.
+func (m *Manager) dropGrants(pred func(grantState) bool) {
+	var roots []string
+	var gens []uint64
+	m.mu.Lock()
+	for key, g := range m.grants {
+		if pred(g) {
+			roots = append(roots, g.grantedRoot)
+			gens = append(gens, g.gen)
+			delete(m.grants, key)
+		}
+	}
+	m.mu.Unlock()
+	for i, r := range roots {
+		log.Log.Warn("delegation: grant fenced by the server (another client took over); dropped",
+			zap.String("root", r), zap.Uint64("gen", gens[i]))
+		m.inv.InvalidateSubtree(r)
+	}
+}
+
 // SetRecallFlusher wires the WAL Coordinator's flush capability into the Manager.
 // It must be called before the recall goroutine starts (typically right after
 // NewCoordinator returns in the mount wiring path). Thread-safe: protected by m.mu.

@@ -67,6 +67,8 @@ func ParseConfig(v *viper.Viper) (*Config, error) {
 		"server.session.max_open_files",
 		"server.identity.executor_workers",
 		"server.delegation.policy",
+		"server.delegation.reclaim_wait",
+		"server.delegation.dormant_ttl",
 		"server.tls.cert_file",
 		"server.tls.key_file",
 		"server.tls.client_ca_file",
@@ -202,6 +204,8 @@ func NewServerConfig(v *viper.Viper) (*ServerConfig, error) {
 	v.SetDefault("server.session.idempotency_cache_size", DefaultSessionIdempotencyCacheSize)
 	v.SetDefault("server.identity.executor_workers", DefaultIdentityExecutorWorkers)
 	v.SetDefault("server.delegation.policy", DelegationPolicyOff)
+	v.SetDefault("server.delegation.reclaim_wait", DefaultDelegationReclaimWait)
+	v.SetDefault("server.delegation.dormant_ttl", DefaultDelegationDormantTTL)
 	v.SetDefault("server.tls.min_version", DefaultTLSMinVersion)
 	v.SetDefault("server.ops.addr", DefaultOpsAddr)
 	v.SetDefault("server.ops.auth.type", DefaultOpsAuthType)
@@ -232,7 +236,9 @@ func NewServerConfig(v *viper.Viper) (*ServerConfig, error) {
 		ExecutorWorkers: v.GetInt("server.identity.executor_workers"),
 	}
 	cfg.Delegation = DelegationConfig{
-		Policy: v.GetString("server.delegation.policy"),
+		Policy:      v.GetString("server.delegation.policy"),
+		ReclaimWait: v.GetDuration("server.delegation.reclaim_wait"),
+		DormantTTL:  v.GetDuration("server.delegation.dormant_ttl"),
 	}
 	cfg.SubscribeBufferSize = v.GetInt("server.subscribe_buffer_size")
 	cfg.SubscribeHeartbeatInterval = v.GetDuration("server.subscribe_heartbeat_interval")

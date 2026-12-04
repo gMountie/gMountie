@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"context"
+
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/delegation"
+	"go.gmountie.dev/gmountie/pkg/server/principal"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"go.uber.org/zap"
@@ -15,11 +18,11 @@ import (
 // arb is nil (delegation disabled) or when the path is free (or owned by
 // contender). Returns FS_EAGAIN when a recall fails/times out — the contender
 // must back off (use a fresh request_id on retry, where the op has one).
-func arbitrateContention(arb *delegation.Arbiter, sessionID, volume, path string) proto.FsError {
+func arbitrateContention(ctx context.Context, arb *delegation.Arbiter, sessionID, volume, path string) proto.FsError {
 	if arb == nil {
 		return proto.FsError_FS_OK
 	}
-	if err := arb.OnMutation(sessionID, volume, path); err != nil {
+	if err := arb.OnMutationCtx(ctx, sessionID, volume, path); err != nil {
 		log.Log.Warn("delegation recall failed; contending op rejected",
 			zap.String("volume", volume), zap.String("path", path), zap.Error(err))
 		return proto.FsError_FS_EAGAIN
@@ -30,14 +33,23 @@ func arbitrateContention(arb *delegation.Arbiter, sessionID, volume, path string
 // grantFor evaluates a piggybacked delegation request (nil-safe).
 // Returns nil when arb is nil or the request carries no root.
 //
-// principal, volume and wal_epoch must match the watermark.Key that Apply
-// derives for the same (identity, volume, epoch) stream — only then does a
-// revoked gen fence the right replay. principal/volume come from the handler's
-// BindIdentity result; wal_epoch is carried on the DelegationRequest from the
-// client's wal.db.
-func grantFor(arb *delegation.Arbiter, sessionID, principal, volume string, req *proto.DelegationRequest) *proto.DelegationGrant {
+// The grant is keyed by the WAL identity (principal, volume, wal_epoch). The
+// principal is the AUTHENTICATED principal of the request (walPrincipal) —
+// the same derivation Apply uses for its watermark/fence key and the Recall
+// hello uses to reclaim, so a fence or a reclaim always finds the grant.
+// (Handlers used to pass the bound identity's principal, which is empty on a
+// non-root server's best-effort identity path.)
+func grantFor(ctx context.Context, arb *delegation.Arbiter, sessionID, volume string, req *proto.DelegationRequest) *proto.DelegationGrant {
 	if arb == nil || req.GetRoot() == "" {
 		return nil
 	}
-	return arb.Request(sessionID, req.GetRoot(), principal, volume, req.GetWalEpoch())
+	return arb.Request(sessionID, req.GetRoot(), walPrincipal(ctx), volume, req.GetWalEpoch())
+}
+
+// walPrincipal is the principal that owns a client's WAL identity: the
+// authenticated principal of the request (basic-auth user, mTLS cert CN; ""
+// without auth). resolveSession guarantees it equals the session's principal.
+func walPrincipal(ctx context.Context) string {
+	p, _ := principal.FromContext(ctx)
+	return p
 }

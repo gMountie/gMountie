@@ -41,12 +41,31 @@ message DelegationGrant {
   uint64          gen            = 4;
 }
 
+message ReleaseDelegationsRequest {
+  string volume     = 1;
+  string wal_epoch  = 2;
+  string session_id = 3;
+}
+
+message ReleaseDelegationsReply {
+  uint32 released = 1;
+}
+
 // RecallMsg is pushed server->client on the Recall stream: "release your
 // delegation covering root; flush+invalidate, then ack." recall_id correlates
 // the ack.
+//
+// HELLO REPLY (hello_reply = true, recall_id = 0): the server's answer to the
+// client's hello — held_gens are the delegation generations the client's WAL
+// identity still holds after the reclaim. A grant the client believes it holds
+// whose gen is missing was fenced while it was away: the client must drop it
+// (and stop trusting cached data under it) instead of learning only from its
+// next failed flush.
 message RecallMsg {
-  string root      = 1;
-  uint64 recall_id = 2;
+  string          root        = 1;
+  uint64          recall_id   = 2;
+  bool            hello_reply = 3;
+  repeated uint64 held_gens   = 4;
 }
 
 // RecallAck is the client's confirmation that the recall is complete (cache
@@ -54,10 +73,19 @@ message RecallMsg {
 // holder ABORTED the recall — its flush failed — and the server must fail the
 // handoff immediately (fail-closed) instead of waiting out the recall timeout.
 // fserr carries the failure cause for diagnostics when done=false.
+//
+// HELLO: the first message the client sends on every (re)opened Recall stream
+// has recall_id = 0 and names the WAL identity behind this session (volume +
+// wal_epoch). The server re-binds that identity's delegations — dormant ones
+// left by a dead session or a server restart — to this session, so a
+// returning holder is not treated as a contender of its own grant (grant
+// reclaim).
 message RecallAck {
   uint64  recall_id = 1;
   bool    done      = 2;
   FsError fserr     = 3;
+  string  volume    = 4; // hello only
+  string  wal_epoch = 5; // hello only
 }
 
 // FileTime is an optional absolute timestamp. Field types match Attr's
@@ -474,4 +502,8 @@ service RpcFs {
   // order (dedup ≤ watermark, fence revoked gen), persists the watermark, then
   // returns ONE ApplyAck. On first failure it SendAndCloses early.
   rpc Apply (stream WalOp) returns (ApplyAck);
+  // ReleaseDelegations: a client leaving cleanly (unmount with an empty WAL)
+  // gives up the delegations of its WAL identity, so the next client does not
+  // wait reclaim_wait for a holder that will not come back.
+  rpc ReleaseDelegations (ReleaseDelegationsRequest) returns (ReleaseDelegationsReply);
 }

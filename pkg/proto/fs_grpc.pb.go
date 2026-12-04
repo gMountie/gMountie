@@ -19,25 +19,26 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	RpcFs_GetAttr_FullMethodName          = "/gmountie.RpcFs/GetAttr"
-	RpcFs_StatFs_FullMethodName           = "/gmountie.RpcFs/StatFs"
-	RpcFs_Unlink_FullMethodName           = "/gmountie.RpcFs/Unlink"
-	RpcFs_Access_FullMethodName           = "/gmountie.RpcFs/Access"
-	RpcFs_Mkdir_FullMethodName            = "/gmountie.RpcFs/Mkdir"
-	RpcFs_Rmdir_FullMethodName            = "/gmountie.RpcFs/Rmdir"
-	RpcFs_Rename_FullMethodName           = "/gmountie.RpcFs/Rename"
-	RpcFs_Readlink_FullMethodName         = "/gmountie.RpcFs/Readlink"
-	RpcFs_Symlink_FullMethodName          = "/gmountie.RpcFs/Symlink"
-	RpcFs_GetXAttr_FullMethodName         = "/gmountie.RpcFs/GetXAttr"
-	RpcFs_SetXAttr_FullMethodName         = "/gmountie.RpcFs/SetXAttr"
-	RpcFs_RemoveXAttr_FullMethodName      = "/gmountie.RpcFs/RemoveXAttr"
-	RpcFs_ListXAttr_FullMethodName        = "/gmountie.RpcFs/ListXAttr"
-	RpcFs_GetAttrIfChanged_FullMethodName = "/gmountie.RpcFs/GetAttrIfChanged"
-	RpcFs_Subscribe_FullMethodName        = "/gmountie.RpcFs/Subscribe"
-	RpcFs_SetAttr_FullMethodName          = "/gmountie.RpcFs/SetAttr"
-	RpcFs_ReadDir_FullMethodName          = "/gmountie.RpcFs/ReadDir"
-	RpcFs_Recall_FullMethodName           = "/gmountie.RpcFs/Recall"
-	RpcFs_Apply_FullMethodName            = "/gmountie.RpcFs/Apply"
+	RpcFs_GetAttr_FullMethodName            = "/gmountie.RpcFs/GetAttr"
+	RpcFs_StatFs_FullMethodName             = "/gmountie.RpcFs/StatFs"
+	RpcFs_Unlink_FullMethodName             = "/gmountie.RpcFs/Unlink"
+	RpcFs_Access_FullMethodName             = "/gmountie.RpcFs/Access"
+	RpcFs_Mkdir_FullMethodName              = "/gmountie.RpcFs/Mkdir"
+	RpcFs_Rmdir_FullMethodName              = "/gmountie.RpcFs/Rmdir"
+	RpcFs_Rename_FullMethodName             = "/gmountie.RpcFs/Rename"
+	RpcFs_Readlink_FullMethodName           = "/gmountie.RpcFs/Readlink"
+	RpcFs_Symlink_FullMethodName            = "/gmountie.RpcFs/Symlink"
+	RpcFs_GetXAttr_FullMethodName           = "/gmountie.RpcFs/GetXAttr"
+	RpcFs_SetXAttr_FullMethodName           = "/gmountie.RpcFs/SetXAttr"
+	RpcFs_RemoveXAttr_FullMethodName        = "/gmountie.RpcFs/RemoveXAttr"
+	RpcFs_ListXAttr_FullMethodName          = "/gmountie.RpcFs/ListXAttr"
+	RpcFs_GetAttrIfChanged_FullMethodName   = "/gmountie.RpcFs/GetAttrIfChanged"
+	RpcFs_Subscribe_FullMethodName          = "/gmountie.RpcFs/Subscribe"
+	RpcFs_SetAttr_FullMethodName            = "/gmountie.RpcFs/SetAttr"
+	RpcFs_ReadDir_FullMethodName            = "/gmountie.RpcFs/ReadDir"
+	RpcFs_Recall_FullMethodName             = "/gmountie.RpcFs/Recall"
+	RpcFs_Apply_FullMethodName              = "/gmountie.RpcFs/Apply"
+	RpcFs_ReleaseDelegations_FullMethodName = "/gmountie.RpcFs/ReleaseDelegations"
 )
 
 // RpcFsClient is the client API for RpcFs service.
@@ -75,6 +76,10 @@ type RpcFsClient interface {
 	// order (dedup ≤ watermark, fence revoked gen), persists the watermark, then
 	// returns ONE ApplyAck. On first failure it SendAndCloses early.
 	Apply(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[WalOp, ApplyAck], error)
+	// ReleaseDelegations: a client leaving cleanly (unmount with an empty WAL)
+	// gives up the delegations of its WAL identity, so the next client does not
+	// wait reclaim_wait for a holder that will not come back.
+	ReleaseDelegations(ctx context.Context, in *ReleaseDelegationsRequest, opts ...grpc.CallOption) (*ReleaseDelegationsReply, error)
 }
 
 type rpcFsClient struct {
@@ -299,6 +304,16 @@ func (c *rpcFsClient) Apply(ctx context.Context, opts ...grpc.CallOption) (grpc.
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type RpcFs_ApplyClient = grpc.ClientStreamingClient[WalOp, ApplyAck]
 
+func (c *rpcFsClient) ReleaseDelegations(ctx context.Context, in *ReleaseDelegationsRequest, opts ...grpc.CallOption) (*ReleaseDelegationsReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReleaseDelegationsReply)
+	err := c.cc.Invoke(ctx, RpcFs_ReleaseDelegations_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RpcFsServer is the server API for RpcFs service.
 // All implementations must embed UnimplementedRpcFsServer
 // for forward compatibility.
@@ -334,6 +349,10 @@ type RpcFsServer interface {
 	// order (dedup ≤ watermark, fence revoked gen), persists the watermark, then
 	// returns ONE ApplyAck. On first failure it SendAndCloses early.
 	Apply(grpc.ClientStreamingServer[WalOp, ApplyAck]) error
+	// ReleaseDelegations: a client leaving cleanly (unmount with an empty WAL)
+	// gives up the delegations of its WAL identity, so the next client does not
+	// wait reclaim_wait for a holder that will not come back.
+	ReleaseDelegations(context.Context, *ReleaseDelegationsRequest) (*ReleaseDelegationsReply, error)
 	mustEmbedUnimplementedRpcFsServer()
 }
 
@@ -400,6 +419,9 @@ func (UnimplementedRpcFsServer) Recall(grpc.BidiStreamingServer[RecallAck, Recal
 }
 func (UnimplementedRpcFsServer) Apply(grpc.ClientStreamingServer[WalOp, ApplyAck]) error {
 	return status.Error(codes.Unimplemented, "method Apply not implemented")
+}
+func (UnimplementedRpcFsServer) ReleaseDelegations(context.Context, *ReleaseDelegationsRequest) (*ReleaseDelegationsReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReleaseDelegations not implemented")
 }
 func (UnimplementedRpcFsServer) mustEmbedUnimplementedRpcFsServer() {}
 func (UnimplementedRpcFsServer) testEmbeddedByValue()               {}
@@ -728,6 +750,24 @@ func _RpcFs_Apply_Handler(srv interface{}, stream grpc.ServerStream) error {
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type RpcFs_ApplyServer = grpc.ClientStreamingServer[WalOp, ApplyAck]
 
+func _RpcFs_ReleaseDelegations_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseDelegationsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RpcFsServer).ReleaseDelegations(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RpcFs_ReleaseDelegations_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RpcFsServer).ReleaseDelegations(ctx, req.(*ReleaseDelegationsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RpcFs_ServiceDesc is the grpc.ServiceDesc for RpcFs service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -794,6 +834,10 @@ var RpcFs_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetAttr",
 			Handler:    _RpcFs_SetAttr_Handler,
+		},
+		{
+			MethodName: "ReleaseDelegations",
+			Handler:    _RpcFs_ReleaseDelegations_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

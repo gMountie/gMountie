@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"go.gmountie.dev/gmountie/pkg/server/principal"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 )
 
@@ -61,6 +63,7 @@ func (f recallerFunc) Recall(owner, root string) error {
 // RevokeGen calls so tests can assert handoff ordering. NextGen is per-key
 // so that per-(identity,volume) gen isolation is faithfully represented.
 type fakeStore struct {
+	watermark.MemGrants
 	mu          sync.Mutex
 	revokedKeys []watermark.Key
 	revokedGens []uint64
@@ -106,19 +109,36 @@ func (f *fakeStore) revokedKeysCopy() []watermark.Key {
 
 type ArbiterSuite struct {
 	suite.Suite
-	clock time.Time
+	clockMu sync.Mutex
+	clock   time.Time
 }
 
 func TestArbiterSuite(t *testing.T) { suite.Run(t, new(ArbiterSuite)) }
 
-func (s *ArbiterSuite) now() time.Time { return s.clock }
+func (s *ArbiterSuite) now() time.Time {
+	s.clockMu.Lock()
+	defer s.clockMu.Unlock()
+	return s.clock
+}
+
+func (s *ArbiterSuite) setClock(t time.Time) {
+	s.clockMu.Lock()
+	s.clock = t
+	s.clockMu.Unlock()
+}
+
+func (s *ArbiterSuite) advance(d time.Duration) {
+	s.clockMu.Lock()
+	s.clock = s.clock.Add(d)
+	s.clockMu.Unlock()
+}
 
 func (s *ArbiterSuite) newArbiter(r Recaller) *Arbiter {
 	return s.newArbiterWithStore(r, newFakeStore())
 }
 
 func (s *ArbiterSuite) newArbiterWithStore(r Recaller, st watermark.Store) *Arbiter {
-	s.clock = time.Unix(1000, 0)
+	s.setClock(time.Unix(1000, 0))
 	return NewArbiter(r, Config{
 		Cooldown: cooldownConfig{Base: time.Second, Max: time.Minute, Cap: 256},
 	}, s.now, st)
@@ -140,7 +160,7 @@ func (s *ArbiterSuite) TestVolumeRootGrant() {
 // grant (with a retry hint, no table entry) while another session is active.
 func (s *ArbiterSuite) TestGrantGateDeniesWithRetryHint() {
 	others := true
-	s.clock = time.Unix(1000, 0)
+	s.setClock(time.Unix(1000, 0))
 	a := NewArbiter(&fakeRecaller{}, Config{
 		Cooldown:  cooldownConfig{Base: time.Second, Max: time.Minute, Cap: 256},
 		GrantGate: func(owner, volume string) bool { return !others },
@@ -302,16 +322,148 @@ func (s *ArbiterSuite) TestCooldownBlocksImmediateRegrant() {
 	s.Positive(g.RetryAfterMs)
 }
 
-func (s *ArbiterSuite) TestReleaseSessionFreesSubtree() {
+// TestReleaseSessionLeavesGrantDormant: a reaped session's grant is not freed
+// (its WAL identity may hold un-flushed ops). A contender waits for a reclaim;
+// past reclaim_wait the grant is fenced (gen revoked) and the contender
+// proceeds — no recall is sent to the dead session.
+func (s *ArbiterSuite) TestReleaseSessionLeavesGrantDormant() {
 	fr := &fakeRecaller{}
-	a := s.newArbiter(fr)
-	a.Request("sessA", "proj", "userA", "vol", "")
+	st := newFakeStore()
+	a := s.newArbiterWithStore(fr, st)
+	g := a.Request("sessA", "proj", "userA", "vol", "epA")
+	s.Require().Equal("proj", g.GrantedRoot)
 	a.ReleaseSession("sessA")
-	// No owner now -> B's mutation recalls nothing; B can take it.
+	s.Empty(st.revokedGensCopy(), "a reap alone must not revoke")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	s.Require().ErrorIs(a.OnMutationCtx(ctx, "sessB", "vol", "proj/x"), context.DeadlineExceeded,
+		"inside reclaim_wait the contender waits")
+
+	s.advance(DefaultReclaimWait + time.Second)
 	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/x"))
-	s.Empty(fr.calls)
-	g := a.Request("sessB", "proj", "userB", "vol", "")
-	s.Equal("proj", g.GrantedRoot)
+	s.Empty(fr.calls, "no recall is sent to a dormant holder")
+	s.Equal([]uint64{g.Gen}, st.revokedGensCopy(), "the unreclaimed grant is fenced")
+	g2 := a.Request("sessB", "proj", "userB", "vol", "epB")
+	s.Equal("proj", g2.GrantedRoot)
+}
+
+// TestReclaimEndsDormantWaitThenRecalls: the holder comes back (new session,
+// same WAL identity) while a contender waits: the grant is re-bound with the
+// SAME gen and the contender recalls the new session — both writers' data
+// land in order, nothing is fenced.
+func (s *ArbiterSuite) TestReclaimEndsDormantWaitThenRecalls() {
+	fr := &fakeRecaller{}
+	st := newFakeStore()
+	a := s.newArbiterWithStore(fr, st)
+	g := a.Request("sessA", "proj", "userA", "vol", "epA")
+	a.ReleaseSession("sessA")
+
+	done := make(chan error, 1)
+	go func() { done <- a.OnMutation("sessB", "vol", "proj/x") }()
+	time.Sleep(3 * dormantPoll)
+	select {
+	case <-done:
+		s.FailNow("the contender must wait for the dormant holder")
+	default:
+	}
+	s.Equal(1, a.Reclaim("sessA2", "userA", "vol", "epA"))
+	s.Require().NoError(<-done)
+	s.Equal([]string{"sessA2:proj"}, fr.calls, "the reclaimed holder is recalled like any live holder")
+	s.Equal([]uint64{g.Gen}, st.revokedGensCopy(), "a delivered recall revokes as before")
+}
+
+// TestRequestReclaimsSameGen: a returning holder's piggybacked request gets
+// its dormant grant back with the same gen (its pending ops stay valid).
+func (s *ArbiterSuite) TestRequestReclaimsSameGen() {
+	a := s.newArbiter(&fakeRecaller{})
+	g := a.Request("sessA", "proj", "userA", "vol", "epA")
+	a.ReleaseSession("sessA")
+	g2 := a.Request("sessA2", "proj", "userA", "vol", "epA")
+	s.Equal("proj", g2.GrantedRoot)
+	s.Equal(g.Gen, g2.Gen)
+	// A different WAL identity of the same principal is a different holder.
+	g3 := a.Request("sessC", "proj", "userA", "vol", "epC")
+	s.Empty(g3.GrantedRoot)
+}
+
+// TestPersistedGrantsSurviveRestart: a new arbiter on the same store loads
+// the grants as dormant — a contender after a server restart cannot proceed
+// against the holder's un-flushed WAL without a reclaim or a fence.
+func (s *ArbiterSuite) TestPersistedGrantsSurviveRestart() {
+	fr := &fakeRecaller{}
+	st := newFakeStore()
+	a := s.newArbiterWithStore(fr, st)
+	g := a.Request("sessA", "", "userA", "vol", "epA") // "" = no request
+	s.Empty(g.GrantedRoot)
+	g = a.Request("sessA", WireVolumeRoot, "userA", "vol", "epA")
+	s.Require().Equal(WireVolumeRoot, g.GrantedRoot)
+	persisted, err := st.LoadGrants()
+	s.Require().NoError(err)
+	s.Require().Len(persisted, 1, "the grant is persisted before it is returned")
+
+	b := s.newArbiterWithStore(fr, st) // server restart
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	s.Require().ErrorIs(b.OnMutationCtx(ctx, "sessB", "vol", "any/path"), context.DeadlineExceeded)
+
+	s.Equal(1, b.Reclaim("sessA2", "userA", "vol", "epA"))
+	g2 := b.Request("sessA2", WireVolumeRoot, "userA", "vol", "epA")
+	s.Equal(g.Gen, g2.Gen, "reclaimed after the restart with the same gen")
+}
+
+// TestReturningHolderDoesNotFenceItselfAfterTheWindow: the holder comes back
+// AFTER reclaim_wait with nobody else around. Its first RPC (a read, before
+// its hello arrived) must not fence its own grant: a not-yet-introduced
+// session of the same principal gets helloGrace for its hello.
+func (s *ArbiterSuite) TestReturningHolderDoesNotFenceItselfAfterTheWindow() {
+	st := newFakeStore()
+	a := s.newArbiterWithStore(&fakeRecaller{}, st)
+	g := a.Request("sessA", WireVolumeRoot, "userA", "vol", "epA")
+	a.ReleaseSession("sessA")
+	s.advance(DefaultReclaimWait + time.Minute) // well past the window
+
+	ctx := principal.WithPrincipal(context.Background(), "userA")
+	done := make(chan error, 1)
+	go func() { done <- a.OnMutationCtx(ctx, "sessA2", "vol", "some/file") }()
+	time.Sleep(3 * dormantPoll)
+	s.Equal(1, a.Reclaim("sessA2", "userA", "vol", "epA")) // its hello arrives
+	s.Require().NoError(<-done)
+	s.Empty(st.revokedGensCopy(), "the returning holder must not fence its own grant")
+	s.Equal([]uint64{g.Gen}, a.HeldGens("userA", "vol", "epA"))
+
+	// A different principal is never the holder: it fences without waiting.
+	a.ReleaseSession("sessA2")
+	s.advance(DefaultReclaimWait + time.Minute)
+	other := principal.WithPrincipal(context.Background(), "userB")
+	s.Require().NoError(a.OnMutationCtx(other, "sessB", "vol", "x"))
+	s.Equal([]uint64{g.Gen}, st.revokedGensCopy())
+	s.Empty(a.HeldGens("userA", "vol", "epA"))
+}
+
+// TestUntaggedGrantFencedAtReap: a grant without a WAL identity can never be
+// reclaimed, so a reap fences it at once (no contender waits for nobody).
+func (s *ArbiterSuite) TestUntaggedGrantFencedAtReap() {
+	st := newFakeStore()
+	a := s.newArbiterWithStore(&fakeRecaller{}, st)
+	g := a.Request("sessA", "proj", "userA", "vol", "")
+	a.ReleaseSession("sessA")
+	s.Equal([]uint64{g.Gen}, st.revokedGensCopy())
+	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/x"))
+}
+
+// TestDormantTTLFencesUncontendedGrant: nobody contends and nobody reclaims:
+// after the dormant TTL the grant is fenced and dropped (bounded table).
+func (s *ArbiterSuite) TestDormantTTLFencesUncontendedGrant() {
+	st := newFakeStore()
+	a := s.newArbiterWithStore(&fakeRecaller{}, st)
+	g := a.Request("sessA", "proj", "userA", "vol", "epA")
+	a.ReleaseSession("sessA")
+	s.advance(DefaultDormantTTL + time.Hour)
+	s.Require().NoError(a.OnMutation("sessB", "vol", "elsewhere"))
+	s.Equal([]uint64{g.Gen}, st.revokedGensCopy())
+	persisted, _ := st.LoadGrants()
+	s.Empty(persisted)
 }
 
 func (s *ArbiterSuite) TestRecallFailurePropagates() {
@@ -335,7 +487,7 @@ func (f *fakeMetrics) CooldownTripInc()      { f.cooldowns++ }
 func (s *ArbiterSuite) TestMetricsWiredOnGrantAndRecall() {
 	fr := &fakeRecaller{}
 	fm := &fakeMetrics{}
-	s.clock = time.Unix(1000, 0)
+	s.setClock(time.Unix(1000, 0))
 	a := NewArbiter(fr, Config{
 		Cooldown: cooldownConfig{Base: time.Second, Max: time.Minute, Cap: 256},
 		Metrics:  fm,
@@ -357,16 +509,19 @@ func (s *ArbiterSuite) TestMetricsWiredOnGrantAndRecall() {
 func (s *ArbiterSuite) TestMetricsReleaseSession() {
 	fr := &fakeRecaller{}
 	fm := &fakeMetrics{}
-	s.clock = time.Unix(1000, 0)
+	s.setClock(time.Unix(1000, 0))
 	a := NewArbiter(fr, Config{
 		Cooldown: cooldownConfig{Base: time.Second, Max: time.Minute, Cap: 256},
 		Metrics:  fm,
 	}, s.now, newFakeStore())
 
-	a.Request("sessA", "proj", "userA", "vol", "")
+	a.Request("sessA", "proj", "userA", "vol", "epA")
 	fm.grantsActive = nil // reset after grant observation
 	a.ReleaseSession("sessA")
-	s.Equal([]int{0}, fm.grantsActive, "ReleaseSession must emit GrantsActiveSet(0)")
+	s.Empty(fm.grantsActive, "a dormant grant is still a grant")
+	s.advance(DefaultReclaimWait + time.Second)
+	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/x"))
+	s.Equal([]int{0}, fm.grantsActive, "fencing the dormant grant emits GrantsActiveSet(0)")
 }
 
 func (s *ArbiterSuite) TestOnMutationFastPathWithoutGrants() {
@@ -569,50 +724,29 @@ func (s *ArbiterSuite) TestConcurrentContendersCoalesceFailure() {
 // Task 6: gen-fencing tests
 // ---------------------------------------------------------------------------
 
-// TestReleaseSessionRevokesHeldGens is the death-path test: when a session is
-// reaped (machine death + grace expiry), every held delegation gen must be
-// durably revoked so that a replayed WAL from the dead holder (PR #119 reclaim)
-// is fenced in Apply and cannot clobber the new owner.
-func (s *ArbiterSuite) TestReleaseSessionRevokesHeldGens() {
+// TestReleaseSessionDefersRevocationToContention is the death-path test: a
+// reaped holder's gens are NOT revoked at reap time (it may only be cut off),
+// but are revoked — durably, before the contender proceeds — once a
+// contender's wait for a reclaim runs out, so a late replay from the dead
+// holder is fenced and cannot clobber the new owner.
+func (s *ArbiterSuite) TestReleaseSessionDefersRevocationToContention() {
 	fr := &fakeRecaller{}
 	st := newFakeStore()
 	a := s.newArbiterWithStore(fr, st)
 
-	// sessA holds two delegations with distinct gens on distinct volumes.
-	g1 := a.Request("sessA", "dir1", "alice", "vol1", "")
+	g1 := a.Request("sessA", "dir1", "alice", "vol1", "epA")
 	s.Require().NotEmpty(g1.GrantedRoot)
-	gen1 := g1.Gen
-
-	g2 := a.Request("sessA", "dir2", "alice", "vol2", "")
+	g2 := a.Request("sessA", "dir2", "alice", "vol2", "epA")
 	s.Require().NotEmpty(g2.GrantedRoot)
-	gen2 := g2.Gen
 
-	// Simulate session reap (machine death + grace expiry path).
 	a.ReleaseSession("sessA")
+	s.Empty(st.revokedGensCopy(), "nothing revoked at reap time")
 
-	// Both gens must have been revoked.
-	revs := st.revokedGensCopy()
-	s.Require().Len(revs, 2, "both gens must be revoked on session reap")
-
-	// Order is not guaranteed — check by set membership.
-	revokedSet := make(map[uint64]bool, len(revs))
-	for _, g := range revs {
-		revokedSet[g] = true
-	}
-	s.True(revokedSet[gen1], "gen1 must be revoked")
-	s.True(revokedSet[gen2], "gen2 must be revoked")
-
-	// Fence keys must be {principal, volume}, not session IDs.
-	keySet := make(map[watermark.Key]bool, len(st.revokedKeys))
-	for _, k := range st.revokedKeys {
-		keySet[k] = true
-	}
-	s.True(keySet[watermark.Key{Identity: "alice", Volume: "vol1"}])
-	s.True(keySet[watermark.Key{Identity: "alice", Volume: "vol2"}])
-
-	// After reap, B can freely take the delegations (no recall needed).
-	s.Require().NoError(a.OnMutation("sessB", "vol1", "dir1/x"))
-	s.Empty(fr.calls, "no recall should fire — sessA no longer owns dir1")
+	s.advance(DefaultReclaimWait + time.Second)
+	s.Require().NoError(a.OnMutation("sessB", "vol1", "dir1/f"))
+	s.Equal([]uint64{g1.Gen}, st.revokedGensCopy(), "only the contended grant is fenced")
+	s.Require().NoError(a.OnMutation("sessB", "vol2", "dir2/f"))
+	s.ElementsMatch([]uint64{g1.Gen, g2.Gen}, st.revokedGensCopy())
 }
 
 // TestGenMonotoneAndReturnedInGrant verifies that each grant receives a
@@ -652,7 +786,7 @@ func (s *ArbiterSuite) TestGenDeniedGrantDoesNotAdvanceCounter() {
 	// Advance clock past cooldown and verify the next granted gen is
 	// sequential with the first (no gap from the denied attempt).
 	// Use the same principal+volume so we stay on the same per-key counter.
-	s.clock = s.clock.Add(time.Hour)
+	s.advance(time.Hour)
 	g2 := a.Request("sessB", "proj", "userA", "vol", "")
 	s.Require().NotEmpty(g2.GrantedRoot)
 	s.Equal(uint64(2), g2.Gen, "second successful grant must be gen 2 (denied didn't consume a slot)")
@@ -768,27 +902,26 @@ func (s *ArbiterSuite) TestArbiterUsesDurableGens() {
 	s.Equal(uint64(7), g2.Gen, "subsequent grants must be strictly increasing")
 }
 
-// TestDeathPathRevokeGenErrorIsLogged verifies that a RevokeGen failure on
-// the ReleaseSession path is not silently swallowed — the error path must
-// reach the logger. We test this by injecting a store that returns an error
-// from RevokeGen and asserting the arbiter does not panic and completes (the
-// log call itself is a best-effort side-effect; correctness = no silent drop).
-// The session cleanup must still complete despite the error (best-effort).
-func (s *ArbiterSuite) TestDeathPathRevokeGenErrorIsLogged() {
+// TestDormantFenceRevokeErrorFailsClosed: if revoking an unreclaimed dormant
+// grant's gen fails, the contender must NOT proceed (fail closed: the handler
+// maps the error to EAGAIN) and the grant is kept.
+func (s *ArbiterSuite) TestDormantFenceRevokeErrorFailsClosed() {
 	fr := &fakeRecaller{}
 	st := &erroringRevokeStore{inner: newFakeStore()}
 	a := s.newArbiterWithStore(fr, st)
 
-	g := a.Request("sessA", "dir1", "userA", "vol", "")
+	g := a.Request("sessA", "dir1", "userA", "vol", "epA")
 	s.Require().NotEmpty(g.GrantedRoot)
-
-	// ReleaseSession must not panic and must complete; the gen will fail to
-	// revoke but cleanup proceeds (best-effort, logged).
 	s.NotPanics(func() { a.ReleaseSession("sessA") })
+	s.advance(DefaultReclaimWait + time.Second)
+	s.Require().Error(a.OnMutation("sessB", "vol", "dir1/f"))
+	g2 := a.Request("sessB", "dir1", "userB", "vol", "")
+	s.Empty(g2.GrantedRoot, "the unfenced grant still holds the region")
 }
 
 // erroringRevokeStore wraps a fakeStore and returns an error from RevokeGen.
 type erroringRevokeStore struct {
+	watermark.MemGrants
 	inner *fakeStore
 }
 

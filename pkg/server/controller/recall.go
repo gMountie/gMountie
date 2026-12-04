@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"sync"
+
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,12 +38,40 @@ func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
 	if err != nil {
 		return err
 	}
-	release := r.recalls.Register(sess.ID(), stream.Send)
+	// gRPC forbids concurrent Send on one stream: recalls (the registry) and
+	// the hello reply (below) both go through this serialized send.
+	var sendMu sync.Mutex
+	send := func(m *proto.RecallMsg) error {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		return stream.Send(m)
+	}
+	release := r.recalls.Register(sess.ID(), send)
 	defer release()
 	for {
 		ack, err := stream.Recv()
 		if err != nil {
 			return err // EOF / cancel -> defer release() deregisters
+		}
+		if ack.GetRecallId() == 0 {
+			// Hello: the WAL identity behind this session. Re-bind its grants
+			// (dormant after a reap or a server restart) to this session so the
+			// returning holder is not a contender of its own grant. Reclaim only
+			// matches grants of this session's own principal.
+			if ack.GetWalEpoch() != "" && r.arbiter != nil {
+				p := walPrincipal(stream.Context())
+				r.arbiter.Reclaim(sess.ID(), p, ack.GetVolume(), ack.GetWalEpoch())
+				// Tell the client which of its grants survived, so it drops
+				// the ones fenced while it was away right now — not at its
+				// next (failed) flush.
+				if err := send(&proto.RecallMsg{
+					HelloReply: true,
+					HeldGens:   r.arbiter.HeldGens(p, ack.GetVolume(), ack.GetWalEpoch()),
+				}); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		r.recalls.Ack(sess.ID(), ack.RecallId, ack.GetDone(), ack.GetFserr())
 	}

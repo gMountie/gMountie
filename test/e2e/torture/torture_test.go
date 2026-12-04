@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,7 +68,7 @@ type env struct {
 	src    string
 	volume string
 	first  mount
-	// applies counts Apply streams the server served — evidence that
+	// applies counts Apply streams the server accepted — evidence that
 	// deferred (write-cached) ops were actually flushed through the WAL.
 	applies atomic.Int64
 }
@@ -77,10 +78,11 @@ func (s *TortureSuite) newEnv(policy string, extra ...utils.TestOptions) *env {
 	const vol = "torture"
 	e := &env{src: src, volume: vol}
 	countApply := func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if strings.HasSuffix(info.FullMethod, "/Apply") {
-			e.applies.Add(1)
+		err := handler(srv, ss)
+		if err == nil && strings.HasSuffix(info.FullMethod, "/Apply") {
+			e.applies.Add(1) // only streams the server accepted (not e.g. stale-session refusals)
 		}
-		return handler(srv, ss)
+		return err
 	}
 	opts := append([]utils.TestOptions{
 		utils.WithServerStreamInterceptors(countApply),
@@ -286,6 +288,127 @@ func (s *TortureSuite) TestServerCrashRestartWAL() {
 
 func (s *TortureSuite) TestServerGracefulRestartWAL() {
 	s.testRestart((*utils.AppTestingContext).RestartServerGraceful)
+}
+
+// restartHolderSetup: A (via the proxy) is alone on the volume and holds the
+// grant with a deferred write to the returned file; then A is cut off and the
+// server crash-restarts. Returns the file name.
+func (s *TortureSuite) restartHolderSetup(e *env) string {
+	r := s.Require()
+	var name string
+	for i := 0; i < 50 && name == ""; i++ {
+		n := fmt.Sprintf("f%d", i)
+		r.NoError(os.WriteFile(filepath.Join(e.first.root, n), []byte("from A"), 0o644))
+		if _, err := os.Stat(filepath.Join(e.src, n)); os.IsNotExist(err) {
+			name = n
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.NotEmpty(name, "A never got a grant (no write was deferred)")
+	e.ctx.Proxy().Sever()
+	r.NoError(e.ctx.RestartServerCrash())
+	return name
+}
+
+// mountDirect mounts a second client that bypasses the proxy.
+func (s *TortureSuite) mountDirect(e *env) (root string, unmount func() error) {
+	r := s.Require()
+	cache := s.cacheCfg()
+	sib, err := e.ctx.NewSiblingClientDirect(&cache)
+	r.NoError(err)
+	v, err := utils.NewTestVolumeWithExistingSrc(e.volume, e.src)
+	r.NoError(err)
+	r.NoError(sib.SingleVolumeMounter.Mount(e.volume, v.GetMountPath()))
+	return v.GetMountPath(), func() error {
+		defer func() { _ = sib.Close() }()
+		return sib.SingleVolumeMounter.Unmount(e.volume)
+	}
+}
+
+// TestRestartContenderNotClobbered: A holds the volume grant with a deferred
+// write when the server restarts and stays away past reclaim_wait; B writes
+// the same file. A's grant is fenced, so its later replay is rejected (loud
+// loss) instead of overwriting B's newer write.
+func (s *TortureSuite) TestRestartContenderNotClobbered() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
+		utils.WithDelegationReclaimWait(2*time.Second))
+	r := s.Require()
+	restarted := time.Now()
+	name := s.restartHolderSetup(e)
+
+	bRoot, unmountB := s.mountDirect(e)
+	r.NoError(os.WriteFile(filepath.Join(bRoot, name), []byte("from B, later"), 0o644))
+	s.GreaterOrEqual(time.Since(restarted), 2*time.Second, "B must wait reclaim_wait for the absent holder first")
+	r.NoError(unmountB())
+	got, err := os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err)
+	r.Equal("from B, later", string(got))
+
+	e.ctx.Proxy().Restore()
+	// No flush is driven here: A must learn of the fence from the server's
+	// answer to its Recall-stream hello, drop the grant and see B's data.
+	s.Eventually(func() bool {
+		b, err := os.ReadFile(filepath.Join(e.first.root, name))
+		return err == nil && string(b) == "from B, later"
+	}, 15*time.Second, 200*time.Millisecond, "A must drop its fenced grant on reconnect and see B's write")
+	_ = e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]) // reports the discarded ops
+	got, err = os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err)
+	s.Equal("from B, later", string(got), "A's pre-restart write replayed over B's later one")
+}
+
+// TestRestartHolderReclaimsWithinWindow mirrors the above: A comes back
+// within reclaim_wait while B waits. A reclaims its grant (same gen), B's
+// contention recalls A, A's pending write lands, then B's — nothing lost.
+func (s *TortureSuite) TestRestartHolderReclaimsWithinWindow() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
+		utils.WithDelegationReclaimWait(time.Minute))
+	r := s.Require()
+	name := s.restartHolderSetup(e)
+
+	bRoot, unmountB := s.mountDirect(e)
+	bDone := make(chan error, 1)
+	go func() { bDone <- os.WriteFile(filepath.Join(bRoot, "from-b"), []byte("B"), 0o644) }()
+	time.Sleep(500 * time.Millisecond)
+	select {
+	case err := <-bDone:
+		r.FailNow("B did not wait for the dormant holder", "%v", err)
+	default:
+	}
+	e.ctx.Proxy().Restore() // A returns inside the window
+	select {
+	case err := <-bDone:
+		r.NoError(err)
+	case <-time.After(15 * time.Second):
+		r.FailNow("B still blocked after A reclaimed")
+	}
+	got, err := os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err, "A's pending write must be flushed by the recall before B proceeds")
+	s.Equal("from A", string(got))
+	r.NoError(unmountB())
+	r.NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	got, err = os.ReadFile(filepath.Join(e.src, "from-b"))
+	r.NoError(err)
+	s.Equal("B", string(got))
+}
+
+// TestRestartHolderReturnsAfterWindowKeepsItsWrites: nobody else touches the
+// volume; A comes back only after reclaim_wait. Its first operations (before
+// its Recall-stream hello reached the server) must not fence its own grant —
+// its deferred write lands.
+func (s *TortureSuite) TestRestartHolderReturnsAfterWindowKeepsItsWrites() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
+		utils.WithDelegationReclaimWait(time.Second))
+	r := s.Require()
+	name := s.restartHolderSetup(e)
+	time.Sleep(2 * time.Second) // past the window, nobody contends
+
+	e.ctx.Proxy().Restore()
+	_, _ = os.Stat(filepath.Join(e.first.root, "never-cached")) // a first read RPC
+	r.NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	got, err := os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err, "the returning holder's deferred write must not be fenced")
+	s.Equal("from A", string(got))
 }
 
 func TestTortureSuite(t *testing.T) {

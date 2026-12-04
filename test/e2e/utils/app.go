@@ -216,6 +216,17 @@ func WithDelegationPolicy(policy string) TestOptions {
 	}
 }
 
+// WithDelegationReclaimWait sets server.delegation.reclaim_wait: how long a
+// contender waits for an absent holder to reclaim its grant before fencing it.
+func WithDelegationReclaimWait(d time.Duration) TestOptions {
+	return func(c *AppTestingContext) {
+		if c.cfg.Server == nil {
+			return
+		}
+		c.cfg.Server.Delegation.ReclaimWait = d
+	}
+}
+
 // WithSessionGracePeriod overrides the server-side session grace period — how
 // long a disconnected session (fds + idempotency cache) is retained before the
 // reaper releases it. Resilience tests set a short grace (e.g. 200ms) so a drop
@@ -869,6 +880,21 @@ func (c *AppTestingContext) GetEndpoint() string {
 // Only bufconn transport is supported for siblings today; TCP-transport
 // contexts share a listener address, which can be used directly.
 func (c *AppTestingContext) NewSiblingClient(cacheCfg *clientConfig.CacheConfig) (*client.AppContext, error) {
+	return c.newSiblingClient(c.client.GetEndpoint(), cacheCfg)
+}
+
+// NewSiblingClientDirect is NewSiblingClient, except that with WithProxy the
+// sibling dials the server's listener directly instead of the proxy — so
+// Proxy().Sever() cuts off only the main client. Without a proxy it is
+// NewSiblingClient.
+func (c *AppTestingContext) NewSiblingClientDirect(cacheCfg *clientConfig.CacheConfig) (*client.AppContext, error) {
+	if c.proxy == nil || c.tcpListener == nil {
+		return c.NewSiblingClient(cacheCfg)
+	}
+	return c.newSiblingClient("passthrough:///"+c.tcpListener.Addr().String(), cacheCfg)
+}
+
+func (c *AppTestingContext) newSiblingClient(endpoint string, cacheCfg *clientConfig.CacheConfig) (*client.AppContext, error) {
 	if cacheCfg == nil {
 		cacheCfg = &clientConfig.CacheConfig{Enabled: false}
 	}
@@ -887,7 +913,7 @@ func (c *AppTestingContext) NewSiblingClient(cacheCfg *clientConfig.CacheConfig)
 	}
 	// TCP transport: no extra dialer needed; the existing dial target
 	// (passthrough:///host:port) routes correctly to the live listener.
-	siblingClient, err := grpcClient.NewClient(c.client.GetEndpoint(), siblingOpts...)
+	siblingClient, err := grpcClient.NewClient(endpoint, siblingOpts...)
 	if err != nil {
 		return nil, errors.Wrap(err, "sibling gRPC client")
 	}

@@ -470,8 +470,10 @@ func resolveCertPaths(cfg config.TLSConfig) (certPath, keyPath string) {
 // arbiter with its grant table) for cfg's policy over the durable store wm.
 func newDelegation(cfg *config.Config, bus io.EventBus, wm watermark.Store, m *metrics.Metrics) (*delegation.RecallRegistry, *delegation.Arbiter) {
 	dcfg := delegation.Config{
-		Cooldown: delegation.CooldownConfigDefault(),
-		Metrics:  &delegationMetricsAdapter{m: m},
+		Cooldown:    delegation.CooldownConfigDefault(),
+		Metrics:     &delegationMetricsAdapter{m: m},
+		ReclaimWait: cfg.Server.Delegation.ReclaimWait,
+		DormantTTL:  cfg.Server.Delegation.DormantTTL,
 	}
 	if cfg.Server.Delegation.Policy == config.DelegationPolicyExclusive {
 		// Single writer: grant only while no OTHER session is subscribed to

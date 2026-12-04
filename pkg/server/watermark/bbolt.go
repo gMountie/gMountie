@@ -8,7 +8,10 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-var bucketWM = []byte("wm")
+var (
+	bucketWM     = []byte("wm")
+	bucketGrants = []byte("grants") // volume → JSON []Grant (table order)
+)
 
 type bboltStore struct {
 	db *bolt.DB
@@ -24,7 +27,10 @@ func OpenBBolt(path string) (Store, error) {
 		return nil, errors.Wrap(err, "open watermark bbolt")
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		_, e := tx.CreateBucketIfNotExists(bucketWM)
+		if _, e := tx.CreateBucketIfNotExists(bucketWM); e != nil {
+			return e
+		}
+		_, e := tx.CreateBucketIfNotExists(bucketGrants)
 		return e
 	}); err != nil {
 		_ = db.Close()
@@ -134,6 +140,37 @@ func (s *bboltStore) NextGen(k Key) (uint64, error) {
 		return 0, errors.Wrap(err, "NextGen watermark")
 	}
 	return next, nil
+}
+
+// SaveGrants durably replaces volume's persisted grant list.
+func (s *bboltStore) SaveGrants(volume string, grants []Grant) error {
+	return errors.Wrap(s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketGrants)
+		if len(grants) == 0 {
+			return b.Delete([]byte(volume))
+		}
+		v, err := json.Marshal(grants)
+		if err != nil {
+			return errors.Wrap(err, "marshal grants")
+		}
+		return b.Put([]byte(volume), v)
+	}), "SaveGrants")
+}
+
+// LoadGrants returns all persisted grants (per volume, in table order).
+func (s *bboltStore) LoadGrants() ([]Grant, error) {
+	var out []Grant
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketGrants).ForEach(func(_, v []byte) error {
+			var gs []Grant
+			if err := json.Unmarshal(v, &gs); err != nil {
+				return errors.Wrap(err, "unmarshal grants")
+			}
+			out = append(out, gs...)
+			return nil
+		})
+	})
+	return out, errors.Wrap(err, "LoadGrants")
 }
 
 // Close closes the underlying bbolt database.

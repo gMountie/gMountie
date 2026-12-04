@@ -69,6 +69,7 @@ import (
 // It mirrors the fakeWatermarkStore used in apply_test.go but is exported so
 // the e2e harness can inject it via WithServerAppContextOption.
 type memWatermarkStore struct {
+	watermark.MemGrants
 	mu      sync.Mutex
 	records map[watermark.Key]watermark.Record
 }
@@ -553,11 +554,11 @@ func (s *WalE2ESuite) TestReplayDedup() {
 	//
 	// Simulate "the server already committed seqs ≤ W for THIS client's epoch" by
 	// seeding the watermark under the client's own key, then replay an op whose
-	// seq is ≤ W and prove it is skipped (not re-applied). passthrough resolves
-	// caller nil → Identity{} → Principal="", so Identity is "".
+	// seq is ≤ W and prove it is skipped (not re-applied). The key's identity
+	// is the authenticated principal of the client (basic auth: "user").
 	epoch := cs.coord.Epoch()
 	r.NotEmpty(epoch, "client must mint a wal-epoch")
-	wmKey := watermark.Key{Identity: "", Volume: volName, Epoch: epoch}
+	wmKey := watermark.Key{Identity: "user", Volume: volName, Epoch: epoch}
 	const seeded uint64 = 5
 	r.NoError(wm.Advance(wmKey, seeded), "seed server watermark for the client's epoch")
 

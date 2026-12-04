@@ -91,6 +91,12 @@ type Coordinator struct {
 	// including a recall-window flush — FlushForRecall routes through Flush and
 	// does not get its own label), "gen-fenced", "wal-unreadable".
 	onLoss func(reason string, lostOps []Op, fe proto.FsError)
+	// onFenced, when set, is told the gen of a replay the server fenced
+	// (ESTALE) — the client must stop deferring under that dead grant.
+	onFenced func(gen uint64)
+	// onCleanClose, when set, runs at the end of a Close whose final flush
+	// succeeded (nothing left pending): the WAL identity is leaving cleanly.
+	onCleanClose func()
 
 	// onFlushed, if set, is called with the flushed ops in processAck just before
 	// the overlay is cleared for them. The Layer wires it to invalidate the inner
@@ -492,5 +498,8 @@ func (c *Coordinator) Close() error {
 	}
 
 	closeErr := c.log.Close()
+	if flushErr == nil && c.onCleanClose != nil {
+		c.onCleanClose()
+	}
 	return stderrors.Join(flushErr, closeErr)
 }

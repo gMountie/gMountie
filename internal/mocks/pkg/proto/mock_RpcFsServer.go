@@ -674,6 +674,74 @@ func (_c *MockRpcFsServer_Recall_Call) RunAndReturn(run func(bidiStreamingServer
 	return _c
 }
 
+// ReleaseDelegations provides a mock function for the type MockRpcFsServer
+func (_mock *MockRpcFsServer) ReleaseDelegations(context1 context.Context, releaseDelegationsRequest *proto.ReleaseDelegationsRequest) (*proto.ReleaseDelegationsReply, error) {
+	ret := _mock.Called(context1, releaseDelegationsRequest)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReleaseDelegations")
+	}
+
+	var r0 *proto.ReleaseDelegationsReply
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.ReleaseDelegationsRequest) (*proto.ReleaseDelegationsReply, error)); ok {
+		return returnFunc(context1, releaseDelegationsRequest)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.ReleaseDelegationsRequest) *proto.ReleaseDelegationsReply); ok {
+		r0 = returnFunc(context1, releaseDelegationsRequest)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*proto.ReleaseDelegationsReply)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *proto.ReleaseDelegationsRequest) error); ok {
+		r1 = returnFunc(context1, releaseDelegationsRequest)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRpcFsServer_ReleaseDelegations_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReleaseDelegations'
+type MockRpcFsServer_ReleaseDelegations_Call struct {
+	*mock.Call
+}
+
+// ReleaseDelegations is a helper method to define mock.On call
+//   - context1 context.Context
+//   - releaseDelegationsRequest *proto.ReleaseDelegationsRequest
+func (_e *MockRpcFsServer_Expecter) ReleaseDelegations(context1 interface{}, releaseDelegationsRequest interface{}) *MockRpcFsServer_ReleaseDelegations_Call {
+	return &MockRpcFsServer_ReleaseDelegations_Call{Call: _e.mock.On("ReleaseDelegations", context1, releaseDelegationsRequest)}
+}
+
+func (_c *MockRpcFsServer_ReleaseDelegations_Call) Run(run func(context1 context.Context, releaseDelegationsRequest *proto.ReleaseDelegationsRequest)) *MockRpcFsServer_ReleaseDelegations_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *proto.ReleaseDelegationsRequest
+		if args[1] != nil {
+			arg1 = args[1].(*proto.ReleaseDelegationsRequest)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRpcFsServer_ReleaseDelegations_Call) Return(releaseDelegationsReply *proto.ReleaseDelegationsReply, err error) *MockRpcFsServer_ReleaseDelegations_Call {
+	_c.Call.Return(releaseDelegationsReply, err)
+	return _c
+}
+
+func (_c *MockRpcFsServer_ReleaseDelegations_Call) RunAndReturn(run func(context1 context.Context, releaseDelegationsRequest *proto.ReleaseDelegationsRequest) (*proto.ReleaseDelegationsReply, error)) *MockRpcFsServer_ReleaseDelegations_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RemoveXAttr provides a mock function for the type MockRpcFsServer
 func (_mock *MockRpcFsServer) RemoveXAttr(context1 context.Context, removeXAttrRequest *proto.RemoveXAttrRequest) (*proto.RemoveXAttrReply, error) {
 	ret := _mock.Called(context1, removeXAttrRequest)
