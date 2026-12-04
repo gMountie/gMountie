@@ -23,7 +23,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 
 ### Testing
 
-- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios, including write caching, run in CI.
+- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI except the write-caching server-restart ones (`GMOUNTIE_TORTURE_WAL_RESTART=1`), which still fail intermittently: occasionally deferred ops are missing on the server after a graceful restart, and rarely a rename returns EIO after a crash restart. A rare (~1 in 140) two-client `EISDIR` remains in the cache scenario (a window between a push invalidation and the kernel dentry notify).
 
 ## [v0.29.0-alpha.1] — 2026-12-03
 

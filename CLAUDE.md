@@ -22,7 +22,7 @@ CLI / server (root Taskfile):
 
 Run a single test: `go test -v -run TestName ./pkg/server/service/...` (Task has no single-test target).
 
-E2E tests live in `test/e2e/` and spin up a real server + FUSE mount in-process (see `test/e2e/utils`). The `fs/` suite includes fio-based benchmarks and requires `fio` installed. `GMOUNTIE_CHATTER_MEASURE=1` enables the RPC-chatter measurement suite in `test/e2e/fs/copy_chatter_test.go` (cp / npm install / re-walk RPC counts) — use it to check metadata-RPC regressions. Identity-enforcement tests in `pkg/server/io` and `pkg/server/service` only run as root (CI job `test-root`). `test/e2e/torture` is a model-checked random-op torture harness (one/two mounts, server restarts); failures print a seed — replay with `GMOUNTIE_TORTURE_SEED=<seed>`, scale with `GMOUNTIE_TORTURE_OPS=<n>`.
+E2E tests live in `test/e2e/` and spin up a real server + FUSE mount in-process (see `test/e2e/utils`). The `fs/` suite includes fio-based benchmarks and requires `fio` installed. `GMOUNTIE_CHATTER_MEASURE=1` enables the RPC-chatter measurement suite in `test/e2e/fs/copy_chatter_test.go` (cp / npm install / re-walk RPC counts) — use it to check metadata-RPC regressions. Identity-enforcement tests in `pkg/server/io` and `pkg/server/service` only run as root (CI job `test-root`). `test/e2e/torture` is a model-checked random-op torture harness (one/two mounts, server restarts); failures print a seed — replay with `GMOUNTIE_TORTURE_SEED=<seed>`, scale with `GMOUNTIE_TORTURE_OPS=<n>`; the server-restart write-caching scenarios need `GMOUNTIE_TORTURE_WAL_RESTART=1` (known intermittent failures).
 
 ## Architecture
 
