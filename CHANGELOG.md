@@ -2,7 +2,7 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
-## Unreleased
+## [v0.30.0-alpha.1] — 2026-12-05
 
 ### Fixes — write caching (found dogfooding v0.30.0-alpha.0 over a 40 ms link)
 
@@ -10,8 +10,9 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 - **An unmount could leave the last deferred writes unflushed** — and the next mount then lost them. Two causes: the unmount returned (and the CLI exited) while the final flush was still running in another goroutine; and writes drained from the kernel's late file releases arrived after the final flush's snapshot. The final flush now runs to an empty log before the delegation is released, and every unmount path waits for it and reports its error.
 - **A holder whose Recall stream dropped was fenced at once** when another client showed up — even while it was still alive (e.g. finishing that final flush), discarding its writes. An unreachable holder now gets `server.delegation.reclaim_wait` to flush, release or reconnect, like a disconnected one.
 - **Faster:** the kernel's `security.capability` probe before each write to a deferred file is answered locally (it cost one round trip per file).
+- **A fenced client's writes are kept, not discarded.** When another client takes a volume over while a write-caching client is away (asleep, offline past `reclaim_wait`), the absent client's un-flushed writes still must not be applied — but they now go to its quarantine (`gmountie wal status`, reason `fenced`) with their data instead of being thrown away, so non-conflicting work can be recovered.
 
-Measured (3000 files / 526 directories, `tar x`, 40 ms RTT): 580 s without write caching → **87 s** with it (6.7×), all data on the server 1.5 s after `tar` returned; a server `kill -9` mid-extract and a 90 s client freeze lost nothing.
+Measured (3000 files / 526 directories, `tar x`, 40 ms RTT): 580 s without write caching → **87 s** with it (6.7×), all data on the server 1.5 s after `tar` returned; a server `kill -9` mid-extract, a 90 s client freeze, and a laptop-sleep emulation (process frozen + link dropped past session grace and `reclaim_wait`) lost nothing — the sleeping client reclaimed its grant on wake; with a second client writing meanwhile, the second client's data won and the sleeper's writes were quarantined.
 
 ## [v0.30.0-alpha.0] — 2026-12-04
 

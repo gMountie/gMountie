@@ -441,6 +441,21 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 		}
 	}
 
+	// Fenced (ESTALE): another client took the region over while we were
+	// away, so these ops must not be applied — but they are the user's data:
+	// keep them in the quarantine (recoverable via `gmountie wal status`)
+	// instead of discarding them, and drop the dead grant.
+	if c.quarantine != nil && ack.GetFserr() == proto.FsError_FS_ESTALE {
+		gen, qerr := c.quarantineFenced(reason, committed, failedSeq)
+		if qerr == nil {
+			if c.onFenced != nil {
+				c.onFenced(gen)
+			}
+			return errQuarantined
+		}
+		log.Log.Error("wal: quarantining fenced ops failed; discarding them instead", zap.Error(qerr))
+	}
+
 	// Ordered halt: ops at/after failedSeq are lost (discarded, not re-sent).
 	// committed ops were successfully applied.
 	var lostOps []Op
@@ -851,4 +866,65 @@ func (c *Coordinator) quarantineRefused(reason string, committed, failedSeq uint
 		zap.String("volume", c.cfg.volume), zap.String("reason", reason), zap.String("fserr", fe.String()),
 		zap.Int("ops", len(entries)), zap.Strings("paths", paths), zap.String("quarantine_file", c.quarantine.path))
 	return nil
+}
+
+// quarantineFenced handles a fence (ESTALE ordered halt at failedSeq): every
+// op still in the log that was recorded under the fenced grant's gen — the
+// refused one and those queued behind it — moves to the quarantine with
+// reason "fenced"; ops under any other (newer) grant stay queued. Returns the
+// fenced gen. Atomic with RecordOp (recordMu), like commitFlushed.
+func (c *Coordinator) quarantineFenced(reason string, committed, failedSeq uint64) (uint64, error) {
+	c.recordMu.Lock()
+	defer c.recordMu.Unlock()
+	if committed > 0 {
+		if err := c.log.Truncate(committed); err != nil {
+			return 0, err
+		}
+	}
+	ops, err := c.log.Replay(0)
+	if err != nil {
+		return 0, err
+	}
+	var gen uint64
+	found := false
+	for _, op := range ops {
+		if op.Seq == failedSeq {
+			gen, found = op.Gen, true
+			break
+		}
+	}
+	if !found {
+		return 0, errors.Errorf("fenced op seq %d not in the log", failedSeq)
+	}
+	now := time.Now()
+	var entries []QuarantinedOp
+	var seqs []uint64
+	for _, op := range ops {
+		if op.Seq < failedSeq || op.Gen != gen {
+			continue
+		}
+		entries = append(entries, QuarantinedOp{Op: op, Reason: "fenced", FsError: proto.FsError_FS_ESTALE.String(), At: now})
+		seqs = append(seqs, op.Seq)
+	}
+	if err := c.quarantine.Add(entries); err != nil {
+		return 0, err
+	}
+	if err := c.log.Delete(seqs); err != nil {
+		return 0, err
+	}
+	if remaining, err := c.log.Replay(0); err != nil {
+		c.overlay.DropSubtree("")
+	} else {
+		c.overlay.Reset(remaining)
+	}
+	c.watermark.Store(committed)
+	c.capCond.Broadcast()
+	files := map[string]bool{}
+	for _, e := range entries {
+		files[e.Op.Path] = true
+	}
+	log.Log.Error("wal: another client took over this volume while this one was away; its un-flushed writes were NOT applied and are QUARANTINED (kept) — inspect or recover them with `gmountie wal status`",
+		zap.String("volume", c.cfg.volume), zap.String("reason", reason), zap.Uint64("gen", gen),
+		zap.Int("ops", len(entries)), zap.Int("paths", len(files)), zap.String("quarantine_file", c.quarantine.path))
+	return gen, nil
 }

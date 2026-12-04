@@ -37,7 +37,7 @@ func (s *WalCmdSuite) TestStatusListsAndClearsQuarantine() {
 		return out.String()
 	}
 	out := run()
-	s.Contains(out, "1 write(s) for vol")
+	s.Contains(out, "1 write(s) for vol were not applied")
 	s.Contains(out, "write")
 	s.Contains(out, "d/f")
 	s.Contains(out, "FS_ENOENT")
