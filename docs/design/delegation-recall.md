@@ -1,14 +1,22 @@
 # Write Delegation and Recall
 
-**Status:** **Experimental, off by default** — the server side is gated by `server.delegation.policy` (`off` | `exclusive` | `subtree`, default `off`; `exclusive` grants only to a sole writer — refused while another session is subscribed to the volume) and the client side by `wal.enabled` (default `false`). Not yet recommended: known issues remain around long disconnects, server restarts and multiple writers (see the [roadmap](../roadmap.md)). A supported single-writer mode is in progress.
-Phase 1 (delegation + recall coherence layer) shipped (2026-06-23). Phase 2 (WAL + deferred writes) shipped (2026-06-24). Handoff-correctness hardening shipped (2026-07-02). Read-path recall, transient-halt retry, and RecallAck abort signalling shipped (2026-07-03).
-**Last updated:** 2026-07-03
+**Status:** **Experimental, off by default** — the server side is gated by `server.delegation.policy` (`off` | `exclusive` | `subtree`, default `off`) and the client side by `wal.enabled` (default `false`). `exclusive` — the single-writer mode, §10 — is the one being made supportable; `subtree` (multi-writer) stays experimental.
+Phase 1 (delegation + recall coherence layer) shipped (2026-06-23). Phase 2 (WAL + deferred writes) shipped (2026-06-24). Handoff-correctness hardening shipped (2026-07-02). Read-path recall, transient-halt retry, and RecallAck abort signalling shipped (2026-07-03). Single-writer mode: policies (#212), torture harness (#213–#215), grant lifetime (#216), bounded resources (#217) shipped (2026-12).
+**Last updated:** 2026-12-04
 
 This document covers gMountie's write-delegation and recall system: how clients
 can hold a write-delegation over a subtree, how the server arbitrates grants and
 forces a coherent handoff on contention, and how Phase 2 (the WAL) extends that
-machinery to batch writes across files. The access-mode lease model previously
-recorded in [rwo-wal.md](rwo-wal.md) §2 is superseded by this document.
+machinery to batch writes across files. §10 records the 2026-12 single-writer
+mode: the policy split, grant lifetime and the resource bounds.
+
+An earlier design used a volume-wide read-write-once (RWO) *lease* taken at
+mount time. It was replaced by delegation + recall because a lease held for a
+mount's lifetime turns every other client — even a reader — into an error or a
+wait, and leaks on a holder that vanishes. A grant here is acquired lazily by
+writing, held only while nobody else needs the region, and released by recall
+the moment someone does; the `exclusive` policy (§10) is "whole volume, but
+recallable", never a lock.
 
 ---
 
@@ -207,7 +215,7 @@ closes; there is nothing to batch.
 
 ### 6.2 Components
 
-**Server — `pkg/server/delegation/`** (all in-memory soft state):
+**Server — `pkg/server/delegation/`** (in memory; the grant table is also persisted in the watermark store — see Grant lifetime below):
 
 - **Delegation table** — delegated-root → `{session, identity, gen}`; path-trie
   indexed for containment and prefix lookup. The table is scoped per volume:
@@ -659,17 +667,20 @@ the same fail-closed barrier).
 |---|---|---|
 | `fsync`/`fdatasync` | Durable before return, always | Durable before return, always — genuinely true now for transport-backed handles with a pending WAL tail too, not only synthetic handles (§7.5) |
 | Remote contention | Recall flushes → coherent, no loss | Recall flushes WAL prefix → coherent, no loss |
-| Client process dies, machine lives | No deferred data; close already durable | Boot-epoch reclaim + gen-fence replays WAL from seq 0 via server-dedup → zero loss |
-| Machine death or partition > grace | No deferred data; no loss | Bounded dirty WAL window lost — same as local-FS power loss |
+| Client process dies, machine lives | No deferred data; close already durable | The next mount replays wal.db (bounded batches) and reclaims its grants (same gen); server-side dedup skips what already landed → zero loss |
+| Client cut off / asleep, nobody else writes | No deferred data; no loss | Grant stays dormant (up to `dormant_ttl`, 7 d); on return the client reclaims it and flushes → zero loss |
+| Client cut off, another client writes the region | No deferred data; no loss | The newcomer waits `reclaim_wait` (30 s) for a reclaim, then fences the absent holder: the holder's un-flushed ops are rejected on replay and logged as data loss — never a silent overwrite of the newer data |
+| Server restart (graceful or crash) | No deferred data; no loss | Grant table persisted; holders reclaim on reconnect (hello) → zero loss |
+| Machine death (never comes back) | No deferred data; no loss | Its un-flushed WAL is lost — same as local-FS power loss; its grant is fenced on contention or after `dormant_ttl` |
 
 ---
 
 ## 9. What this intentionally does not do
 
-- **Volume-level exclusion (RWO).** Rejected: a single writer locking the whole
-  volume conflicts with the "mount anywhere, multi-client" identity. The
-  delegation + recall model is "RWO, fixed": exclusive over one subtree, enforced
-  by recall on contention.
+- **Volume-level locking (RWO lease).** Rejected: a single writer *locking*
+  the whole volume conflicts with the "mount anywhere, multi-client" identity.
+  The `exclusive` policy grants the whole volume, but only while nobody else is
+  mounted, and gives it up by recall the moment someone shows up.
 - **Per-file delegation.** One grant per file = one RTT per file on acquisition;
   the RTT problem is not solved. Per-file delegation may return as a refinement
   for isolated contention on individual existing files.
@@ -680,3 +691,92 @@ the same fail-closed barrier).
 - **Multi-replica HA for the watermark store.** Designed-for via the
   `WatermarkStore` interface and `WithWatermarkStore` option seam; an embedder
   supplies a shared impl, the OSS default (bbolt) is single-node.
+
+---
+
+## 10. Single-writer mode (2026-12)
+
+### 10.1 Why
+
+After Phase 2 the open defects clustered around one root cause — **grant
+lifetime was tied to the server session, not to the client's WAL** — plus
+unbounded resource use: a disconnect past the grace period or any server
+restart revoked the holder's gen (its later flushes fenced, its cache still
+trusting the dead grant); the grant table lived only in memory (a crash let a
+second writer proceed with no recall, and the old holder's replay later
+overwrote it); startup replay was one unbounded Apply stream (server OOM); no
+caps, no flush deadlines.
+
+The realistic use case is **one writer** — a laptop or workstation mounting a
+home server over the internet — with occasional read-only or rarely-writing
+peers. It needs the WAN metadata win and must be correct across sleep,
+disconnects and server restarts; fine-grained multi-writer coherence is kept
+for later, not removed.
+
+### 10.2 Policies
+
+One wire protocol and one client WAL; the server's grant policy is pluggable:
+
+```
+server.delegation.policy: off | exclusive | subtree     (default: off)
+client wal.enabled:       false | true                  (default: false)
+```
+
+- **off** — no grants, no arbitration on any RPC, no watermark DB; `Apply`
+  and `Recall` are refused (`FailedPrecondition`) and WAL clients write
+  through.
+- **exclusive** — whole-volume grants (wire root `.`) to a **sole** writer:
+  refused while another session is subscribed to the volume (every mount
+  holds one Subscribe stream; writers are counted per mount, not per
+  principal). A newcomer's first RPC recalls the holder through the normal
+  arbitration path.
+- **subtree** — the per-subtree arbitration of §§2–7, experimental, still
+  compiled in and covered by the unit tests and the torture harness.
+
+### 10.3 Grant lifetime
+
+A grant belongs to the client's **WAL identity** `(principal, volume,
+wal_epoch)`; see "Grant lifetime" in §6.2 for the mechanics — persisted
+table, dormant on reap, reclaim by hello / request / Apply, contention waits
+`reclaim_wait` then fences, clean unmount releases, `dormant_ttl` bound.
+Deviations from the approved design: no `reclaim_gen` / `reclaimed` wire
+fields (`wal_epoch` already identifies one `wal.db`); the client's
+"unconfirmed" state is replaced by the server's answer to the hello (`held_gens`)
+plus a 10 s hello grace for a not-yet-introduced session of the holder's
+principal.
+
+### 10.4 Bounded resources
+
+- `wal.max_pending_ops` (10000) / `wal.max_pending_bytes` (64 MiB): at the
+  cap a write waits for a drain flush and fails `EIO` after
+  `wal.flush_timeout` (60 s). It does **not** fall back to a synchronous op:
+  that could reach the server ahead of the same path's older pending ops,
+  which would then overwrite it on replay.
+- Startup replay and every flush go through bounded Apply batches; background
+  flushes are bounded by `flush_timeout`; the log tracks pending ops / bytes /
+  last seq instead of being scanned per fsync, tick or write.
+- The server chart requires `statePersistence.enabled` with a policy set.
+- **Open:** a *permanent* Apply failure still discards the failed tail (logged
+  as data loss). The plan is to poison the affected subtree instead — keep the
+  queued ops, go synchronous there, surface them via `gmountie wal status` —
+  before `wal.enabled` is recommended.
+
+### 10.5 Proof gate
+
+`test/e2e/torture` is the release gate: seeded random op streams on one or two
+real FUSE mounts, checked against an in-memory model (every mount's view, the
+peer's convergence after every op, the server's disk at the end), plus server
+crash / graceful restarts and the reclaim scenarios (holder returns inside /
+after the window, contender while the holder is away). All scenarios run in CI;
+failures print a replayable seed. It found — and these PRs fixed — stale-cache
+races in the default-on cache, overlay read-your-own-writes bugs, a shutdown
+that revoked every client's gen, and the stale-session recovery bugs behind
+most "server restart" failures.
+
+### 10.6 Owner decisions (2026-12-03)
+
+1. `reclaim_wait` = 30 s, `dormant_ttl` = 7 d (configurable).
+2. Writers are counted per mount (session), not per principal: two mounts by
+   the same user are two writers — the second triggers a recall.
+3. `subtree` stays compiled in, gated by the policy, and keeps running in CI
+   and the torture harness.
