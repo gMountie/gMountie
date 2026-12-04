@@ -94,7 +94,23 @@ type DelegationConfig struct {
 	//   - "subtree": per-subtree grants that coexist across clients, with
 	//     recall on contention (experimental multi-writer mode).
 	Policy string `mapstructure:"policy" validate:"oneof=off exclusive subtree"`
+	// ReclaimWait: after a write-caching client's session goes away (it was
+	// cut off, or the server restarted), how long another client that wants
+	// its region waits for it to come back and reclaim its delegation before
+	// the server fences it — the absent client's un-flushed writes are then
+	// rejected (loudly) when it replays them, instead of overwriting the
+	// newcomer's.
+	ReclaimWait time.Duration `mapstructure:"reclaim_wait" validate:"gte=0"`
+	// DormantTTL: how long a delegation nobody reclaims and nobody contends
+	// for is kept before it is fenced and dropped.
+	DormantTTL time.Duration `mapstructure:"dormant_ttl" validate:"gte=0"`
 }
+
+// Defaults for DelegationConfig (spec decisions 2026-12-03).
+const (
+	DefaultDelegationReclaimWait = 30 * time.Second
+	DefaultDelegationDormantTTL  = 7 * 24 * time.Hour
+)
 
 // IdentityConfig controls the identity-enforcement machinery shared by all
 // volumes.

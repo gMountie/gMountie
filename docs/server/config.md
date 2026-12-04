@@ -133,6 +133,8 @@ The `server.delegation` block controls the server side of client write caching
 | Option  | Type   | Default | Description |
 |---------|--------|---------|-------------|
 | policy  | string | off     | `off`: no write delegations; the watermark DB is not opened and the `Apply`/`Recall` RPCs are refused, so WAL-enabled clients write through. `exclusive`: grant only to a **sole** writer — refused while another mount is attached to the volume; a newcomer recalls the holder. `subtree`: experimental multi-writer mode — per-subtree grants with recall on contention. |
+| reclaim_wait | duration | 30s | After a write-caching client loses its session (cut off, crashed, or the server restarted), how long another client that wants its region waits for it to come back. If it returns, it reclaims its delegation and is recalled normally (its pending writes land first); if not, its delegation is fenced and its un-flushed writes are rejected — loudly, on the client — when it eventually replays them. |
+| dormant_ttl | duration | 168h | How long a delegation that nobody reclaims and nobody contends for is kept before it is fenced. |
 
 `exclusive` detects other mounts by their cache-invalidation (Subscribe)
 stream, which every mount opens unless its cache or `cache.subscribe_enabled`
@@ -141,7 +143,8 @@ protected: its first contending operation recalls the holder.
 
 Write caching is experimental; leave `policy: off` unless you are testing it.
 With `exclusive` or `subtree`, keep the server state directory (`watermark.db`)
-on persistent storage.
+on persistent storage: it also holds the grant table, so a restarted server
+still knows which client holds un-flushed writes for which region.
 
 ```yaml
 server:

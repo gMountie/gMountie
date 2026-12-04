@@ -290,17 +290,11 @@ func (s *TortureSuite) TestServerGracefulRestartWAL() {
 	s.testRestart((*utils.AppTestingContext).RestartServerGraceful)
 }
 
-// TestRestartContenderNotClobbered: A holds the volume grant with a deferred
-// write when the server restarts; while A is still cut off, B writes the same
-// file and flushes it. A's later replay must not overwrite B's newer write —
-// B either waits for A to reclaim and flush first, or A's stale ops are
-// fenced (loudly). Before grant reclaim, the replay silently won.
-func (s *TortureSuite) TestRestartContenderNotClobbered() {
-	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy())
+// restartHolderSetup: A (via the proxy) is alone on the volume and holds the
+// grant with a deferred write to the returned file; then A is cut off and the
+// server crash-restarts. Returns the file name.
+func (s *TortureSuite) restartHolderSetup(e *env) string {
 	r := s.Require()
-
-	// A alone on the volume: write until one is deferred (the grant is
-	// requested on A's first mutations).
 	var name string
 	for i := 0; i < 50 && name == ""; i++ {
 		n := fmt.Sprintf("f%d", i)
@@ -311,41 +305,93 @@ func (s *TortureSuite) TestRestartContenderNotClobbered() {
 		time.Sleep(20 * time.Millisecond)
 	}
 	r.NotEmpty(name, "A never got a grant (no write was deferred)")
-
 	e.ctx.Proxy().Sever()
 	r.NoError(e.ctx.RestartServerCrash())
+	return name
+}
 
+// mountDirect mounts a second client that bypasses the proxy.
+func (s *TortureSuite) mountDirect(e *env) (root string, unmount func() error) {
+	r := s.Require()
 	cache := s.cacheCfg()
 	sib, err := e.ctx.NewSiblingClientDirect(&cache)
 	r.NoError(err)
 	v, err := utils.NewTestVolumeWithExistingSrc(e.volume, e.src)
 	r.NoError(err)
 	r.NoError(sib.SingleVolumeMounter.Mount(e.volume, v.GetMountPath()))
-	r.NoError(os.WriteFile(filepath.Join(v.GetMountPath(), name), []byte("from B, later"), 0o644))
-	r.NoError(sib.SingleVolumeMounter.Unmount(e.volume)) // B's write is on the server
-	_ = sib.Close()
+	return v.GetMountPath(), func() error {
+		defer func() { _ = sib.Close() }()
+		return sib.SingleVolumeMounter.Unmount(e.volume)
+	}
+}
+
+// TestRestartContenderNotClobbered: A holds the volume grant with a deferred
+// write when the server restarts and stays away past reclaim_wait; B writes
+// the same file. A's grant is fenced, so its later replay is rejected (loud
+// loss) instead of overwriting B's newer write.
+func (s *TortureSuite) TestRestartContenderNotClobbered() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
+		utils.WithDelegationReclaimWait(2*time.Second))
+	r := s.Require()
+	name := s.restartHolderSetup(e)
+
+	bRoot, unmountB := s.mountDirect(e)
+	start := time.Now()
+	r.NoError(os.WriteFile(filepath.Join(bRoot, name), []byte("from B, later"), 0o644))
+	s.GreaterOrEqual(time.Since(start), time.Second, "B must wait for the absent holder first")
+	r.NoError(unmountB())
 	got, err := os.ReadFile(filepath.Join(e.src, name))
 	r.NoError(err)
 	r.Equal("from B, later", string(got))
 
-	// A reconnects; drive its flush (fsync) until the server accepted an Apply
-	// stream from it — otherwise the replay never happens and the check below
-	// passes vacuously (the ops would wait in wal.db for the next mount).
 	e.ctx.Proxy().Restore()
-	before := e.applies.Load()
-	r.Eventually(func() bool {
-		f, err := os.OpenFile(filepath.Join(e.first.root, name), os.O_RDONLY, 0)
-		if err != nil {
-			return false
+	s.Eventually(func() bool { // A's replay is fenced; its view converges on B's data
+		if f, err := os.OpenFile(filepath.Join(e.first.root, name), os.O_RDONLY, 0); err == nil {
+			_ = f.Sync() // drive A's flush (else the 30s interval)
+			_ = f.Close()
 		}
-		_ = f.Sync()
-		_ = f.Close()
-		return e.applies.Load() > before
-	}, 30*time.Second, 200*time.Millisecond, "A never flushed after reconnecting")
-	r.NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+		b, err := os.ReadFile(filepath.Join(e.first.root, name))
+		return err == nil && string(b) == "from B, later"
+	}, 30*time.Second, 200*time.Millisecond, "A must drop its fenced grant and see B's write")
+	_ = e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]) // reports the discarded ops
 	got, err = os.ReadFile(filepath.Join(e.src, name))
 	r.NoError(err)
 	s.Equal("from B, later", string(got), "A's pre-restart write replayed over B's later one")
+}
+
+// TestRestartHolderReclaimsWithinWindow mirrors the above: A comes back
+// within reclaim_wait while B waits. A reclaims its grant (same gen), B's
+// contention recalls A, A's pending write lands, then B's — nothing lost.
+func (s *TortureSuite) TestRestartHolderReclaimsWithinWindow() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy(),
+		utils.WithDelegationReclaimWait(20*time.Second))
+	r := s.Require()
+	name := s.restartHolderSetup(e)
+
+	bRoot, unmountB := s.mountDirect(e)
+	bDone := make(chan error, 1)
+	go func() { bDone <- os.WriteFile(filepath.Join(bRoot, "from-b"), []byte("B"), 0o644) }()
+	time.Sleep(500 * time.Millisecond)
+	select {
+	case err := <-bDone:
+		r.FailNow("B did not wait for the dormant holder", "%v", err)
+	default:
+	}
+	e.ctx.Proxy().Restore() // A returns inside the window
+	select {
+	case err := <-bDone:
+		r.NoError(err)
+	case <-time.After(15 * time.Second):
+		r.FailNow("B still blocked after A reclaimed")
+	}
+	got, err := os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err, "A's pending write must be flushed by the recall before B proceeds")
+	s.Equal("from A", string(got))
+	r.NoError(unmountB())
+	r.NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	got, err = os.ReadFile(filepath.Join(e.src, "from-b"))
+	r.NoError(err)
+	s.Equal("B", string(got))
 }
 
 func TestTortureSuite(t *testing.T) {

@@ -59,6 +59,9 @@ func (s *SingleVolumeMounterTestSuite) SetupTest() {
 	// exits the loop.
 	mockFsClient.EXPECT().Recall(mock.Anything, mock.Anything).
 		Return(nil, errors.New("test: recall not available")).Maybe()
+	// A WAL mount that closes cleanly releases its delegations.
+	mockFsClient.EXPECT().ReleaseDelegations(mock.Anything, mock.Anything).
+		Return(&proto.ReleaseDelegationsReply{}, nil).Maybe()
 	// Mount path negotiates the FUSE frame ceiling via Version.Get; return
 	// the default frame size so the configured MaxWriteBytes is preserved.
 	mockVersionClient.EXPECT().Get(mock.Anything, mock.Anything).Return(&proto.VersionReply{

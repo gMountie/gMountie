@@ -138,7 +138,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			// wal-epoch (carried on every WalOp): a fresh wal.db gets its own seq
 			// space and is never dedup-skipped against a prior epoch's watermark.
 			// All ops in one Apply stream share one epoch (one client wal.db).
-			wmKey = watermark.Key{Identity: id.Principal, Volume: vol, Epoch: op.GetWalEpoch()}
+			wmKey = watermark.Key{Identity: walPrincipal(ctx), Volume: vol, Epoch: op.GetWalEpoch()}
 
 			// Load the durable watermark once. committed starts at the
 			// persisted value so Advance at EOF is always monotone (a
@@ -152,6 +152,14 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			committed = rec.Watermark
 			revokedGens = rec.RevokedGens
 			keyResolved = true
+			// A replay is its WAL identity speaking: reclaim that identity's
+			// dormant grants for this session before arbitrating the ops, so a
+			// returning holder is not a contender of its own grant (its ops
+			// carry the same gen). A revoked gen's grant is no longer in the
+			// table, so a fenced replay reclaims nothing (and is halted below).
+			if r.arbiter != nil {
+				r.arbiter.Reclaim(sessionID, wmKey.Identity, vol, op.GetWalEpoch())
+			}
 		}
 
 		seq := op.Seq
@@ -190,7 +198,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		// else, or ops recorded in a recall race. FS_EAGAIN is a TRANSIENT
 		// ordered halt: the committed prefix is acked, the failed tail stays
 		// in the client's WAL for retry (it is NOT a data-loss discard).
-		if st := arbitrateApplyOp(r.arbiter, sessionID, wmKey.Volume, op); st != proto.FsError_FS_OK {
+		if st := arbitrateApplyOp(ctx, r.arbiter, sessionID, wmKey.Volume, op); st != proto.FsError_FS_OK {
 			return sendAck(seq, st)
 		}
 
@@ -520,18 +528,18 @@ func walOpVolumeCaller(op *proto.WalOp) (string, *proto.Caller) {
 // table, scoped to the stream's volume (the caller passes wmKey.Volume — the
 // volume the whole Apply stream is keyed on). Rename arbitrates both
 // endpoints (same as the unary handler).
-func arbitrateApplyOp(arb *delegation.Arbiter, sessionID, volume string, op *proto.WalOp) proto.FsError {
+func arbitrateApplyOp(ctx context.Context, arb *delegation.Arbiter, sessionID, volume string, op *proto.WalOp) proto.FsError {
 	if v, ok := op.Op.(*proto.WalOp_Rename); ok {
-		if st := arbitrateContention(arb, sessionID, volume, v.Rename.GetOldName()); st != proto.FsError_FS_OK {
+		if st := arbitrateContention(ctx, arb, sessionID, volume, v.Rename.GetOldName()); st != proto.FsError_FS_OK {
 			return st
 		}
-		return arbitrateContention(arb, sessionID, volume, v.Rename.GetNewName())
+		return arbitrateContention(ctx, arb, sessionID, volume, v.Rename.GetNewName())
 	}
 	_, path := walOpKindPath(op)
 	if path == "" {
 		return proto.FsError_FS_OK // ReleaseOp marker
 	}
-	return arbitrateContention(arb, sessionID, volume, path)
+	return arbitrateContention(ctx, arb, sessionID, volume, path)
 }
 
 // isRevokedGen reports whether gen appears in the revoked set.

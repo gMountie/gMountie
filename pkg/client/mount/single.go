@@ -225,6 +225,20 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 				}),
 				wal.WithVolume(volume),
 				wal.WithCaller(mountCaller),
+				wal.WithOnFenced(delMgr.Fenced),
+				// Clean unmount (final flush succeeded): release this WAL
+				// identity's grants so the next client does not wait
+				// reclaim_wait for us. Best-effort: if it fails, the grants
+				// just go dormant as after a crash.
+				wal.WithOnCleanClose(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					if _, err := m.client.Fs().ReleaseDelegations(ctx, &proto.ReleaseDelegationsRequest{
+						Volume: volume, WalEpoch: walLog.Epoch(), SessionId: m.client.SessionID(),
+					}); err != nil && status.Code(err) != codes.FailedPrecondition {
+						log.Log.Debug("releasing delegations on unmount failed; they go dormant", zap.Error(err))
+					}
+				}),
 			)
 
 			// SetMetrics BEFORE the coordinator can Flush or Replay (the global
@@ -420,6 +434,10 @@ func (m *SingleVolumeMounterImpl) startRecallGoroutine(mgr *delegation.Manager, 
 // from startRecallGoroutine so tests can drive it directly (same package,
 // no FUSE required). It reconnects with exponential backoff (1s → 30s) and
 // exits when ctx is cancelled.
+// recallMaxBackoff caps the Recall-stream reopen backoff (well under the
+// server's reclaim_wait, default 30s).
+const recallMaxBackoff = 5 * time.Second
+
 func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delegation.Manager, volume string) {
 	backoff := time.Second
 	writeCachingOffLogged := false
@@ -429,6 +447,12 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 			// Reset backoff on a successful stream open so that after a
 			// server restart the goroutine doesn't stay pinned at the max.
 			backoff = time.Second
+			// Hello: name the WAL identity behind this session, so the server
+			// re-binds this client's grants (dormant after a reconnect or a
+			// server restart) to the current session — grant reclaim.
+			if ep := mgr.WalEpoch(); ep != "" {
+				_ = stream.Send(&proto.RecallAck{RecallId: 0, Volume: volume, WalEpoch: ep})
+			}
 			for {
 				msg, rerr := stream.Recv()
 				if rerr != nil {
@@ -478,10 +502,13 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 			return
 		case <-time.After(backoff):
 		}
-		if backoff < 30*time.Second {
+		// Reopen promptly: the hello on the new stream is what reclaims this
+		// client's grants after a server restart, within reclaim_wait. (A
+		// server with write caching off set a 30s backoff above; keep it.)
+		if backoff < recallMaxBackoff {
 			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
+			if backoff > recallMaxBackoff {
+				backoff = recallMaxBackoff
 			}
 		}
 	}

@@ -216,6 +216,17 @@ func WithDelegationPolicy(policy string) TestOptions {
 	}
 }
 
+// WithDelegationReclaimWait sets server.delegation.reclaim_wait: how long a
+// contender waits for an absent holder to reclaim its grant before fencing it.
+func WithDelegationReclaimWait(d time.Duration) TestOptions {
+	return func(c *AppTestingContext) {
+		if c.cfg.Server == nil {
+			return
+		}
+		c.cfg.Server.Delegation.ReclaimWait = d
+	}
+}
+
 // WithSessionGracePeriod overrides the server-side session grace period — how
 // long a disconnected session (fds + idempotency cache) is retained before the
 // reaper releases it. Resilience tests set a short grace (e.g. 200ms) so a drop

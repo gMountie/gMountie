@@ -7,6 +7,7 @@ package delegation
 import (
 	"sort"
 	"strings"
+	"time"
 )
 
 // contains reports whether root a contains path b (a==b, b under a/, or a=="").
@@ -24,7 +25,15 @@ type entry struct {
 	volume    string // volume name (for fence key = {principal,volume,epoch})
 	epoch     string // client wal-epoch (namespaces gen/fence per wal.db)
 	gen       uint64 // delegation generation (monotone per {principal,volume,epoch}; 0 = untagged)
+	// dormantSince is non-zero while no live session holds the entry: its
+	// session was reaped, or the server restarted (loaded from the persisted
+	// table). A dormant entry still owns its root: a contender waits up to
+	// reclaim_wait (from dormantSince) for the WAL identity to come back and
+	// reclaim it, else fences its gen and takes over.
+	dormantSince time.Time
 }
+
+func (e entry) dormant() bool { return !e.dormantSince.IsZero() }
 
 // delegationTable is the containment index, scoped per volume: containment
 // (ownership lookup, grant deny/carve/absorb) only ever considers entries on
@@ -90,6 +99,91 @@ func (t *delegationTable) grant(owner, root, principal, volume, epoch string, ge
 	t.entries = kept
 	sort.Strings(excluded)
 	return root, excluded, true
+}
+
+// entryFor returns the entry whose root contains path on volume, if any.
+func (t *delegationTable) entryFor(volume, path string) (entry, bool) {
+	for _, e := range t.entries {
+		if e.volume == volume && contains(e.root, path) {
+			return e, true
+		}
+	}
+	return entry{}, false
+}
+
+// detachOwner marks every entry of owner dormant (its session is gone) and
+// returns them. The entries keep their roots and gens.
+func (t *delegationTable) detachOwner(owner string, now time.Time) []entry {
+	var out []entry
+	for i := range t.entries {
+		if t.entries[i].owner == owner {
+			t.entries[i].owner = ""
+			t.entries[i].dormantSince = now
+			out = append(out, t.entries[i])
+		}
+	}
+	return out
+}
+
+// rebind hands every entry of the WAL identity (principal, volume, epoch) —
+// dormant, or still bound to an older session of the same client — to owner,
+// and returns how many changed. The identity, not the session, holds the data.
+func (t *delegationTable) rebind(principal, volume, epoch, owner string) int {
+	if epoch == "" {
+		return 0 // untagged client: no WAL identity to reclaim by
+	}
+	n := 0
+	for i := range t.entries {
+		e := &t.entries[i]
+		if e.volume == volume && e.principal == principal && e.epoch == epoch && (e.owner != owner || e.dormant()) {
+			e.owner = owner
+			e.dormantSince = time.Time{}
+			n++
+		}
+	}
+	return n
+}
+
+// foreignWithin returns the roots on volume strictly inside root that belong
+// to someone other than owner (the carve-outs of owner's grant at root).
+func (t *delegationTable) foreignWithin(volume, root, owner string) []string {
+	var out []string
+	for _, e := range t.entries {
+		if e.volume == volume && e.owner != owner && e.root != root && contains(root, e.root) {
+			out = append(out, e.root)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// volumeEntries returns volume's entries in table order (for persistence).
+func (t *delegationTable) volumeEntries(volume string) []entry {
+	var out []entry
+	for _, e := range t.entries {
+		if e.volume == volume {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// expiredDormant removes and returns dormant entries older than ttl.
+func (t *delegationTable) expiredDormant(now time.Time, ttl time.Duration) []entry {
+	if ttl <= 0 {
+		return nil
+	}
+	var out []entry
+	kept := t.entries[:0]
+	for _, e := range t.entries {
+		if e.dormant() && now.Sub(e.dormantSince) > ttl {
+			out = append(out, e)
+		} else {
+			kept = append(kept, e)
+		}
+	}
+	t.entries = kept
+	return out
 }
 
 // entryForRoot returns the entry with exactly this (volume, root), if any.

@@ -43,6 +43,16 @@ func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
 		if err != nil {
 			return err // EOF / cancel -> defer release() deregisters
 		}
+		if ack.GetRecallId() == 0 {
+			// Hello: the WAL identity behind this session. Re-bind its grants
+			// (dormant after a reap or a server restart) to this session so the
+			// returning holder is not a contender of its own grant. Reclaim only
+			// matches grants of this session's own principal.
+			if ack.GetWalEpoch() != "" && r.arbiter != nil {
+				r.arbiter.Reclaim(sess.ID(), walPrincipal(stream.Context()), ack.GetVolume(), ack.GetWalEpoch())
+			}
+			continue
+		}
 		r.recalls.Ack(sess.ID(), ack.RecallId, ack.GetDone(), ack.GetFserr())
 	}
 }

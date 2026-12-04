@@ -38,5 +38,24 @@ type Store interface {
 	// greater than any gen ever issued for k, across server restarts.
 	// gen=0 is never returned (GenHi starts at 0, first call returns 1).
 	NextGen(k Key) (uint64, error)
+	// SaveGrants durably replaces the persisted delegation table of volume
+	// with grants (in table order; empty removes it) before return — the
+	// grant table survives a server restart so a contender can never proceed
+	// against a holder's un-flushed WAL without reclaim or a fence.
+	SaveGrants(volume string, grants []Grant) error
+	// LoadGrants returns every persisted grant, grouped per volume in table
+	// order.
+	LoadGrants() ([]Grant, error)
 	Close() error
+}
+
+// Grant is one persisted delegation-table entry. The session that held it is
+// not persisted: after a restart every grant is dormant until its WAL identity
+// (Principal, Volume, Epoch) reclaims it.
+type Grant struct {
+	Volume    string
+	Root      string
+	Principal string
+	Epoch     string
+	Gen       uint64
 }

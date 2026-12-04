@@ -11,7 +11,7 @@ import (
 )
 
 // fakeWMStore is a minimal in-memory watermark.Store for option-seam tests.
-type fakeWMStore struct{}
+type fakeWMStore struct{ watermark.MemGrants }
 
 func (f *fakeWMStore) Get(_ watermark.Key) (watermark.Record, error) { return watermark.Record{}, nil }
 func (f *fakeWMStore) Advance(_ watermark.Key, _ uint64) error       { return nil }
