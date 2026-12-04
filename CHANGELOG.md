@@ -2,7 +2,9 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
-## Unreleased
+## [v0.30.0-alpha.0] — 2026-12-04
+
+**Upgrade servers before clients** (wire changes: `Aborted` for unknown sessions, Recall-stream hello, `ReleaseDelegations`), and unmount write-caching clients before upgrading a server that has a delegation policy set.
 
 ### ⚠ Breaking changes
 
