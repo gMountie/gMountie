@@ -25,6 +25,8 @@ import (
 	"github.com/puzpuzpuz/xsync/v3"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // mappingModeSquash is the WhoAmI mapping_mode value (matching the server's
@@ -403,6 +405,7 @@ func (m *SingleVolumeMounterImpl) startRecallGoroutine(mgr *delegation.Manager, 
 // exits when ctx is cancelled.
 func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delegation.Manager, volume string) {
 	backoff := time.Second
+	writeCachingOffLogged := false
 	for ctx.Err() == nil {
 		stream, err := m.client.Fs().Recall(ctx, waitForReady())
 		if err == nil {
@@ -412,6 +415,18 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 			for {
 				msg, rerr := stream.Recv()
 				if rerr != nil {
+					if status.Code(rerr) == codes.FailedPrecondition {
+						// The server runs with server.delegation.policy=off: it
+						// issues no grants, so the WAL writes through. Keep
+						// retrying at the capped backoff (the server may be
+						// reconfigured and restarted) but say so only once.
+						if !writeCachingOffLogged {
+							log.Log.Info("server has write caching disabled; WAL will write through",
+								zap.String("volume", volume))
+							writeCachingOffLogged = true
+						}
+						backoff = 30 * time.Second
+					}
 					break
 				}
 				if err := mgr.OnRecall(ctx, msg.GetRoot()); err != nil {

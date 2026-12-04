@@ -14,6 +14,24 @@ import (
 
 type EventBusSuite struct{ suite.Suite }
 
+// TestHasOtherSubscribers backs the "exclusive" delegation gate: only a
+// subscriber from a DIFFERENT session on the SAME volume counts.
+func (s *EventBusSuite) TestHasOtherSubscribers() {
+	bus := io.NewLocalEventBus(io.EventBusOptions{})
+	defer bus.Close()
+	s.False(bus.HasOtherSubscribers("vol", "me"))
+	_, _, cancelMine := bus.Subscribe("vol", "me")
+	s.False(bus.HasOtherSubscribers("vol", "me"), "own subscription doesn't count")
+	_, _, cancelOtherVol := bus.Subscribe("other-vol", "you")
+	s.False(bus.HasOtherSubscribers("vol", "me"), "another volume doesn't count")
+	_, _, cancelYours := bus.Subscribe("vol", "you")
+	s.True(bus.HasOtherSubscribers("vol", "me"))
+	cancelYours()
+	s.False(bus.HasOtherSubscribers("vol", "me"))
+	cancelMine()
+	cancelOtherVol()
+}
+
 func (s *EventBusSuite) TestEmitDeliversToSubscriber() {
 	bus := io.NewLocalEventBus(io.EventBusOptions{BufferSize: 16})
 	defer bus.Close()

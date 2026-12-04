@@ -104,6 +104,17 @@ func ctxWithSession(ctx context.Context, sessionID string) context.Context {
 
 // TestRecall_NoSession returns Unauthenticated when the stream context has no
 // session_id.
+// TestRecall_RefusedWhenDelegationOff: with server.delegation.policy=off no
+// recall registry exists; Recall answers FailedPrecondition (which the client
+// takes as "write caching unsupported" and stops reopening).
+func (s *RecallStreamSuite) TestRecall_RefusedWhenDelegationOff() {
+	bus := serverio.NewLocalEventBus(serverio.EventBusOptions{BufferSize: 16})
+	s.T().Cleanup(func() { bus.Close() })
+	srv := NewGrpcServer(nil, service.NewSessionManager(service.SessionManagerOptions{}), bus, nil, nil, nil, nil)
+	err := srv.Recall(newStubRecallStream(context.Background()))
+	s.Equal(codes.FailedPrecondition, status.Code(err))
+}
+
 func (s *RecallStreamSuite) TestRecall_NoSession() {
 	srv, _, _ := s.newRecallServer()
 	stream := newStubRecallStream(context.Background())

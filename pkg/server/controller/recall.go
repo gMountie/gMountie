@@ -20,6 +20,12 @@ import (
 // prevents a foreign principal from opening a Recall stream under another
 // principal's session_id and receiving or acking their recalls.
 func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
+	if r.recalls == nil {
+		// server.delegation.policy=off: no delegations exist to recall. The
+		// client treats FailedPrecondition as "write caching unsupported" and
+		// stops reopening the stream.
+		return status.Error(codes.FailedPrecondition, "write caching is disabled on this server (server.delegation.policy=off)")
+	}
 	sessionID := sessionIDFromContext(stream.Context())
 	if sessionID == "" {
 		return status.Error(codes.Unauthenticated, "recall: no session")

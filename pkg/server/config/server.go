@@ -74,6 +74,28 @@ const (
 	DefaultMaxConnectionAge time.Duration = 0
 )
 
+// Delegation policies for client write caching (see DelegationConfig).
+const (
+	DelegationPolicyOff       = "off"
+	DelegationPolicyExclusive = "exclusive"
+	DelegationPolicySubtree   = "subtree"
+)
+
+// DelegationConfig controls the server side of client write caching (the
+// client WAL + write delegations; docs/design/delegation-recall.md).
+type DelegationConfig struct {
+	// Policy is one of:
+	//   - "off" (default): no grants are issued, no arbitration runs on any
+	//     RPC, the watermark DB is not opened, and Apply/Recall are refused.
+	//     Clients with wal.enabled simply write through.
+	//   - "exclusive": a grant is issued only while no OTHER session is
+	//     subscribed to the volume (single writer); a second client that
+	//     shows up triggers one recall of the holder.
+	//   - "subtree": per-subtree grants that coexist across clients, with
+	//     recall on contention (experimental multi-writer mode).
+	Policy string `mapstructure:"policy" validate:"oneof=off exclusive subtree"`
+}
+
 // IdentityConfig controls the identity-enforcement machinery shared by all
 // volumes.
 type IdentityConfig struct {
@@ -227,6 +249,8 @@ type ServerConfig struct {
 	// Identity controls the identity-enforcement machinery (executor pool
 	// size for constant-identity volumes).
 	Identity IdentityConfig `mapstructure:"identity"`
+	// Delegation controls the server side of client write caching.
+	Delegation DelegationConfig `mapstructure:"delegation"`
 	// SubscribeBufferSize is the per-subscriber channel depth in the
 	// event bus. Larger values tolerate bursty invalidation storms at
 	// the cost of memory; a slow subscriber that fills the buffer is

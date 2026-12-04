@@ -124,6 +124,26 @@ func (s *ArbiterSuite) newArbiterWithStore(r Recaller, st watermark.Store) *Arbi
 	}, s.now, st)
 }
 
+// TestGrantGateDeniesWithRetryHint: the "exclusive" policy's gate refuses a
+// grant (with a retry hint, no table entry) while another session is active.
+func (s *ArbiterSuite) TestGrantGateDeniesWithRetryHint() {
+	others := true
+	s.clock = time.Unix(1000, 0)
+	a := NewArbiter(&fakeRecaller{}, Config{
+		Cooldown:  cooldownConfig{Base: time.Second, Max: time.Minute, Cap: 256},
+		GrantGate: func(owner, volume string) bool { return !others },
+	}, s.now, newFakeStore())
+
+	g := a.Request("sessA", "proj", "alice", "vol", "ep")
+	s.Empty(g.GetGrantedRoot(), "denied while another session is active")
+	s.NotZero(g.GetRetryAfterMs())
+	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/x"), "nothing granted, nothing to recall")
+
+	others = false
+	g = a.Request("sessA", "proj", "alice", "vol", "ep")
+	s.Equal("proj", g.GetGrantedRoot(), "granted once the holder is alone")
+}
+
 func (s *ArbiterSuite) TestGrantThenForeignMutationRecalls() {
 	fr := &fakeRecaller{}
 	a := s.newArbiter(fr)

@@ -28,6 +28,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/backend/transport"
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/proto"
+	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 )
 
@@ -204,6 +205,7 @@ func (s *DelegationCoherenceSuite) SetupSuite() {
 		// defaults GracePeriod to zero, which makes all recall RTTs time out
 		// immediately. Set a short but non-zero value so recalls can complete.
 		utils.WithSessionGracePeriod(5*time.Second),
+		utils.WithDelegationPolicy(serverconfig.DelegationPolicySubtree),
 	)
 	s.Require().NoError(err, "build AppTestingContext")
 	s.Require().NoError(tc.Start(), "start server")

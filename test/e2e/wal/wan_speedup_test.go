@@ -41,6 +41,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/backend/transport"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverapp "go.gmountie.dev/gmountie/pkg/server"
+	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 )
 
@@ -120,6 +121,7 @@ func (s *WANSpeedupSuite) newScenarioCtxWAN(
 		utils.WithExistingVolume(volName, srcDir),
 		utils.WithSessionGracePeriod(5 * time.Second),
 		utils.WithServerAppContextOption(serverapp.WithWatermarkStore(wm)),
+		utils.WithDelegationPolicy(serverconfig.DelegationPolicySubtree),
 		// Inject latency on both unary and stream RPCs.
 		utils.WithClientUnaryInterceptors(latencyUnaryInterceptor(delay, unaryCount)),
 		utils.WithClientStreamInterceptors(latencyStreamInterceptor(delay, streamCount)),

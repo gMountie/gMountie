@@ -92,6 +92,8 @@ type AppTestingContext struct {
 	// the package-level disabled defaults in NewAppTestingContext;
 	// WithCache overrides this before NewAppContext sees it.
 	cacheCfg *clientConfig.CacheConfig
+	// walEnabled turns on the client WAL for the harness-mounted client.
+	walEnabled bool
 	// fuseCfg is the FUSE kernel-side tuning configuration. Defaulted
 	// to the package-level defaults in NewAppTestingContext;
 	// WithFUSEConfig overrides this before NewAppContext sees it.
@@ -203,6 +205,17 @@ func WithClientStreamInterceptors(interceptors ...grpc.StreamClientInterceptor) 
 	}
 }
 
+// WithDelegationPolicy sets server.delegation.policy (off | exclusive |
+// subtree). The harness default is "off", as in production.
+func WithDelegationPolicy(policy string) TestOptions {
+	return func(c *AppTestingContext) {
+		if c.cfg.Server == nil {
+			return
+		}
+		c.cfg.Server.Delegation.Policy = policy
+	}
+}
+
 // WithSessionGracePeriod overrides the server-side session grace period — how
 // long a disconnected session (fds + idempotency cache) is retained before the
 // reaper releases it. Resilience tests set a short grace (e.g. 200ms) so a drop
@@ -247,6 +260,12 @@ func WithProxy() TestOptions {
 // wired through SingleVolumeMounter at mount time; tests opt in by
 // passing this option, otherwise the harness keeps the cache disabled
 // (matching the production default).
+// WithClientWAL enables the client write-ahead log (wal.enabled) on the
+// harness-mounted client. Requires a cache config (WithCache).
+func WithClientWAL() TestOptions {
+	return func(c *AppTestingContext) { c.walEnabled = true }
+}
+
 func WithCache(cfg clientConfig.CacheConfig) TestOptions {
 	return func(c *AppTestingContext) {
 		c.cacheCfg = &cfg
@@ -515,6 +534,9 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 				MaxRecvMessageSize: config.DefaultMaxMessageBytes,
 			},
 		},
+		// Production default ("off"); the WAL/delegation suites opt in with
+		// WithDelegationPolicy.
+		Delegation: config.DelegationConfig{Policy: config.DelegationPolicyOff},
 	}
 	// Default to the disabled-cache config; WithCache may override
 	// before NewAppContext is called below.
@@ -671,7 +693,7 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 	// WAL/delegation defaults to disabled for the harness-mounted client; the
 	// dedicated WAL e2e suites build their backend stack directly (newWALStack),
 	// not through this mounter.
-	appCtx.clientCtx = client.NewAppContext(c, appCtx.fuseCfg, appCtx.cacheCfg, &clientConfig.WALConfig{Enabled: false})
+	appCtx.clientCtx = client.NewAppContext(c, appCtx.fuseCfg, appCtx.cacheCfg, &clientConfig.WALConfig{Enabled: appCtx.walEnabled})
 	return appCtx, nil
 }
 

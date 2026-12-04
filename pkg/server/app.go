@@ -112,40 +112,68 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 	}
 	authService := service.NewAuthServiceFromConfig(cfg.Auth)
 
-	// Resolve the watermark store first: the arbiter needs it at construction
-	// time (to call RevokeGen on handoff). Use the injected impl if provided,
-	// otherwise open the default embedded bbolt at $XDG_STATE_HOME/gmountie/watermark.db.
-	wmStore := o.watermarkStore
-	if wmStore == nil {
-		wmPath := resolveWatermarkPath()
-		if err := os.MkdirAll(filepath.Dir(wmPath), 0o755); err != nil {
-			return nil, errors.Wrap(err, "ensure watermark dir")
-		}
-		wmStore, err = watermark.OpenBBolt(wmPath)
-		if err != nil {
-			return nil, errors.Wrap(err, "open watermark store")
-		}
-	}
+	bus := io.NewLocalEventBus(io.EventBusOptions{
+		BufferSize:        cfg.Server.SubscribeBufferSize,
+		HeartbeatInterval: cfg.Server.SubscribeHeartbeatInterval,
+		Metrics:           m,
+	})
 
-	// Construct the delegation registry + arbiter before the SessionManager so
-	// the arbiter.ReleaseSession hook can be wired as OnReap. The arbiter
-	// receives the watermark store so it can durably revoke gens on handoff.
-	recalls := delegation.NewRecallRegistry(cfg.Server.Session.GracePeriod)
-	arbiter := delegation.NewArbiter(recalls, delegation.Config{
-		Cooldown: delegation.CooldownConfigDefault(),
-		Metrics:  &delegationMetricsAdapter{m: m},
-	}, time.Now, wmStore)
+	// Write-caching (delegation) machinery, per server.delegation.policy.
+	// "off" builds none of it: no arbiter (every arbitration/grant call is a
+	// nil no-op), no recall registry (Recall is refused), and no watermark
+	// DB (Apply is refused) — the server-side kill switch.
+	var (
+		wmStore watermark.Store
+		recalls *delegation.RecallRegistry
+		arbiter *delegation.Arbiter
+		onReap  func(string)
+	)
+	if policy := cfg.Server.Delegation.Policy; policy == "" || policy == config.DelegationPolicyOff {
+		if o.watermarkStore != nil {
+			log.Log.Warn("WithWatermarkStore ignored: server.delegation.policy is off (write caching disabled)")
+		}
+	} else {
+		// Resolve the watermark store first: the arbiter needs it at
+		// construction time (to call RevokeGen on handoff). Use the injected
+		// impl if provided, otherwise open the default embedded bbolt at
+		// $XDG_STATE_HOME/gmountie/watermark.db.
+		wmStore = o.watermarkStore
+		if wmStore == nil {
+			wmPath := resolveWatermarkPath()
+			if err := os.MkdirAll(filepath.Dir(wmPath), 0o755); err != nil {
+				return nil, errors.Wrap(err, "ensure watermark dir")
+			}
+			wmStore, err = watermark.OpenBBolt(wmPath)
+			if err != nil {
+				return nil, errors.Wrap(err, "open watermark store")
+			}
+		}
+		dcfg := delegation.Config{
+			Cooldown: delegation.CooldownConfigDefault(),
+			Metrics:  &delegationMetricsAdapter{m: m},
+		}
+		if policy == config.DelegationPolicyExclusive {
+			// Single writer: grant only while no OTHER session is subscribed
+			// to the volume (every mount holds exactly one Subscribe stream).
+			// A newcomer's first contending RPC recalls the holder through
+			// the normal arbitration path, and further grants are refused
+			// while both are mounted.
+			dcfg.GrantGate = func(owner, volume string) bool {
+				return !bus.HasOtherSubscribers(volume, owner)
+			}
+		}
+		// Construct the registry + arbiter before the SessionManager so the
+		// arbiter.ReleaseSession hook can be wired as OnReap.
+		recalls = delegation.NewRecallRegistry(cfg.Server.Session.GracePeriod)
+		arbiter = delegation.NewArbiter(recalls, dcfg, time.Now, wmStore)
+		onReap = arbiter.ReleaseSession
+	}
 	sessionMgr := service.NewSessionManager(service.SessionManagerOptions{
 		Metrics:              m,
 		GracePeriod:          cfg.Server.Session.GracePeriod,
 		IdempotencyCacheSize: cfg.Server.Session.IdempotencyCacheSize,
 		MaxOpenFiles:         cfg.Server.Session.MaxOpenFiles,
-		OnReap:               arbiter.ReleaseSession,
-	})
-	bus := io.NewLocalEventBus(io.EventBusOptions{
-		BufferSize:        cfg.Server.SubscribeBufferSize,
-		HeartbeatInterval: cfg.Server.SubscribeHeartbeatInterval,
-		Metrics:           m,
+		OnReap:               onReap,
 	})
 	revocation := service.NewRevocationStore()
 	revocation.Set(revokedSerialsFromConfig(cfg))
@@ -408,7 +436,9 @@ func Start(ctx context.Context, cfg *config.Config) error {
 				log.Log.Warn("session manager stop returned error", zap.Error(err))
 			}
 			appCtx.Bus.Close()
-			if err := appCtx.Watermark.Close(); err != nil {
+			if appCtx.Watermark == nil {
+				// delegation policy off: no watermark store was opened
+			} else if err := appCtx.Watermark.Close(); err != nil {
 				log.Log.Warn("watermark store close returned error", zap.Error(err))
 			}
 			stopHTTP("ops", opsServer)
@@ -424,7 +454,9 @@ func Start(ctx context.Context, cfg *config.Config) error {
 			}
 			sessCancel()
 			appCtx.Bus.Close()
-			if err := appCtx.Watermark.Close(); err != nil {
+			if appCtx.Watermark == nil {
+				// delegation policy off: no watermark store was opened
+			} else if err := appCtx.Watermark.Close(); err != nil {
 				log.Log.Warn("watermark store close returned error", zap.Error(err))
 			}
 			stopHTTP("ops", opsServer)

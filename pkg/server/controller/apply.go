@@ -74,9 +74,10 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		return err
 	}
 
-	// Watermark store is required for Apply to persist committed progress.
-	if r.watermark == nil {
-		return status.Error(codes.Internal, "watermark store not configured")
+	// Write caching disabled on this server (server.delegation.policy=off):
+	// no grants were ever issued, so a client has nothing to Apply.
+	if r.watermark == nil || r.arbiter == nil {
+		return status.Error(codes.FailedPrecondition, "write caching is disabled on this server (server.delegation.policy=off)")
 	}
 
 	// committed tracks the highest seq successfully applied in this stream.

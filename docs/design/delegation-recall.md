@@ -1,6 +1,6 @@
 # Write Delegation and Recall
 
-**Status:** **Experimental, off by default** — the client side is gated behind `wal.enabled` (default `false`) and is not yet recommended: known issues remain around long disconnects, server restarts and multiple writers (see the [roadmap](../roadmap.md)). A supported single-writer mode is in progress.
+**Status:** **Experimental, off by default** — the server side is gated by `server.delegation.policy` (`off` | `exclusive` | `subtree`, default `off`; `exclusive` grants only to a sole writer — refused while another session is subscribed to the volume) and the client side by `wal.enabled` (default `false`). Not yet recommended: known issues remain around long disconnects, server restarts and multiple writers (see the [roadmap](../roadmap.md)). A supported single-writer mode is in progress.
 Phase 1 (delegation + recall coherence layer) shipped (2026-06-23). Phase 2 (WAL + deferred writes) shipped (2026-06-24). Handoff-correctness hardening shipped (2026-07-02). Read-path recall, transient-halt retry, and RecallAck abort signalling shipped (2026-07-03).
 **Last updated:** 2026-07-03
 
