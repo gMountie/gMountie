@@ -598,6 +598,57 @@ func (s *FlushSuite) TestCloseDrainsOpsRecordedDuringTheFinalFlush() {
 	s.Equal(1, released, "delegations are released only once nothing is pending")
 }
 
+// TestFencedOpsAreQuarantinedNotDiscarded: another client took the region
+// over while we were away (ESTALE). Our ops under the fenced gen are kept in
+// the quarantine — recoverable — instead of discarded; ops under a newer
+// grant still flush, and the dead grant is reported (onFenced).
+func (s *FlushSuite) TestFencedOpsAreQuarantinedNotDiscarded() {
+	qpath := filepath.Join(s.T().TempDir(), QuarantineFile)
+	q, err := OpenQuarantine(qpath)
+	s.Require().NoError(err)
+	s.coord.quarantine = q
+
+	add := func(p string, gen uint64) uint64 {
+		seq, err := s.log.Append(Op{Kind: OpWrite, Path: p, Data: []byte(p), Gen: gen})
+		s.Require().NoError(err)
+		return seq
+	}
+	add("a", 1)
+	add("b", 1)
+	newer := add("c", 2) // recorded under a later grant
+
+	var applied []string
+	var fencedGen uint64
+	s.coord.onFenced = func(g uint64) { fencedGen = g }
+	s.coord.cfg.applyFactory = func(_ context.Context) (proto.RpcFs_ApplyClient, error) {
+		st := &fakeApplyStream{}
+		st.onClose = func() *proto.ApplyAck {
+			var wm uint64
+			for _, op := range st.sent {
+				if op.Gen == 1 {
+					return &proto.ApplyAck{Watermark: wm, FailedSeq: op.Seq, Fserr: proto.FsError_FS_ESTALE}
+				}
+				applied = append(applied, string(op.GetWrite().GetData()))
+				wm = op.Seq
+			}
+			return &proto.ApplyAck{Watermark: wm}
+		}
+		return st, nil
+	}
+	s.Require().NoError(s.coord.Flush(context.Background(), newer))
+	s.Equal([]string{"c"}, applied, "the newer grant's op still lands")
+	s.Equal(uint64(1), fencedGen)
+	entries, err := ReadQuarantine(qpath)
+	s.Require().NoError(err)
+	s.Require().Len(entries, 2)
+	for _, e := range entries {
+		s.Equal("fenced", e.Reason)
+		s.Equal("FS_ESTALE", e.FsError)
+	}
+	s.Equal([]byte("a"), entries[0].Op.Data, "the data is kept")
+	s.Zero(s.log.PendingOps())
+}
+
 // ── Test 4: Fsync flushes synchronously ──────────────────────────────────────
 
 func (s *FlushSuite) TestFsync_FlushesBlockinglyAndReturnsError() {

@@ -130,8 +130,10 @@ To unmount a filesystem:
 
 With write caching (`wal.enabled`), writes are deferred and flushed in batches.
 If the server permanently refuses one — say its directory was removed by
-someone else in the meantime — the write is **not discarded**: it and the
-queued writes on the same paths are quarantined, with their data, in
+someone else in the meantime — or another client took the volume over while
+this one was away (asleep or offline for longer than the server's
+`reclaim_wait`), the writes are **not discarded**: they (and, for a refusal,
+the queued writes on the same paths) are quarantined, with their data, in
 `<cache.path>/<volume>/wal-quarantine.jsonl`, and those paths are written
 synchronously from then on (so further errors reach the application). The
 other queued writes still flush.

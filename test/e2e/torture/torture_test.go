@@ -392,6 +392,18 @@ func (s *TortureSuite) TestRestartContenderNotClobbered() {
 	got, err = os.ReadFile(filepath.Join(e.src, name))
 	r.NoError(err)
 	s.Equal("from B, later", string(got), "A's pre-restart write replayed over B's later one")
+
+	// A's fenced write is not applied — but not thrown away either: it is in
+	// A's quarantine, data included, for `gmountie wal status`.
+	entries, err := wal.ReadQuarantine(filepath.Join(e.cachePath, e.volume, wal.QuarantineFile))
+	r.NoError(err)
+	var kept string
+	for _, q := range entries {
+		if q.Op.Path == name && q.Reason == "fenced" && q.Op.Kind == wal.OpWrite {
+			kept += string(q.Op.Data)
+		}
+	}
+	s.Equal("from A", kept, "A's fenced write must be kept in the quarantine")
 }
 
 // TestRestartHolderReclaimsWithinWindow mirrors the above: A comes back

@@ -28,8 +28,9 @@ func newWalCmd() *cobra.Command {
 		Short: "List deferred writes the server refused (quarantined)",
 		Long: "With write caching (wal.enabled), writes are deferred and flushed in\n" +
 			"batches. If the server permanently refuses one (e.g. its directory was\n" +
-			"removed meanwhile), it is not discarded: it and the queued writes on the\n" +
-			"same paths are QUARANTINED — kept, with their data, in\n" +
+			"removed meanwhile, WHY=refused/depends), or another client took the\n" +
+			"volume over while this one was away (WHY=fenced), the writes are not\n" +
+			"discarded: they are QUARANTINED — kept, with their data, in\n" +
 			"<cache.path>/<volume>/" + wal.QuarantineFile + " — and those paths are\n" +
 			"written synchronously from then on. This lists them; --clear removes the\n" +
 			"quarantine (remount the volume to lift the synchronous mode).",

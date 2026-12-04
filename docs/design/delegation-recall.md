@@ -669,7 +669,7 @@ the same fail-closed barrier).
 | Remote contention | Recall flushes → coherent, no loss | Recall flushes WAL prefix → coherent, no loss |
 | Client process dies, machine lives | No deferred data; close already durable | The next mount replays wal.db (bounded batches) and reclaims its grants (same gen); server-side dedup skips what already landed → zero loss |
 | Client cut off / asleep, nobody else writes | No deferred data; no loss | Grant stays dormant (up to `dormant_ttl`, 7 d); on return the client reclaims it and flushes → zero loss |
-| Client cut off, another client writes the region | No deferred data; no loss | The newcomer waits `reclaim_wait` (30 s) for a reclaim, then fences the absent holder: the holder's un-flushed ops are rejected on replay and logged as data loss — never a silent overwrite of the newer data |
+| Client cut off, another client writes the region | No deferred data; no loss | The newcomer waits `reclaim_wait` (30 s) for a reclaim, then fences the absent holder: the holder's un-flushed ops are not applied — they are quarantined (`gmountie wal status`), never a silent overwrite of the newer data |
 | Server restart (graceful or crash) | No deferred data; no loss | Grant table persisted; holders reclaim on reconnect (hello) → zero loss |
 | The server permanently refuses a deferred write (e.g. its directory was removed) | n/a | Quarantined with its data (`gmountie wal status`), its paths go synchronous, the rest flushes → nothing silently dropped |
 | Machine death (never comes back) | No deferred data; no loss | Its un-flushed WAL is lost — same as local-FS power loss; its grant is fenced on contention or after `dormant_ttl` |
@@ -765,8 +765,11 @@ principal.
   *poisoned*: `RecordOp` refuses to defer under them (`ErrNotDelegated`), so
   the client writes them synchronously and the server's verdict reaches the
   application. `gmountie wal status <volume>` lists the quarantine;
-  `--clear` drops it (remount to lift the poison). A fenced replay (`ESTALE`)
-  is still discarded and logged: another client legitimately owns the region.
+  `--clear` drops it (remount to lift the poison). A **fenced** replay
+  (`ESTALE`: another client legitimately took the region over) is not applied
+  either, but its ops — every op under the fenced gen — are quarantined too
+  (reason `fenced`) rather than discarded, so the user can recover the work
+  nobody else touched; the dead grant is dropped (`Manager.Fenced`).
 
 ### 10.5 Proof gate
 
