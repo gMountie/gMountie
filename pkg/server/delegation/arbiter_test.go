@@ -124,6 +124,18 @@ func (s *ArbiterSuite) newArbiterWithStore(r Recaller, st watermark.Store) *Arbi
 	}, s.now, st)
 }
 
+// TestVolumeRootGrant: "." requests (and is granted) the whole volume; any
+// foreign op anywhere on the volume then recalls the holder.
+func (s *ArbiterSuite) TestVolumeRootGrant() {
+	fr := &fakeRecaller{}
+	a := s.newArbiter(fr)
+	g := a.Request("sessA", WireVolumeRoot, "alice", "vol", "ep")
+	s.Equal(WireVolumeRoot, g.GetGrantedRoot())
+	s.NotZero(g.GetGen())
+	s.Require().NoError(a.OnMutation("sessB", "vol", "anything/at/all"))
+	s.Len(fr.calls, 1, "a foreign op anywhere recalls a whole-volume holder")
+}
+
 // TestGrantGateDeniesWithRetryHint: the "exclusive" policy's gate refuses a
 // grant (with a retry hint, no table entry) while another session is active.
 func (s *ArbiterSuite) TestGrantGateDeniesWithRetryHint() {

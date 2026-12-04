@@ -335,6 +335,22 @@ a full subscriber channel is closed, causing the `SubscribeController` to
 tear down that stream with a `ResourceExhausted` error. The client reconnects;
 the drop and the reconnect each start a new trust epoch.
 
+**Invalidation races.** Every attr/dir invalidation bumps a per-path
+generation (hashed stripes, constant memory) before and after removing the
+entry from both tiers; a fetch or disk load captures the generation first and
+caches its result only if it is still current. Without this, a fetch that
+sampled the server just before a push event — or a disk load that read the old
+entry while the invalidation was deleting it — re-inserted stale data that was
+then trusted indefinitely.
+
+**Kernel caches.** The kernel keeps dentries and attrs for
+`fuse.entry_timeout` / `fuse.attr_timeout`. After applying a push event the
+cache tells the FUSE adapter, which invalidates the kernel's entry (and, for
+content changes, the inode's attrs and page cache) for inodes the kernel has
+looked up (go-fuse `NotifyEntry` / `NotifyContent`; Linux and macFUSE —
+FUSE-T relies on the timeouts). Otherwise a stale dentry could route a local
+open to an inode a peer had renamed elsewhere.
+
 **Subscribe is self-emit only.** The server emits events for every mutation
 made through gMountie. Out-of-band edits to the underlying directory (SSH into
 the server host and write directly, another process writing to the volume root)

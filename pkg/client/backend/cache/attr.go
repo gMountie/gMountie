@@ -36,6 +36,9 @@ type attrCache struct {
 	now         func() time.Time
 	attrTTL     time.Duration
 	negativeTTL time.Duration
+	// gen guards against stale re-inserts by fetches that raced an
+	// invalidation (see invalGen).
+	gen invalGen
 	// prefixRemover, when non-nil, deletes a whole path subtree from the disk
 	// tier (set only for the persist-backed cache). The memory tier is handled
 	// by st.removeMatching; the disk tier needs a separate prefix delete because
@@ -111,6 +114,55 @@ func (c *attrCache) putPositiveAt(path string, attr *backend.Attr, epoch uint64)
 	c.st.put(path, ae, attrEntrySize(path, ae))
 }
 
+// token captures path's invalidation generation; call BEFORE the fetch RPC
+// whose result will be passed to putPositiveIf/putNegativeIf.
+func (c *attrCache) token(path string) genToken { return c.gen.token(path) }
+
+// snapshot captures every path's invalidation generation; call BEFORE an RPC
+// whose result carries attrs for paths not known in advance (ListDir).
+func (c *attrCache) snapshot() *genSnapshot { return c.gen.snapshot() }
+
+// current reports whether path was not invalidated since tok.
+func (c *attrCache) current(path string, tok genToken) bool { return c.gen.current(path, tok) }
+
+// putReply caches the attrs a mutation RPC returned for path. tok was captured
+// BEFORE the RPC; untouched reports whether no invalidation of path ran
+// between then and the caller's own post-RPC invalidations (checked with
+// current() right after the RPC). A peer's push event for path landing during
+// the call means the reply may predate the peer's change: drop it.
+func (c *attrCache) putReply(path string, attr *backend.Attr, epoch uint64, untouched bool) {
+	if !untouched {
+		return
+	}
+	c.putPositiveIf(path, attr, epoch, c.gen.token(path))
+}
+
+// putNegativeReply caches ENOENT for a path the caller's own RPC just removed,
+// unless a peer's change of path landed during the call (untouched=false,
+// see putReply) — e.g. a peer re-created the name right after the removal.
+func (c *attrCache) putNegativeReply(path string, epoch uint64, untouched bool) {
+	if !untouched {
+		return
+	}
+	c.putNegativeIf(path, epoch, c.gen.token(path))
+}
+
+// putPositiveIf caches a fetched Stat result unless path was invalidated after
+// tok was captured (the result may predate that invalidation).
+func (c *attrCache) putPositiveIf(path string, attr *backend.Attr, epoch uint64, tok genToken) {
+	if attr == nil {
+		return
+	}
+	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch)
+	c.st.putChecked(path, ae, attrEntrySize(path, ae), func() bool { return c.gen.current(path, tok) })
+}
+
+// putNegativeIf caches a fetched ENOENT unless path was invalidated since tok.
+func (c *attrCache) putNegativeIf(path string, epoch uint64, tok genToken) {
+	ae := newAttrEntry(nil, true, c.now().Add(c.negativeTTL), epoch)
+	c.st.putChecked(path, ae, attrEntrySize(path, ae), func() bool { return c.gen.current(path, tok) })
+}
+
 // putNegative caches an ENOENT result with no trust stamp (tests).
 func (c *attrCache) putNegative(path string) {
 	c.putNegativeAt(path, 0)
@@ -125,22 +177,33 @@ func (c *attrCache) putNegativeAt(path string, epoch uint64) {
 // restamp marks the cached entry for path (if any) as trusted in epoch — a
 // revalidation just confirmed it unchanged. In place (atomic), then written
 // through so a later disk reload keeps the trust.
-func (c *attrCache) restamp(path string, epoch uint64) {
+//
+// tok was captured before the revalidation RPC: if path was invalidated since,
+// the "unchanged" answer may predate the change and nothing is stamped. The
+// disk write is re-checked too (persistChecked): an invalidation landing
+// between reading the entry and writing it back would otherwise resurrect the
+// stale entry on disk, trusted, for the next memory miss to load.
+func (c *attrCache) restamp(path string, epoch uint64, tok genToken) {
+	current := func() bool { return c.gen.current(path, tok) }
+	if !current() {
+		return
+	}
 	e := c.st.get(path)
 	if e == nil {
 		return
 	}
 	if ae, _ := e.value.(*attrEntry); ae != nil {
 		ae.epoch.Store(epoch)
-		if c.st.putter != nil {
-			c.st.putter(path, ae, e.size)
-		}
+		c.st.persistChecked(e, current)
 	}
 }
 
-// invalidate drops the cached entry for path (positive or negative).
+// invalidate drops the cached entry for path (positive or negative). The
+// generation is bumped first so an in-flight fetch can't re-insert behind it.
 func (c *attrCache) invalidate(path string) {
-	c.st.remove(path)
+	c.gen.bump(path)
+	// Disk, second bump, then memory — see store.invalidateKey.
+	c.st.invalidateKey(path, func() { c.gen.bump(path) })
 }
 
 // invalidatePrefix drops the cached entry for path AND every descendant
@@ -149,10 +212,12 @@ func (c *attrCache) invalidate(path string) {
 // leave descendant entries behind, which then resurface as phantom
 // "already exists" results when a directory of the same name is recreated.
 func (c *attrCache) invalidatePrefix(path string) {
-	c.st.removeMatching(subtreePred(path))
+	c.gen.bumpPrefix()
+	var diskPrefix func()
 	if c.prefixRemover != nil {
-		c.prefixRemover(path)
+		diskPrefix = func() { c.prefixRemover(path) }
 	}
+	c.st.invalidateMatching(subtreePred(path), diskPrefix, c.gen.bumpPrefix) // see store.invalidateKey
 }
 
 // bumpParentEntryAdded refreshes a cached parent directory's attr after a child
@@ -165,6 +230,7 @@ func (c *attrCache) invalidatePrefix(path string) {
 // Stat populates it). NOTE: only safe for file/symlink creates; a Mkdir bumps
 // the parent's nlink, so callers keep evicting the parent there.
 func (c *attrCache) bumpParentEntryAdded(path string) {
+	tok := c.gen.token(path) // read-modify-write: an invalidation in between wins
 	e := c.st.get(path)
 	if e == nil {
 		return
@@ -182,7 +248,7 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 	// Keep the prior trust stamp: a local create only proves the parent's
 	// times moved, not that the rest of the cached entry is current.
 	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), ae.epoch.Load())
-	c.st.put(path, ne, attrEntrySize(path, ne))
+	c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) })
 }
 
 // bumpSize optimistically updates a cached positive entry after a local write
@@ -195,6 +261,7 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 // entry was updated, so the caller can stamp the path verified to keep the
 // post-write GetAttr served from cache.
 func (c *attrCache) bumpSize(path string, writtenEnd int64, epoch uint64) bool {
+	tok := c.gen.token(path) // read-modify-write: an invalidation in between wins
 	e := c.st.get(path)
 	if e == nil {
 		return false
@@ -211,8 +278,7 @@ func (c *attrCache) bumpSize(path string, writtenEnd int64, epoch uint64) bool {
 	updated.Mtime = uint64(now.Unix())
 	updated.Mtimensec = uint32(now.Nanosecond())
 	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), epoch)
-	c.st.put(path, ne, attrEntrySize(path, ne))
-	return true
+	return c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) })
 }
 
 // attrFixedOverheadBytes approximates the per-entry resident cost that does
@@ -284,6 +350,7 @@ func newAttrCacheWithPersist(acct *accountant, attrTTL, negativeTTL time.Duratio
 	}
 	remover := func(key string) { _ = p.DeleteAttrBytes(key) }
 	c.st = newStoreWithPersist(acct, loader, putter, remover, "attr", rec)
+	c.st.inval = &c.gen
 	c.prefixRemover = func(prefix string) { _ = p.DeleteAttrPrefix(prefix) }
 	return c
 }

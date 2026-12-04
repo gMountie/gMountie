@@ -162,6 +162,9 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	}
 
 	var layers []backendLayer
+	// remoteSrc is the cache layer (when composed), so the FUSE adapter can be
+	// told about remote changes after the mount is up.
+	var remoteSrc backend.RemoteChangeSource
 
 	// --- Delegation / WAL wiring (only when cache AND wal.enabled are on) ---
 	// WAL rides on the cache: the Manager's IsDelegated oracle is threaded
@@ -295,6 +298,9 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 		}
 		layers = append(layers, backendLayer{pos: posCache, build: func(inner backend.FileSystemBackend) backend.FileSystemBackend {
 			cb := cache.NewCachedBackend(inner, cacheCfg, p, client.Fs(), volume, rec, oracle)
+			if rs, ok := cb.(backend.RemoteChangeSource); ok {
+				remoteSrc = rs
+			}
 			// Wire the forward-ref adapter: after this point OnRecall can reach the real cache.
 			if ci, ok := cb.(delegation.CacheInvalidator); ok {
 				inv_.set(ci)
@@ -349,6 +355,17 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	m.backends.Store(volume, composed)
 
 	handle, err := establishMount(mountPath, volume, m.client.GetEndpoint(), composed, m.fuse, params.MaxWriteBytes, m.client.MetaTimeout(), params.DefaultPermissions)
+	if err == nil && remoteSrc != nil {
+		// Push events must also invalidate the KERNEL caches (dentries cached
+		// for entry_timeout), not just the client cache — see
+		// gofuse.KernelNotifier. Adapters without kernel notification
+		// (cgofuse/FUSE-T) don't offer one.
+		if kn, ok := handle.(interface {
+			kernelNotifier() backend.RemoteChangeListener
+		}); ok {
+			remoteSrc.SetRemoteChangeListener(kn.kernelNotifier())
+		}
+	}
 	if err != nil {
 		return err
 	}

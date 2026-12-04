@@ -125,6 +125,11 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 	if root == "" {
 		return &proto.DelegationGrant{}
 	}
+	// "." names the whole volume on the wire (an empty root means "no
+	// request"); internally the volume root is "", which contains every path.
+	if root == WireVolumeRoot {
+		root = ""
+	}
 	if a.gate != nil && !a.gate(owner, volume) {
 		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
 	}
@@ -167,8 +172,15 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 	}
 	a.grantCount.Store(int64(a.table.size()))
 	a.mGrantsActive()
+	if granted == "" {
+		granted = WireVolumeRoot
+	}
 	return &proto.DelegationGrant{GrantedRoot: granted, ExcludedPaths: excluded, Gen: gen}
 }
+
+// WireVolumeRoot names the whole volume as a delegation root on the wire
+// (DelegationRequest.root / DelegationGrant.granted_root / RecallMsg.root).
+const WireVolumeRoot = "."
 
 func (a *Arbiter) cfgRetryMs() int64 { return a.cooldown.cfg.Base.Milliseconds() }
 
@@ -218,7 +230,11 @@ func (a *Arbiter) OnMutation(contender, volume, path string) error {
 	a.mu.Unlock()
 
 	// ---- recall RTT happens with NO lock held (barrier = this handoff) ----
-	err := a.recaller.Recall(owner, root)
+	wireRoot := root
+	if wireRoot == "" {
+		wireRoot = WireVolumeRoot
+	}
+	err := a.recaller.Recall(owner, wireRoot)
 
 	// A no-stream recall means the holder's recall channel is gone (it
 	// disconnected / never opened one). It cannot honour the recall, so we treat

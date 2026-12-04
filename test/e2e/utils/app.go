@@ -883,7 +883,7 @@ func (c *AppTestingContext) NewSiblingClient(cacheCfg *clientConfig.CacheConfig)
 		_ = siblingClient.Close()
 		return nil, errors.Wrap(err, "sibling client session handshake failed")
 	}
-	return client.NewAppContext(siblingClient, c.fuseCfg, cacheCfg, &clientConfig.WALConfig{Enabled: false}), nil
+	return client.NewAppContext(siblingClient, c.fuseCfg, cacheCfg, &clientConfig.WALConfig{Enabled: c.walEnabled}), nil
 }
 
 // NewClientAs builds a raw gRPC client that authenticates as the named
@@ -1088,6 +1088,51 @@ func (c *AppTestingContext) RestartServerNewSession() error {
 	})
 	c.serverCtx.BootEpoch = uuid.NewString()
 	return c.StartServer()
+}
+
+// RestartServerCrash simulates a server PROCESS crash + restart over the same
+// TCP address: connections are dropped (no graceful drain), and every piece of
+// in-memory server state is replaced — a fresh, empty SessionManager, a new
+// boot epoch, and a fresh delegation grant table + recall registry — while the
+// durable state (the watermark store: dedup watermarks and revoked gens)
+// survives, exactly as on disk. No session is reaped (nothing ran OnReap), so
+// no generation is revoked. Requires WithTCPTransport.
+func (c *AppTestingContext) RestartServerCrash() error {
+	c.KillServer()
+	c.resetServerProcessState()
+	return c.StartServer()
+}
+
+// RestartServerGraceful simulates an orderly server shutdown + restart: the
+// old SessionManager is stopped first, which reaps every session with reason
+// "shutdown" (running OnReap, i.e. the arbiter's ReleaseSession, as the real
+// shutdown path does), then the in-memory state is replaced as in
+// RestartServerCrash. Requires WithTCPTransport.
+func (c *AppTestingContext) RestartServerGraceful() error {
+	c.KillServer() // GracefulStop would block on the live Keepalive/Subscribe streams
+	if err := c.serverCtx.SessionManager.Stop(context.Background()); err != nil {
+		return errors.Wrap(err, "stop session manager")
+	}
+	c.resetServerProcessState()
+	return c.StartServer()
+}
+
+// resetServerProcessState replaces the server's in-memory state (sessions,
+// boot epoch, delegation table + recall registry) the way a new process
+// would, keeping the durable watermark store.
+func (c *AppTestingContext) resetServerProcessState() {
+	c.serverCtx.RebuildDelegation()
+	var onReap func(string)
+	if c.serverCtx.Delegation != nil {
+		onReap = c.serverCtx.Delegation.ReleaseSession
+	}
+	c.serverCtx.SessionManager = service.NewSessionManager(service.SessionManagerOptions{
+		Metrics:              c.serverCtx.Metrics,
+		GracePeriod:          c.cfg.Server.Session.GracePeriod,
+		IdempotencyCacheSize: c.cfg.Server.Session.IdempotencyCacheSize,
+		OnReap:               onReap,
+	})
+	c.serverCtx.BootEpoch = uuid.NewString()
 }
 
 // Close tears down the whole test context: client (unmounts + gRPC conn),

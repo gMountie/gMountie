@@ -30,6 +30,21 @@ func (w *writeSet) record(p string) {
 
 // root returns the LCA *directory* of the recorded paths ("" == mount root).
 func (w *writeSet) root() string {
+	r, _ := w.rootOK()
+	return r
+}
+
+// rootOK is root plus whether anything was recorded — distinguishing "the LCA
+// is the mount root" ("" , true) from "nothing to request" ("", false).
+func (w *writeSet) rootOK() (string, bool) {
+	r := w.lca()
+	w.mu.Lock()
+	n := len(w.ring)
+	w.mu.Unlock()
+	return r, n > 0
+}
+
+func (w *writeSet) lca() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if len(w.ring) == 0 {

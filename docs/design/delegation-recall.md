@@ -72,7 +72,9 @@ already sending — no extra RTT, no mount-time capability handshake.
 ### 2.3 "Writes scattered across the whole volume"
 
 **Alone but scattered:** the LCA of "everywhere" is the mount root. The
-delegation coarsens to a single root-level grant and batching works fine.
+delegation coarsens to a single root-level grant and batching works fine. On
+the wire the volume root is written `.` (an empty root means "no request" /
+"denied"); both sides map it to their internal whole-volume root.
 Locality is irrelevant when alone — the common case (one client, one
 volume).
 

@@ -63,6 +63,26 @@ func (s *ManagerSuite) TestIsDelegated_NilReceiver() {
 	})
 }
 
+// TestVolumeRootRequestAndGrant: a write-set spread across the tree has the
+// volume root as its LCA. It must be requested as WireVolumeRoot (an empty
+// root means "no request" on the wire), and a "." grant covers every path.
+func (s *ManagerSuite) TestVolumeRootRequestAndGrant() {
+	m := NewManager(&fakeInv{})
+	s.Empty(m.RequestedRoot(), "nothing written, nothing to request")
+	m.Record("a/x")
+	m.Record("b/y")
+	s.Equal(WireVolumeRoot, m.RequestedRoot())
+
+	m.Apply(&proto.DelegationGrant{GrantedRoot: WireVolumeRoot, Gen: 3})
+	s.True(m.IsDelegated("a/x"))
+	s.True(m.IsDelegated("deep/er/path"))
+	s.Equal(uint64(3), m.GenFor("b/y"))
+	s.Empty(m.RequestedRoot(), "already covered")
+
+	s.Require().NoError(m.OnRecall(context.Background(), WireVolumeRoot))
+	s.False(m.IsDelegated("a/x"), "a volume-root recall drops the grant")
+}
+
 func (s *ManagerSuite) TestApplyThenIsDelegated() {
 	m := NewManager(&fakeInv{})
 	defer m.Close()

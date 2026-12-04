@@ -56,6 +56,13 @@ type store struct {
 	// path was invalidated after the job was queued.
 	genOf     func(key string) uint64
 	onPersist func(job persistJob)
+
+	// inval, when set (attr/dir stores), guards the loader promotion: a disk
+	// read that raced an invalidation of the same key (memory removed, disk
+	// delete not yet committed) must not be promoted into memory, or the
+	// stale entry — with its persisted trust epoch — would be served as
+	// trusted indefinitely.
+	inval *invalGen
 }
 
 // persistJob is one deferred write-through enqueued by put when async
@@ -129,6 +136,10 @@ func (s *store) get(key string) *entry {
 	if s.genOf != nil {
 		gen0 = s.genOf(key)
 	}
+	var tok genToken
+	if s.inval != nil {
+		tok = s.inval.token(key)
+	}
 	value, size, hit := s.loader(key)
 	if !hit {
 		// Both tiers missed; caller (backend.go) bumps CacheMiss.
@@ -138,15 +149,20 @@ func (s *store) get(key string) *entry {
 		// Invalidated mid-read; do not promote possibly-stale bytes.
 		return nil
 	}
+	if s.inval != nil && !s.inval.current(key, tok) {
+		return nil // invalidated mid-read (see store.inval)
+	}
 	s.rec.CacheHitInc("disk", s.cacheType)
 	// Promote into the MEMORY tier only: the value came FROM the lower (disk)
 	// tier, so it is already persisted there. Re-persisting it would, under a
 	// racing invalidation, resurrect a chunk the cleaner just removed (the
 	// async-persist stale-read race); a memory-only promotion never can.
-	s.putMemoryOnly(key, value, size)
-	s.mu.RLock()
-	e = s.entries[key]
-	s.mu.RUnlock()
+	e = s.insertMem(key, value, size)
+	if s.inval != nil && !s.inval.current(key, tok) {
+		// An invalidation landed between the check above and the insert.
+		s.removeIfSame(key, e)
+		return nil
+	}
 	return e
 }
 
@@ -192,18 +208,51 @@ func (s *store) putGen(key string, value any, size int, gen uint64) {
 	}
 }
 
-// putMemoryOnly inserts or replaces key in the memory tier with no
-// write-through. Used by the loader-promote path: the value already lives in the
-// lower tier, so re-persisting it is pointless and, under a racing
-// invalidation, unsafe (it could resurrect a just-removed chunk).
-func (s *store) putMemoryOnly(key string, value any, size int) {
-	_ = s.insertMem(key, value, size)
+// putChecked is put for a fetch-sourced value: it inserts and writes through,
+// then re-checks stillCurrent; if an invalidation raced the insert it removes
+// the entry it just inserted (memory, only if still its own) and the lower-tier
+// copy. Returns false when the value was dropped.
+func (s *store) putChecked(key string, value any, size int, stillCurrent func() bool) bool {
+	if !stillCurrent() {
+		return false
+	}
+	e := s.insertMem(key, value, size)
+	if s.putter != nil {
+		s.putter(key, value, size)
+	}
+	if stillCurrent() {
+		return true
+	}
+	s.removeIfSame(key, e)
+	if s.remover != nil {
+		s.remover(key)
+	}
+	return false
+}
+
+// persistChecked writes e (already in the memory tier) through to disk, then
+// re-checks stillCurrent: an invalidation that ran between the caller reading
+// e and the disk write has already deleted the disk copy, so the write just
+// resurrected it — undo it (and drop e from memory). Used by restamp, which
+// re-persists an existing entry with a new trust stamp.
+func (s *store) persistChecked(e *entry, stillCurrent func() bool) {
+	if s.putter == nil {
+		return
+	}
+	s.putter(e.key, e.value, e.size)
+	if stillCurrent() {
+		return
+	}
+	s.removeIfSame(e.key, e)
+	if s.remover != nil {
+		s.remover(e.key)
+	}
 }
 
 // insertMem inserts or replaces the entry in the memory tier and updates the
 // accountant. If a prior entry existed it is removed from the accountant first
 // (so bytes don't double-count). The accountant work runs outside the store
-// lock. Shared by put/putGen/putMemoryOnly.
+// lock. Shared by putGen, putChecked and the loader promotion in get.
 func (s *store) insertMem(key string, value any, size int) *entry {
 	e := &entry{key: key, value: value, size: size, remove: s.removeKey}
 	s.mu.Lock()
@@ -309,6 +358,66 @@ func (s *store) remove(key string) {
 	}
 	if s.remover != nil {
 		s.remover(key)
+	}
+}
+
+// invalidateKey removes key from both tiers for an INVALIDATION, in the order
+// the loader-promotion guard needs: disk first, then bump (the caller's
+// generation bump), then memory. A concurrent lookup that read the disk copy
+// before the delete either inserts into memory before the memory delete (and
+// is removed by it) or after it — by then bump has run, so its post-insert
+// generation re-check (store.get) rejects it. Removing memory first left a
+// window where a promotion of the stale disk copy landed after the memory
+// delete but before the second bump, and survived (found by the torture
+// harness: a peer's append was never seen). The caller bumps once more
+// before calling (fetches that began earlier must not insert either).
+func (s *store) invalidateKey(key string, bump func()) {
+	if s.remover != nil {
+		s.remover(key)
+	}
+	bump()
+	s.mu.Lock()
+	e, ok := s.entries[key]
+	if ok {
+		delete(s.entries, key)
+	}
+	s.mu.Unlock()
+	if ok {
+		s.acct.remove(e)
+	}
+}
+
+// invalidateMatching is invalidateKey for every key satisfying pred. diskPrefix,
+// when set, deletes the whole subtree from disk in one call (it also covers
+// disk-only keys); otherwise the matching memory keys are deleted one by one.
+func (s *store) invalidateMatching(pred func(key string) bool, diskPrefix func(), bump func()) {
+	if diskPrefix != nil {
+		diskPrefix()
+	} else if s.remover != nil {
+		s.mu.RLock()
+		var keys []string
+		for k := range s.entries {
+			if pred(k) {
+				keys = append(keys, k)
+			}
+		}
+		s.mu.RUnlock()
+		for _, k := range keys {
+			s.remover(k)
+		}
+	}
+	bump()
+	s.mu.Lock()
+	matched := make([]*entry, 0)
+	for k, e := range s.entries {
+		if pred(k) {
+			matched = append(matched, e)
+			delete(s.entries, k)
+		}
+	}
+	s.mu.Unlock()
+	for _, e := range matched {
+		s.acct.remove(e)
 	}
 }
 

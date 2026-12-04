@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
@@ -23,6 +24,8 @@ type fakeBackendForSubscriber struct {
 	xattrInvals   []string
 	subtreeInvals []string
 }
+
+func (b *fakeBackendForSubscriber) notifyRemote(backend.RemoteChange) {}
 
 func (b *fakeBackendForSubscriber) invalidateAttr(p string) {
 	b.mu.Lock()

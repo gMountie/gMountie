@@ -148,24 +148,9 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 				return nil, errors.Wrap(err, "open watermark store")
 			}
 		}
-		dcfg := delegation.Config{
-			Cooldown: delegation.CooldownConfigDefault(),
-			Metrics:  &delegationMetricsAdapter{m: m},
-		}
-		if policy == config.DelegationPolicyExclusive {
-			// Single writer: grant only while no OTHER session is subscribed
-			// to the volume (every mount holds exactly one Subscribe stream).
-			// A newcomer's first contending RPC recalls the holder through
-			// the normal arbitration path, and further grants are refused
-			// while both are mounted.
-			dcfg.GrantGate = func(owner, volume string) bool {
-				return !bus.HasOtherSubscribers(volume, owner)
-			}
-		}
 		// Construct the registry + arbiter before the SessionManager so the
 		// arbiter.ReleaseSession hook can be wired as OnReap.
-		recalls = delegation.NewRecallRegistry(cfg.Server.Session.GracePeriod)
-		arbiter = delegation.NewArbiter(recalls, dcfg, time.Now, wmStore)
+		recalls, arbiter = newDelegation(cfg, bus, wmStore, m)
 		onReap = arbiter.ReleaseSession
 	}
 	sessionMgr := service.NewSessionManager(service.SessionManagerOptions{
@@ -475,6 +460,39 @@ func resolveCertPaths(cfg config.TLSConfig) (certPath, keyPath string) {
 	}
 	base := filepath.Join(xdg.StateHome, "gmountie")
 	return filepath.Join(base, "server.crt"), filepath.Join(base, "server.key")
+}
+
+// newDelegation builds the in-memory delegation state (recall registry +
+// arbiter with its grant table) for cfg's policy over the durable store wm.
+func newDelegation(cfg *config.Config, bus io.EventBus, wm watermark.Store, m *metrics.Metrics) (*delegation.RecallRegistry, *delegation.Arbiter) {
+	dcfg := delegation.Config{
+		Cooldown: delegation.CooldownConfigDefault(),
+		Metrics:  &delegationMetricsAdapter{m: m},
+	}
+	if cfg.Server.Delegation.Policy == config.DelegationPolicyExclusive {
+		// Single writer: grant only while no OTHER session is subscribed to
+		// the volume (every mount holds exactly one Subscribe stream). A
+		// newcomer's first contending RPC recalls the holder through the
+		// normal arbitration path, and further grants are refused while both
+		// are mounted.
+		dcfg.GrantGate = func(owner, volume string) bool {
+			return !bus.HasOtherSubscribers(volume, owner)
+		}
+	}
+	recalls := delegation.NewRecallRegistry(cfg.Server.Session.GracePeriod)
+	return recalls, delegation.NewArbiter(recalls, dcfg, time.Now, wm)
+}
+
+// RebuildDelegation discards the in-memory delegation state (grant table,
+// recall registry) and builds a fresh one over the same durable watermark
+// store — exactly what a server process restart does. No-op when delegation
+// is off. Callers must rebuild the gRPC services (GetGrpcServices) and any
+// SessionManager OnReap hook afterwards. Used by crash-simulation tests.
+func (c *AppContext) RebuildDelegation() {
+	if c.Delegation == nil {
+		return
+	}
+	c.Recalls, c.Delegation = newDelegation(c.Config, c.Bus, c.Watermark, c.Metrics)
 }
 
 // resolveWatermarkPath returns the default bbolt path for the watermark store.

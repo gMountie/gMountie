@@ -8,6 +8,19 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 
 - **Server write caching is off by default.** New `server.delegation.policy` (`off` | `exclusive` | `subtree`, default `off`). With `off` the server issues no write delegations, does not open `watermark.db`, and refuses `Apply`/`Recall` — WAL-enabled clients write through (and stop reopening the Recall stream). Set `exclusive` (single writer: no grant while another mount is attached) or `subtree` (previous behaviour, experimental multi-writer) to enable it. A WAL client that still holds unflushed ops from before the switch keeps them (retried, never dropped) until the server enables a policy again — unmount WAL clients before switching a server to `off`.
 
+### Fixes — client cache (found by the new torture harness)
+
+- **A peer's change could be missed for good.** Two races let a stale attribute or listing back into a client's cache after a push invalidation, where it was then trusted indefinitely: a fetch that sampled the server just before the invalidation, and a disk-tier load that read the old entry while the invalidation was deleting it. Both are now guarded by a per-path invalidation generation — as are the other ways an entry reaches the cache: a directory listing priming its children, the attrs a create/mkdir/setattr returns, the negative entry after an unlink, revalidation re-stamps and in-place size/mtime bumps. An invalidation also now deletes the disk copy before the memory copy, so a lookup racing it can no longer reload and keep the old entry.
+- **Writes could land on the wrong file after another client renamed it.** The kernel keeps name→inode entries for `fuse.entry_timeout`; after a peer renamed a file away, a local open of the old name could reach the moved inode and write to a different file. Push events now invalidate the kernel's dentry/attr/page caches too (Linux and macFUSE; FUSE-T still relies on the timeouts).
+
+### Fixes — write caching
+
+- A writer whose changes spread across the tree (common-ancestor = volume root) could never obtain a write delegation, so its WAL never deferred anything. The volume root is now requestable (sent as `.` on the wire).
+
+### Testing
+
+- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. Cache scenarios run in CI; write-caching scenarios run with `GMOUNTIE_TORTURE_WAL=1` and are the release gate for `wal.enabled` (they currently fail: WAL overlay read-your-own-writes bugs).
+
 ## [v0.29.0-alpha.1] — 2026-12-03
 
 (`v0.29.0-alpha.0` was withdrawn: its tag did not match the built commit. Use alpha.1.)
