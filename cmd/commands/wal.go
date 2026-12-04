@@ -102,7 +102,7 @@ func renderQuarantine(out io.Writer, volume, path string, entries []wal.Quaranti
 		_, _ = fmt.Fprintf(out, "No quarantined writes for %s.\n", volume)
 		return
 	}
-	_, _ = fmt.Fprintf(out, "%d write(s) for %s were refused by the server and are kept in %s:\n\n", len(entries), volume, path)
+	_, _ = fmt.Fprintf(out, "%d write(s) for %s were not applied and are kept in %s\n(WHY: refused = the server rejected it, depends = queued on a refused path,\nfenced = another client took the volume over while this one was away):\n\n", len(entries), volume, path)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "WHEN\tOP\tPATH\tBYTES\tWHY\tSERVER ERROR")
 	for _, e := range entries {
