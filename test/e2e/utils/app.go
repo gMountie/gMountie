@@ -1109,6 +1109,7 @@ func (c *AppTestingContext) RestartServerCrash() error {
 // not release their delegations), then the in-memory state is replaced as in
 // RestartServerCrash. Requires WithTCPTransport.
 func (c *AppTestingContext) RestartServerGraceful() error {
+	c.serverCtx.SessionManager.BeginShutdown()
 	c.KillServer() // GracefulStop would block on the live Keepalive/Subscribe streams
 	if err := c.serverCtx.SessionManager.Stop(context.Background()); err != nil {
 		return errors.Wrap(err, "stop session manager")
