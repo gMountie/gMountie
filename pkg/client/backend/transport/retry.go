@@ -31,6 +31,17 @@ func isRetryableGrpcError(err error) bool {
 		return false
 	}
 	switch s.Code() {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Aborted:
+		return true
+	}
+	return false
+}
+
+// isAmbiguousGrpcError reports whether a failed attempt may nevertheless have
+// been executed by the server (the reply was lost). Aborted ("session not
+// found") is the server refusing BEFORE executing anything, so it is not.
+func isAmbiguousGrpcError(err error) bool {
+	switch status.Code(err) {
 	case codes.Unavailable, codes.DeadlineExceeded:
 		return true
 	}
@@ -76,6 +87,7 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 	startID := c.SessionID()
 	deadline := time.Now().Add(window)
 	backoff := retryInitialDelay
+	ambiguous := false // some attempt may have executed server-side
 
 	for {
 		// Per-attempt ctx: carries fuseCtx values, own deadline, NOT cancelled
@@ -93,16 +105,20 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		if !isRetryableGrpcError(err) {
 			return zero, err // permanent
 		}
+		ambiguous = ambiguous || isAmbiguousGrpcError(err)
 		if window <= 0 || life.Err() != nil {
 			return zero, err // fail-fast mode, or unmounting
 		}
 		// Session changed (Create-fallback after a server restart). classFdOp
 		// closures run reclaimIfStale on each attempt and reopen their fd, so
 		// they keep retrying within the window to self-heal. classPathMutation
-		// still bails: it has no fd to reopen and replaying against the new
-		// session's empty idempotency cache could surface a spurious
-		// EEXIST/ENOENT. classIdempotentRead is path-based and also continues.
-		if c.SessionID() != startID && class == classPathMutation {
+		// bails only if an earlier attempt may have EXECUTED (its reply lost):
+		// replaying that against the new session's empty idempotency cache
+		// could surface a spurious EEXIST/ENOENT. Attempts refused with
+		// "session not found" (Aborted) never executed, so retrying them on
+		// the new session is safe — the common case right after a restart,
+		// which used to fail the op (ENOENT). classIdempotentRead continues.
+		if c.SessionID() != startID && class == classPathMutation && ambiguous {
 			return zero, err
 		}
 		remaining := time.Until(deadline)

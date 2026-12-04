@@ -224,7 +224,8 @@ func joinPath(parent, name string) string {
 // errno, instead of the blanket EIO that loses errno fidelity. The mapping
 // mirrors what the server actually produces (controller/*.go, grpc/auth.go):
 //
-//	NotFound         → ENOENT  (path gone, fd/session not found — e.g. reaped)
+//	NotFound         → ENOENT  (path gone; fd not found in session)
+//	Aborted          → EIO     (session not found — retried until the window ends)
 //	PermissionDenied → EACCES  (ACL/identity denial, session ownership)
 //	Unauthenticated  → EACCES  (revoked cert, bad credentials)
 //	anything else    → EIO     (honest "transport-level unknown")
@@ -246,8 +247,9 @@ func statusFromRPCError(err error) proto.FsError {
 // fdOpStatus maps an error from an fd-keyed RPC (Read/Write/Flush/Fsync/
 // Release/Allocate/locks/CopyFileRange/Lseek) to a proto.FsError. It differs from
 // statusFromRPCError on exactly one code: an fd-op addresses an already-open
-// server fd, never a path, so a gRPC NotFound ("session not found" / "fd not
-// found in session") means the handle is STALE — the file still exists, our
+// server fd, never a path, so a gRPC NotFound ("fd not found in session") or
+// an Aborted that outlived the retry window ("session not found") means the
+// handle is STALE — the file still exists, our
 // fd/session is gone. That must surface as ESTALE, not the misleading ENOENT
 // ("No such file or directory") a path op would return. Every other code is
 // mapped identically to statusFromRPCError.
@@ -256,7 +258,7 @@ func fdOpStatus(err error) proto.FsError {
 	if errors.As(err, &re) {
 		return re.st
 	}
-	if s, ok := grpcstatus.FromError(err); ok && s != nil && s.Code() == codes.NotFound {
+	if s, ok := grpcstatus.FromError(err); ok && s != nil && (s.Code() == codes.NotFound || s.Code() == codes.Aborted) {
 		return proto.FsError_FS_ESTALE
 	}
 	return statusFromRPCError(err)

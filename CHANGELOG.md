@@ -21,9 +21,15 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 - **`ENOTDIR` after replacing a file with a directory.** With the unlink and mkdir both pending, lookups and listings under the new directory went to the server, which still had the file. Pending deletes and pending directories now hide the server's view beneath them. (Hardening: overlay inode numbers no longer overlap real ones or the root's.)
 - A synchronous rename into a directory that existed only in the WAL failed `ENOENT` (the server had not seen the directory yet); it now flushes first.
 
+### Fixes — reconnecting after a server restart
+
+- **The first operations after a server restart could fail.** A request still carrying the old session id was refused with `NotFound`, which the client reported as `ENOENT` (a rename of an existing directory "not found"), or, for a mutation retried across the session change, `EIO`. An unknown session is now `Aborted` ("not executed"): the client retries it on its re-established session, for every kind of operation (path mutations only bail if an earlier attempt may already have executed). fd operations on a lost session reopen their fd instead of failing `ESTALE` (**wire contract change**).
+- **Unmount right after a restart left writes behind.** The final write-cache flush failed while the session was still recovering, the writes stayed in `wal.db` for the next mount, and unmount reported success. The final flush now retries transient failures for up to 30 s, and unmount returns an error if writes still could not be flushed.
+- Clients reconnect within 5 s of the server coming back (gRPC's default reconnect backoff grows to 2 minutes).
+
 ### Testing
 
-- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI except the write-caching server-restart ones (`GMOUNTIE_TORTURE_WAL_RESTART=1`), which still fail intermittently: occasionally deferred ops are missing on the server after a graceful restart, and rarely a rename returns EIO after a crash restart. A rare (~1 in 140) two-client `EISDIR` remains in the cache scenario (a window between a push invalidation and the kernel dentry notify).
+- New model-checked torture harness (`test/e2e/torture`): seeded random op streams on one or two real mounts, checked against an in-memory model, plus server crash/graceful-restart scenarios. All scenarios run in CI. A rare (~1 in 140) two-client `EISDIR` remains in the cache scenario (a window between a push invalidation and the kernel dentry notify).
 
 ## [v0.29.0-alpha.1] — 2026-12-03
 

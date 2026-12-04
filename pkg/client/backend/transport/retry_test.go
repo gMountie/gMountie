@@ -28,6 +28,7 @@ func (s *RetryTestSuite) TestIsRetryableGrpcError_Codes() {
 		{"non-grpc plain error", errors.New("boom"), false},
 		{"Unavailable", status.Error(codes.Unavailable, "down"), true},
 		{"DeadlineExceeded", status.Error(codes.DeadlineExceeded, "slow"), true},
+		{"Aborted (session not found)", status.Error(codes.Aborted, "session not found"), true},
 		{"NotFound", status.Error(codes.NotFound, "no"), false},
 		{"InvalidArgument", status.Error(codes.InvalidArgument, "bad"), false},
 	}
@@ -206,6 +207,42 @@ func (s *RetryOpSuite) TestPathMutationBailsOnSessionChange() {
 	})
 	s.Require().Error(err)
 	s.Equal(1, calls) // bailed after the first attempt, did not retry
+}
+
+// A path mutation refused with "session not found" (Aborted) was never
+// executed, so it is retried on the re-established session — after a server
+// restart the first mutation used to fail (ENOENT) instead.
+func (s *RetryOpSuite) TestPathMutationRetriesSessionNotFoundAcrossSessionChange() {
+	f := &fakeRetryClient{id: "A", life: context.Background(), window: 2 * time.Second, meta: 20 * time.Millisecond}
+	calls := 0
+	v, err := retryOp[int](f, context.Background(), "Rename", classPathMutation, f.meta, func(ctx context.Context) (int, error) {
+		calls++
+		if f.SessionID() == "A" {
+			f.setID("B") // recovery re-creates the session meanwhile
+			return 0, status.Error(codes.Aborted, "session not found")
+		}
+		return 7, nil
+	})
+	s.Require().NoError(err)
+	s.Equal(7, v)
+	s.Equal(2, calls)
+}
+
+// ...but once an attempt was ambiguous (Unavailable: it may have executed),
+// a session change still bails, even if a later attempt is a clean refusal.
+func (s *RetryOpSuite) TestPathMutationBailsAfterAmbiguousAttemptOnSessionChange() {
+	f := &fakeRetryClient{id: "A", life: context.Background(), window: 2 * time.Second, meta: 20 * time.Millisecond}
+	calls := 0
+	_, err := retryOp[int](f, context.Background(), "Rename", classPathMutation, f.meta, func(ctx context.Context) (int, error) {
+		calls++
+		if calls == 1 {
+			return 0, status.Error(codes.Unavailable, "reply lost")
+		}
+		f.setID("B")
+		return 0, status.Error(codes.Aborted, "session not found")
+	})
+	s.Require().Error(err)
+	s.Equal(2, calls)
 }
 
 // Idempotent read continues across a session change.

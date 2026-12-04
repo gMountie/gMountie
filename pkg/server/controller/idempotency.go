@@ -12,7 +12,10 @@ import (
 )
 
 // resolveSession looks up a session by id and enforces ownership.
-// Empty id → InvalidArgument; unknown id → NotFound.
+// Empty id → InvalidArgument; unknown id → Aborted ("session not found"): the
+// request was NOT executed, so a client retries it once its session is
+// re-established (after a server restart or a reap) — distinct from NotFound,
+// which means a path is gone.
 // When the session was created with a non-empty principal, the caller's
 // principal (from ctx) must match — otherwise PermissionDenied is returned.
 // This check is a no-op for sessions created without an auth layer (empty
@@ -27,7 +30,7 @@ func resolveSession(ctx context.Context, sessions service.SessionManager, sessio
 	if err != nil {
 		// Fingerprint, never the raw id: session_id is a bearer token and this
 		// string lands in the finish-call log line via grpc.error (#62 redaction).
-		return nil, status.Errorf(codes.NotFound, "session not found: %s", common.FingerprintID(sessionID))
+		return nil, status.Errorf(codes.Aborted, "session not found: %s", common.FingerprintID(sessionID))
 	}
 	// Ownership check: reject if session belongs to a specific principal and
 	// the caller is different (or unauthenticated under a session-owning server).

@@ -151,11 +151,10 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) fuse.Status
    immediately (the common case for a handle that has never gone stale).
 
 2. **Restart-vs-reap gate.** The session changed. Compare `client.BootEpoch()`
-   to `cur.epoch`. **Equal → a same-process reap:** return `fuse.OK` *without
-   reopening*. The fd-op then proceeds with the dead fd and the server returns
-   a clean `NotFound`, so the application gets an honest error instead of a
-   silently-substituted file. Only when the epoch **differs** (a true restart)
-   does reclaim continue.
+   to `cur.epoch`. **Equal → a same-process reap:** return `ESTALE` *without
+   reopening* — a permanent error, so the application gets an honest error
+   instead of a silently-substituted file. Only when the epoch **differs** (a
+   true restart) does reclaim continue.
 
 3. **Acquire `reopenMu`.** Re-check both the session id and the epoch under
    the lock (a racing caller may have already reclaimed, or the change may have
@@ -193,8 +192,15 @@ change (no fd to reopen; replay-unsafe against the new session's empty
 idempotency table).
 
 This relaxation does not cause a reaped fd to loop: on a reap, `reclaimIfStale`
-does not reopen, the op sends the dead fd, and the server returns `NotFound` —
-a *permanent* (non-retryable) status — so `retryOp` returns it immediately.
+returns `ESTALE` without reopening — a *permanent* (non-retryable) error — so
+`retryOp` returns it immediately.
+
+`classPathMutation` bails on a session change only if an earlier attempt was
+*ambiguous* (`Unavailable`/`DeadlineExceeded`: it may have executed). The
+server refuses a request carrying an unknown session id with `Aborted`
+("session not found") before executing anything, so an attempt refused that
+way is retried on the new session — the common case for the first mutations
+after a server restart, which used to fail `ENOENT`.
 
 ---
 
@@ -295,7 +301,6 @@ Contrast — a same-process **reap** (server stays up, epoch unchanged):
 SessionHandshake: Resume(A) → Resumed=false → Create → sessionID=B, epoch=E1
   reclaimIfStale: state.sessionID(A) ≠ client.SessionID(B)   [stale]
                   client.BootEpoch(E1) == state.epoch(E1)    [reap → do NOT reopen]
-    → return OK without reopening
-  Read(fd=7, sid=A) ─▶ server: session A unknown ─▶ NotFound ─▶ ENOENT
+    → ESTALE (permanent; the dead fd is never sent)
 app read() gets a clean error — no silent file substitution
 ```

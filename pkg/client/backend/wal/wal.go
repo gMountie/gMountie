@@ -40,6 +40,7 @@ import (
 	stderrors "errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pkg/errors"
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -454,6 +455,29 @@ func (c *Coordinator) StartupReplay(ctx context.Context) {
 //
 // The Overlay and delegation.Manager have their own lifecycles and are NOT closed
 // here.
+// finalFlush is Close's flush: transient failures (see isTransientFlushErr)
+// are retried with backoff for closeFlushWindow, so an unmount racing a server
+// restart still delivers the writes instead of leaving them in wal.db.
+func (c *Coordinator) finalFlush(maxSeq uint64) error {
+	window := c.cfg.closeFlushWindow
+	if window == 0 {
+		window = defaultCloseFlushWindow
+	}
+	deadline := time.Now().Add(window)
+	backoff := 100 * time.Millisecond
+	for {
+		err := c.Flush(context.Background(), maxSeq)
+		if err == nil || !isTransientFlushErr(err) || window < 0 || time.Now().After(deadline) {
+			return err
+		}
+		log.Log.Warn("wal close: final flush failed transiently; retrying", zap.Error(err))
+		time.Sleep(backoff)
+		if backoff < time.Second {
+			backoff *= 2
+		}
+	}
+}
+
 func (c *Coordinator) Close() error {
 	c.stopFlusher()
 	c.flusherWg.Wait()
@@ -463,7 +487,7 @@ func (c *Coordinator) Close() error {
 		ops, err := c.log.Replay(0)
 		if err == nil && len(ops) > 0 {
 			maxSeq := ops[len(ops)-1].Seq
-			flushErr = c.Flush(context.Background(), maxSeq)
+			flushErr = c.finalFlush(maxSeq)
 		}
 	}
 

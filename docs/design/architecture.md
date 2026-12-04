@@ -169,10 +169,12 @@ The client treats the keepalive stream as its disconnect detector. If
 2. If `Resume` returns `resumed: false`, the server has already reaped
    the session. The client falls back to a fresh `Create`, stores the
    new session id, and reopens the keepalive stream. **Previously open
-   fds are now invalid** — the next read/write against one will return
-   `NotFound` from the server and the client surfaces `EIO` to the
-   kernel. The kernel will see an EIO and the userspace app can reopen
-   the file.
+   fds are now invalid**: after a server *restart* the client reopens them
+   by path (session reclaim); after a same-process *reap* the next
+   read/write against one fails `ESTALE` and the app can reopen the file.
+   A request that still carries the old session id is refused with
+   `Aborted` ("session not found" — not executed) and retried on the
+   re-established session.
 3. Both Resume and Create can fail; the client retries with capped
    exponential backoff (200 ms → 5 s).
 

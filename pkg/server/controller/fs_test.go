@@ -291,7 +291,7 @@ func (s *RpcServerTestSuite) TestMkdirDuplicateRequestIDReturnsCachedReply() {
 	s.Assert().Equal(r1.Status, r2.Status, "duplicate request_id must return the cached reply")
 }
 
-func (s *RpcServerTestSuite) TestMkdirUnknownSessionReturnsNotFound() {
+func (s *RpcServerTestSuite) TestMkdirUnknownSessionReturnsAborted() {
 	request := &proto.MkdirRequest{
 		Volume: "testVolume", Path: "/p", Mode: 0,
 		Caller:    CreateCaller(0, 0, 0),
@@ -300,7 +300,7 @@ func (s *RpcServerTestSuite) TestMkdirUnknownSessionReturnsNotFound() {
 	}
 	_, err := s.server.Mkdir(context.Background(), request)
 	s.Require().Error(err)
-	s.Assert().Equal(codes.NotFound, status.Code(err))
+	s.Assert().Equal(codes.Aborted, status.Code(err))
 }
 
 func (s *RpcServerTestSuite) TestUnlinkEmitsDeletedEvent() {
