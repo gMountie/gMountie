@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,7 +68,7 @@ type env struct {
 	src    string
 	volume string
 	first  mount
-	// applies counts Apply streams the server served — evidence that
+	// applies counts Apply streams the server accepted — evidence that
 	// deferred (write-cached) ops were actually flushed through the WAL.
 	applies atomic.Int64
 }
@@ -77,10 +78,11 @@ func (s *TortureSuite) newEnv(policy string, extra ...utils.TestOptions) *env {
 	const vol = "torture"
 	e := &env{src: src, volume: vol}
 	countApply := func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if strings.HasSuffix(info.FullMethod, "/Apply") {
-			e.applies.Add(1)
+		err := handler(srv, ss)
+		if err == nil && strings.HasSuffix(info.FullMethod, "/Apply") {
+			e.applies.Add(1) // only streams the server accepted (not e.g. stale-session refusals)
 		}
-		return handler(srv, ss)
+		return err
 	}
 	opts := append([]utils.TestOptions{
 		utils.WithServerStreamInterceptors(countApply),
@@ -286,6 +288,64 @@ func (s *TortureSuite) TestServerCrashRestartWAL() {
 
 func (s *TortureSuite) TestServerGracefulRestartWAL() {
 	s.testRestart((*utils.AppTestingContext).RestartServerGraceful)
+}
+
+// TestRestartContenderNotClobbered: A holds the volume grant with a deferred
+// write when the server restarts; while A is still cut off, B writes the same
+// file and flushes it. A's later replay must not overwrite B's newer write —
+// B either waits for A to reclaim and flush first, or A's stale ops are
+// fenced (loudly). Before grant reclaim, the replay silently won.
+func (s *TortureSuite) TestRestartContenderNotClobbered() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithProxy())
+	r := s.Require()
+
+	// A alone on the volume: write until one is deferred (the grant is
+	// requested on A's first mutations).
+	var name string
+	for i := 0; i < 50 && name == ""; i++ {
+		n := fmt.Sprintf("f%d", i)
+		r.NoError(os.WriteFile(filepath.Join(e.first.root, n), []byte("from A"), 0o644))
+		if _, err := os.Stat(filepath.Join(e.src, n)); os.IsNotExist(err) {
+			name = n
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.NotEmpty(name, "A never got a grant (no write was deferred)")
+
+	e.ctx.Proxy().Sever()
+	r.NoError(e.ctx.RestartServerCrash())
+
+	cache := s.cacheCfg()
+	sib, err := e.ctx.NewSiblingClientDirect(&cache)
+	r.NoError(err)
+	v, err := utils.NewTestVolumeWithExistingSrc(e.volume, e.src)
+	r.NoError(err)
+	r.NoError(sib.SingleVolumeMounter.Mount(e.volume, v.GetMountPath()))
+	r.NoError(os.WriteFile(filepath.Join(v.GetMountPath(), name), []byte("from B, later"), 0o644))
+	r.NoError(sib.SingleVolumeMounter.Unmount(e.volume)) // B's write is on the server
+	_ = sib.Close()
+	got, err := os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err)
+	r.Equal("from B, later", string(got))
+
+	// A reconnects; drive its flush (fsync) until the server accepted an Apply
+	// stream from it — otherwise the replay never happens and the check below
+	// passes vacuously (the ops would wait in wal.db for the next mount).
+	e.ctx.Proxy().Restore()
+	before := e.applies.Load()
+	r.Eventually(func() bool {
+		f, err := os.OpenFile(filepath.Join(e.first.root, name), os.O_RDONLY, 0)
+		if err != nil {
+			return false
+		}
+		_ = f.Sync()
+		_ = f.Close()
+		return e.applies.Load() > before
+	}, 30*time.Second, 200*time.Millisecond, "A never flushed after reconnecting")
+	r.NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	got, err = os.ReadFile(filepath.Join(e.src, name))
+	r.NoError(err)
+	s.Equal("from B, later", string(got), "A's pre-restart write replayed over B's later one")
 }
 
 func TestTortureSuite(t *testing.T) {
