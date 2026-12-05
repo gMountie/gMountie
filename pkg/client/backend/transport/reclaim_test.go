@@ -10,6 +10,7 @@ import (
 
 	grpcmocks "go.gmountie.dev/gmountie/internal/mocks/pkg/client/grpc"
 	mockProto "go.gmountie.dev/gmountie/internal/mocks/pkg/proto"
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
@@ -261,4 +262,45 @@ func (s *ReclaimStaleSuite) TestReclaimOnRestart() {
 
 func TestReclaimStaleSuite(t *testing.T) {
 	suite.Run(t, new(ReclaimStaleSuite))
+}
+
+// restartedClient returns a mock client in the "server restarted" state
+// (session and boot epoch both changed since the handle was opened).
+func (s *ReclaimStaleSuite) restartedClient() (*grpcmocks.MockClient, *mockProto.MockRpcFileClient) {
+	client := grpcmocks.NewMockClient(s.T())
+	client.EXPECT().Metrics().Return(nil).Maybe()
+	fileClient := mockProto.NewMockRpcFileClient(s.T())
+	client.EXPECT().SessionID().Return("B").Maybe()
+	client.EXPECT().BootEpoch().Return("epoch-2").Maybe()
+	client.EXPECT().File().Return(fileClient).Maybe()
+	return client, fileClient
+}
+
+// TestReopensAtRenamedPath: a file renamed while open is reopened at its NEW
+// path after a server restart — the open-time path names nothing now.
+func (s *ReclaimStaleSuite) TestReopensAtRenamedPath() {
+	client, fileClient := s.restartedClient()
+	fileClient.EXPECT().Open(mock.Anything, mock.MatchedBy(func(req *proto.OpenRequest) bool {
+		return req.Path == "logs/app.log.1"
+	}), mock.Anything).Return(&proto.OpenReply{Fd: 9, Status: proto.FsError_FS_OK}, nil).Once()
+
+	h := s.newStaleHandle(client, fileClient, "logs/app.log", 7, uint32(syscall.O_WRONLY), "A")
+	var open backend.OpenPaths
+	open.Add(h.path)
+	open.Rename("logs/app.log", "logs/app.log.1")
+
+	s.Require().Equal(proto.FsError_FS_OK, h.reclaimIfStale(context.Background()))
+}
+
+// TestUnlinkedHandleIsNotReopened: a file unlinked while open must not be
+// reclaimed by path — the name may now be a different file.
+func (s *ReclaimStaleSuite) TestUnlinkedHandleIsNotReopened() {
+	client, fileClient := s.restartedClient()
+	h := s.newStaleHandle(client, fileClient, "tmp/x", 7, uint32(syscall.O_RDWR), "A")
+	var open backend.OpenPaths
+	open.Add(h.path)
+	open.Unlink("tmp/x")
+
+	s.Equal(proto.FsError_FS_ESTALE, h.reclaimIfStale(context.Background()))
+	fileClient.AssertNotCalled(s.T(), "Open", mock.Anything, mock.Anything, mock.Anything)
 }

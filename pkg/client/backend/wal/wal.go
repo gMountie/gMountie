@@ -246,6 +246,17 @@ func (c *Coordinator) Drain(
 	}
 }
 
+// BeforeWire implements transport.WireGate: a handle is about to stream bytes
+// for path straight to the server (a big write, a coalescer overflow or
+// drain). When the WAL holds pending ops for path, they are applied first —
+// the direct write must land after, not under, e.g. a deferred O_TRUNC.
+func (c *Coordinator) BeforeWire(ctx context.Context, path string) proto.FsError {
+	if !c.Has(path) {
+		return proto.FsError_FS_OK
+	}
+	return c.Fsync(ctx)
+}
+
 // RecordOp admits, gen-stamps, and durably appends op, then applies it to the
 // in-memory overlay.
 //

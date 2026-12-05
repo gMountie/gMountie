@@ -42,6 +42,8 @@ type DelegationOracle interface {
 // caught by backend.TestFileSystemBackendMethodSet, which forces a per-layer review.
 type cachedBackend struct {
 	backend.PassthroughBackend
+	// open tracks open handles' paths so Rename/Unlink move or detach them.
+	open       backend.OpenPaths
 	cfg        Config
 	acct       *accountant
 	attr       *attrCache
@@ -507,13 +509,18 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 	if !ok {
 		return b.Inner.Read(ctx, fh, off, dest)
 	}
+	if ch.path.Detached() {
+		// The file was unlinked/replaced while open: its path's cache entries
+		// (attr version, chunks) belong to a different file, if any.
+		return b.Inner.Read(ctx, ch.inner, off, dest)
+	}
 	// Pin the file's trusted attrs (served from the attr cache when trusted
 	// this epoch, else one revalidation/stat). Cached chunks are served only if
 	// they were read under this exact Version, and a short (EOF) chunk only if
 	// it ends at this exact Size — so a missed invalidation can never surface
 	// stale bytes. Without a trusted attr (e.g. the path was unlinked while
 	// open) the cache is bypassed entirely.
-	cur, ast := b.Stat(ctx, ch.path)
+	cur, ast := b.Stat(ctx, ch.path.Get())
 	if ast != proto.FsError_FS_OK || cur == nil {
 		return b.Inner.Read(ctx, ch.inner, off, dest)
 	}
@@ -535,12 +542,12 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 			want = int(chunkSize) - insideOff
 		}
 		// Try cache first.
-		cached, cver := b.data.getV(ch.path, chunkIndex)
+		cached, cver := b.data.getV(ch.path.Get(), chunkIndex)
 		if cached != nil && (cver != ver ||
 			(int64(len(cached)) < chunkSize && chunkStart+int64(len(cached)) != size)) {
 			// Read under a different file version, or a short tail chunk that no
 			// longer marks EOF (the file grew): stale. Drop the path's chunks.
-			b.data.invalidatePath(ch.path)
+			b.data.invalidatePath(ch.path.Get())
 			cached = nil
 		}
 		if cached != nil {
@@ -591,7 +598,7 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 		// so the chunks cached below carry the generation as-of the read. If an
 		// invalidation lands during/after the fetch, the persist of these chunks
 		// is dropped (or undone) rather than resurrecting stale bytes on disk.
-		spanGen := b.data.currentGen(ch.path)
+		spanGen := b.data.currentGen(ch.path.Get())
 		buf := make([]byte, spanChunks*int(chunkSize))
 		n, st := b.Inner.Read(ctx, ch.inner, chunkStart, buf)
 		if st != proto.FsError_FS_OK {
@@ -619,7 +626,7 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 			}
 			cbuf := make([]byte, ce-cs)
 			copy(cbuf, buf[cs:ce])
-			b.data.putGen(ch.path, chunkIndex+j, cbuf, spanGen, ver)
+			b.data.putGen(ch.path.Get(), chunkIndex+j, cbuf, spanGen, ver)
 		}
 		// Chunks cached; wake any waiters so they serve from cache.
 		if finishSpan != nil {
@@ -770,7 +777,13 @@ func (b *cachedBackend) Open(ctx context.Context, p string, flags uint32) (backe
 	if st != proto.FsError_FS_OK {
 		return nil, st
 	}
-	return newCachedHandle(h, p), proto.FsError_FS_OK
+	return b.track(newCachedHandle(h, p)), proto.FsError_FS_OK
+}
+
+// track registers an open handle's path so renames move it.
+func (b *cachedBackend) track(ch *cachedHandle) *cachedHandle {
+	b.open.Add(ch.path)
+	return ch
 }
 
 func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
@@ -797,7 +810,7 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 	// this path invalidates the getxattr cache, so this can't go stale.
 	b.getxattr.put(full, securityCapabilityXAttr, nil, proto.FsError_FS_ENO_XATTR)
 	b.attr.putReply(full, a, epoch, untouched)
-	return newCachedHandle(h, full), a, proto.FsError_FS_OK
+	return b.track(newCachedHandle(h, full)), a, proto.FsError_FS_OK
 }
 
 func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off int64, data []byte) (uint32, proto.FsError) {
@@ -805,8 +818,8 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 	if st != proto.FsError_FS_OK {
 		return n, st
 	}
-	if ch, ok := fh.(*cachedHandle); ok {
-		b.data.invalidateRange(ch.path, off, int64(len(data)))
+	if ch, ok := fh.(*cachedHandle); ok && !ch.path.Detached() {
+		b.data.invalidateRange(ch.path.Get(), off, int64(len(data)))
 		// Optimistic attr update instead of eviction. We just wrote n bytes at
 		// off, so we are authoritative on the file's new minimum size: bump the
 		// cached size and stamp the path verified so the GetAttr macOS/FUSE-T
@@ -814,7 +827,7 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 		// Evicting here turned a 1 GB Finder copy into ~28k GetAttr RPCs (Linux
 		// hides it behind the kernel attr cache; FUSE-T does not). Release
 		// reconciles with the server's authoritative attrs.
-		b.attr.bumpSize(ch.path, off+int64(n), b.validity.currentEpoch())
+		b.attr.bumpSize(ch.path.Get(), off+int64(n), b.validity.currentEpoch())
 	}
 	return n, proto.FsError_FS_OK
 }
@@ -828,6 +841,9 @@ func (b *cachedBackend) Release(ctx context.Context, fh backend.FileHandle) prot
 	// (full GetAttr, not revalidation) and served stale data chunks that the
 	// revalidation path would have invalidated (regression in e2e
 	// TestRestartRevalidatesAfterMutation).
+	if ch, ok := fh.(*cachedHandle); ok {
+		b.open.Remove(ch.path)
+	}
 	return b.Inner.Release(ctx, unwrapHandle(fh))
 }
 
@@ -841,15 +857,37 @@ func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off
 	if st != proto.FsError_FS_OK {
 		return st
 	}
-	if ch, ok := fh.(*cachedHandle); ok {
-		b.data.invalidateRange(ch.path, int64(off), int64(size))
-		// Same optimistic-update rationale as Write: allocation can grow the
-		// file, so bump the cached size and keep the entry verified rather than
-		// evicting it. Release reconciles with the server.
-		b.attr.bumpSize(ch.path, int64(off+size), b.validity.currentEpoch())
+	if ch, ok := fh.(*cachedHandle); ok && !ch.path.Detached() {
+		switch {
+		case mode&(fallocCollapseRange|fallocInsertRange) != 0:
+			// Collapse/insert SHIFT every byte after off: no cached chunk
+			// past off is valid any more, and the size moved both ways.
+			b.data.invalidatePath(ch.path.Get())
+			b.attr.invalidate(ch.path.Get())
+		case mode&fallocKeepSize != 0:
+			// Punch-hole / keep-size allocation: the range's bytes (zeros for
+			// a hole) changed but the size did not — bumping it would invent
+			// a size the file does not have.
+			b.data.invalidateRange(ch.path.Get(), int64(off), int64(size))
+			b.attr.invalidate(ch.path.Get())
+		default:
+			b.data.invalidateRange(ch.path.Get(), int64(off), int64(size))
+			// Same optimistic-update rationale as Write: allocation can grow
+			// the file, so bump the cached size and keep the entry verified
+			// rather than evicting it. Release reconciles with the server.
+			b.attr.bumpSize(ch.path.Get(), int64(off+size), b.validity.currentEpoch())
+		}
 	}
 	return proto.FsError_FS_OK
 }
+
+// fallocate(2) mode bits (Linux values; the wire carries the Linux mode and
+// the server is Linux-only, so these hold on every client OS).
+const (
+	fallocKeepSize      = 0x01
+	fallocCollapseRange = 0x08
+	fallocInsertRange   = 0x20
+)
 
 // SetLk/SetLkw: see GetLk — not overridden, forwarded via PassthroughBackend.
 
@@ -861,9 +899,9 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 	if st != proto.FsError_FS_OK {
 		return n, st
 	}
-	if ch, ok := fhOut.(*cachedHandle); ok && n > 0 {
-		b.data.invalidateRange(ch.path, int64(offOut), int64(n))
-		b.attr.invalidate(ch.path)
+	if ch, ok := fhOut.(*cachedHandle); ok && n > 0 && !ch.path.Detached() {
+		b.data.invalidateRange(ch.path.Get(), int64(offOut), int64(n))
+		b.attr.invalidate(ch.path.Get())
 	}
 	return n, proto.FsError_FS_OK
 }
@@ -923,6 +961,7 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	b.access.invalidate(p)
 	b.getxattr.invalidate(p)
 	b.data.invalidatePath(p)
+	b.open.Unlink(p)
 	parent := pathParent(p)
 	b.dir.invalidate(parent)
 	b.attr.invalidate(parent) // Unlink changes the parent's mtime
@@ -945,6 +984,7 @@ func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) pro
 	// to the per-entry ops (unlink/create) that must stay O(1).
 	b.invalidateSubtree(oldPath)
 	b.invalidateSubtree(newPath)
+	b.open.Rename(oldPath, newPath) // open handles follow the file
 	oldParent := pathParent(oldPath)
 	newParent := pathParent(newPath)
 	b.dir.invalidate(oldParent)

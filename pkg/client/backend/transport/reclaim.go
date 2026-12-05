@@ -52,6 +52,12 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
 		// This preserves the "fail cleanly past grace" contract.
 		return proto.FsError_FS_ESTALE
 	}
+	// The file was unlinked or replaced (renamed onto) while open: its path
+	// names nothing, or a different file — reopening it would silently swap
+	// another file into this fd.
+	if h.path.Detached() {
+		return proto.FsError_FS_ESTALE
+	}
 	// Boot epoch changed → the server process restarted. While it was down no
 	// client could write, so reopening by path is as safe as the original open.
 	h.reopenMu.Lock()
@@ -68,7 +74,7 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
 	reply, err := h.client.File().Open(ctx, &proto.OpenRequest{
 		Volume:    h.volume,
 		Caller:    h.reopenCaller,
-		Path:      h.path,
+		Path:      h.path.Get(),
 		Flags:     h.reopenFlags,
 		SessionId: live,
 		RequestId: uuid.NewString(),
@@ -80,7 +86,7 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
 		return reply.Status
 	}
 	log.Log.Info("reclaimed file handle after server restart",
-		zap.String("path", h.path),
+		zap.String("path", h.path.Get()),
 		zap.Uint64("old_fd", cur.fd), zap.Uint64("new_fd", reply.Fd))
 	h.state.Store(&fdState{fd: reply.Fd, sessionID: live, epoch: liveEpoch})
 	return proto.FsError_FS_OK

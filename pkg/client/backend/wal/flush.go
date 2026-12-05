@@ -495,10 +495,35 @@ func (c *Coordinator) Fsync(ctx context.Context) proto.FsError {
 	if c.log.PendingOps() == 0 {
 		return proto.FsError_FS_OK
 	}
-	if err := c.Flush(ctx, c.log.LastSeq()); err != nil {
-		return proto.FsError_FS_EIO
+	// A transient failure (server restarting, session not yet recovered, a
+	// recall in flight) is retried — like Close's final flush — within the
+	// close-flush window and the caller's context: failing an fsync (or the
+	// flush-first of a rename / fallocate) with EIO right after a server
+	// restart reported a data error for writes that were safe in the WAL.
+	window := c.cfg.closeFlushWindow
+	if window == 0 {
+		window = defaultCloseFlushWindow
 	}
-	return proto.FsError_FS_OK
+	deadline := time.Now().Add(window)
+	backoff := 50 * time.Millisecond
+	for {
+		err := c.Flush(ctx, c.log.LastSeq())
+		if err == nil {
+			return proto.FsError_FS_OK
+		}
+		if !isTransientFlushErr(err) || window < 0 || time.Now().After(deadline) {
+			return proto.FsError_FS_EIO
+		}
+		log.Log.Warn("wal fsync: flush failed transiently; retrying", zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return proto.FsError_FS_EINTR
+		case <-time.After(backoff):
+		}
+		if backoff < time.Second {
+			backoff *= 2
+		}
+	}
 }
 
 // FlushForRecall implements delegation.RecallFlusher. It performs a SINGLE

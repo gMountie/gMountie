@@ -12,12 +12,13 @@ import (
 // Release, Flush, Fsync, Allocate, locks) pass through to the inner
 // backend with the wrapper unwrapping itself first.
 //
-// Path() is the path the handle was opened against — needed by the
-// cache layer to key data-chunk invalidations off the right path
-// when an inner backend's path-from-handle accessor changes shape.
+// path is the file's CURRENT path — set at open and moved by renames while
+// the handle is open (cachedBackend.open) — so chunk/attr keys follow the
+// file. A detached path (the file was unlinked or replaced while open) names
+// nothing of this file's any more: the handle bypasses the cache.
 type cachedHandle struct {
 	inner backend.FileHandle
-	path  string
+	path  *backend.LivePath
 
 	// Sequential-read detection for prefetch over-read (cachedBackend.Read).
 	// A caching FUSE fs rarely sees the kernel fan reads out concurrently, so a
@@ -39,7 +40,7 @@ type cachedHandle struct {
 
 // newCachedHandle wraps an inner handle.
 func newCachedHandle(inner backend.FileHandle, path string) *cachedHandle {
-	return &cachedHandle{inner: inner, path: path, seqLast: -1}
+	return &cachedHandle{inner: inner, path: backend.NewLivePath(path), seqLast: -1}
 }
 
 // recordRead notes a read at chunkIndex and reports whether access has been
@@ -96,7 +97,7 @@ func (h *cachedHandle) beginSpanFetch(start, span int) (finish func()) {
 // Path returns the path the wrapper was constructed with. This is the
 // authoritative path for cache invalidation purposes — it's the path
 // the caller passed to Open/Create, not whatever inner.Path() returns.
-func (h *cachedHandle) Path() string { return h.path }
+func (h *cachedHandle) Path() string { return h.path.Get() }
 
 // Unwrap returns the inner handle. backend.BackendClient's resolveHandle
 // walks Unwrap chains to find the leaf *grpcFileHandle.

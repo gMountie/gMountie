@@ -178,15 +178,27 @@ func (c *dataCache) currentGen(path string) uint64 {
 
 // invalidatePath removes every chunk cached under any chunkIndex for
 // the given path. Called by Write/SetAttr(size)/Unlink/Rename in backend.go.
-// The generation is bumped BEFORE the memory removal so a reader whose sample
-// predates this call cannot re-insert in the gap between removal and bump.
+//
+// Order: bump, disk tier, bump again, memory.
+//   - The first bump precedes the disk clean so an async persist queued under
+//     the old generation is dropped/undone instead of re-writing a stale chunk
+//     after the clean (#141).
+//   - The second bump follows the disk clean: a reader that missed memory and
+//     loaded the still-present stale DISK chunk sampled at most the first
+//     bump's generation, so its insert after this point is dropped. (With one
+//     bump, a reader sampling after it could load the stale disk chunk and
+//     re-insert it as current.)
+//   - Both precede the memory removal, so a reader whose sample predates this
+//     call cannot re-insert in the gap between removal and bump.
 func (c *dataCache) invalidatePath(path string) {
+	c.bumpGen(path)
+	clean := c.persistCleaner == nil || c.persistCleaner(path)
 	c.bumpGen(path)
 	prefix := path + "\x00"
 	c.st.removeMatching(func(k string) bool {
 		return strings.HasPrefix(k, prefix)
 	})
-	if c.persistCleaner == nil || c.persistCleaner(path) {
+	if clean {
 		// Prune the path's generation entry now that every tier is cleared:
 		// bounds the map under write/delete churn (the #118 shape). Sound
 		// because the bump above advanced globalGen past any captured gen, so a
@@ -198,19 +210,21 @@ func (c *dataCache) invalidatePath(path string) {
 
 // invalidateRange removes chunks overlapping [off, off+size) for path.
 // Used by Write, Allocate and CopyFileRange — they only need to
-// invalidate the chunks the mutation touches.
+// invalidate the chunks the mutation touches. Same bump → disk → bump →
+// memory order as invalidatePath.
 func (c *dataCache) invalidateRange(path string, off, size int64) {
 	if size <= 0 {
 		return
 	}
-	c.bumpGen(path) // before the memory removal (see invalidatePath)
 	first := int(off / int64(c.chunkSizeBytes))
 	last := int((off + size - 1) / int64(c.chunkSizeBytes))
-	for i := first; i <= last; i++ {
-		c.st.remove(chunkKey(path, i))
-	}
+	c.bumpGen(path)
 	if c.persistRangeCleaner != nil {
 		c.persistRangeCleaner(path, first, last)
+		c.bumpGen(path)
+	}
+	for i := first; i <= last; i++ {
+		c.st.remove(chunkKey(path, i))
 	}
 }
 
