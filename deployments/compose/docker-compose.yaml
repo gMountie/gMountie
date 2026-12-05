@@ -26,13 +26,18 @@ services:
       - ALL
     security_opt:
       - "no-new-privileges:true"
-    # Read-only root filesystem. The server only writes to the data volume
-    # (/data, the named volume below) and to /tmp (provided as a tmpfs). The
-    # config is mounted read-only via `configs:` at /config.yaml; no TLS cert
-    # files are written in this quick-start.
+    # Read-only root filesystem. The server writes only to the data volume
+    # (/data), its state volume (/state: the self-signed TLS cert generated on
+    # first start, the write-caching watermark/grant store) and /tmp (tmpfs).
+    # The state volume keeps the certificate across restarts and upgrades, so
+    # clients' pinned fingerprint stays valid. The config is mounted read-only
+    # via `configs:` at /config.yaml.
     read_only: true
     tmpfs:
       - /tmp
+    environment:
+      XDG_STATE_HOME: /state
+    restart: unless-stopped
     command:
       - --config
       - /config.yaml
@@ -43,6 +48,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - data-volume:/data
+      - state-volume:/state
     configs:
       - source: server-config
         target: /config.yaml
@@ -54,11 +60,11 @@ services:
     ports:
       - "${GRPC_PORT:-9449}:9449"
 
-  # One-shot: give the data volume to uid/gid 1000 (least privilege) instead
-  # of the old `chmod 777` sidecar. Runs as root, chowns, exits.
+  # One-shot: give the data + state volumes to uid/gid 1000 (least privilege)
+  # instead of the old `chmod 777` sidecar. Runs as root, chowns, exits.
   init-permissions:
     image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-    command: chown 1000:1000 /data
+    command: chown 1000:1000 /data /state
     # Runs as root to chown the root-owned volume, then exits. Keep only the
     # one capability it needs (CHOWN) and forbid privilege escalation; the
     # root fs is read-only since the only thing it mutates is the mounted
@@ -72,10 +78,12 @@ services:
     read_only: true
     volumes:
       - data-volume:/data
+      - state-volume:/state
     restart: "no"
 
 volumes:
   data-volume:
+  state-volume:
 
 configs:
   server-config:

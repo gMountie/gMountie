@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -8,25 +9,91 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// remediate wraps a client-side error with an actionable hint based on its
-// kind. addr is the server endpoint, volume the target volume (may be "").
+// remediate turns a client-side error into one actionable line: what failed,
+// the likely fix, and the root cause — without the nested gRPC wrapping
+// ("rpc error: code = … desc = connection error: desc = \"transport: …\"").
+// addr is the server endpoint, volume the target volume (may be "").
 func remediate(err error, addr, volume string) error {
 	if err == nil {
 		return nil
 	}
+	cause := rootCause(err)
+	if isTLSFailure(cause) {
+		return tlsRemediation(addr, cause)
+	}
 	switch status.Code(err) {
 	case codes.Unauthenticated, codes.PermissionDenied:
-		return fmt.Errorf("authentication failed connecting to %s — check username/password "+
-			"(server stores argon2id hashes; generate with `gmountie genpass`): %w", addr, err)
+		return fmt.Errorf("authentication failed connecting to %s — check the username/password "+
+			"(the server stores argon2id hashes; generate one with `gmountie genpass`): %s", addr, cause)
 	case codes.NotFound:
-		return fmt.Errorf("volume %q not found on %s — run `gmountie ls %s` to list available volumes: %w",
-			volume, addr, addr, err)
+		return fmt.Errorf("volume %q not found on %s — run `gmountie ls %s` to list the available volumes: %s",
+			volume, addr, addr, cause)
 	}
 	if isUnreachable(err) {
-		return fmt.Errorf("server unreachable at %s — check the address/port, firewall, and that "+
-			"`gmountie serve` is running: %w", addr, err)
+		return fmt.Errorf("server unreachable at %s — check the address/port, the firewall, and that "+
+			"`gmountie serve` is running: %s", addr, cause)
 	}
 	return err
+}
+
+// tlsRemediation explains a failed TLS handshake by its kind.
+func tlsRemediation(addr, cause string) error {
+	low := strings.ToLower(cause)
+	switch {
+	case strings.Contains(low, "fingerprint changed"):
+		return fmt.Errorf("the TLS certificate of %s changed since it was first trusted — if the server "+
+			"was reinstalled or its certificate rotated, confirm the new fingerprint with `gmountie fingerprint` "+
+			"on the server, then remove the old entry as the message says; otherwise do NOT connect: %s", addr, cause)
+	case strings.Contains(low, "unknown authority"), strings.Contains(low, "self-signed"),
+		strings.Contains(low, "self signed"):
+		return fmt.Errorf("the TLS certificate of %s is not signed by a trusted CA — for a self-signed "+
+			"server use server.tls.verify: auto (the default) or tofu, or pin it with "+
+			"server.tls.expected_fingerprint (`gmountie fingerprint` on the server prints it): %s", addr, cause)
+	case strings.Contains(low, "valid for"), strings.Contains(low, "not valid for any names"):
+		return fmt.Errorf("the TLS certificate of %s does not match the address you used — connect by a name "+
+			"the certificate lists, or set server.tls.server_name: %s", addr, cause)
+	case strings.Contains(low, "first record does not look like a tls handshake"):
+		return fmt.Errorf("%s is not speaking TLS — is it a gMountie server with TLS disabled, or a different "+
+			"service on that port?: %s", addr, cause)
+	default:
+		return fmt.Errorf("TLS handshake with %s failed — check server.tls in the client config: %s", addr, cause)
+	}
+}
+
+// isTLSFailure reports whether cause is a TLS handshake/verification failure
+// (grpc-go reports those as Unavailable, so they used to read "unreachable —
+// check the firewall").
+func isTLSFailure(cause string) bool {
+	low := strings.ToLower(cause)
+	for _, frag := range []string{"x509:", "tls:", "authentication handshake failed", "fingerprint changed",
+		"certificate", "first record does not look like a tls handshake"} {
+		if strings.Contains(low, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+// rootCause strips the gRPC status / transport wrapping off err's message.
+func rootCause(err error) string {
+	msg := err.Error()
+	if st, ok := status.FromError(err); ok {
+		msg = st.Message()
+	} else {
+		var se interface{ GRPCStatus() *status.Status }
+		if errors.As(err, &se) {
+			msg = se.GRPCStatus().Message()
+		}
+	}
+	for _, p := range []string{
+		"connection error: desc = ",
+		"\"",
+		"transport: Error while dialing: ",
+		"transport: authentication handshake failed: ",
+	} {
+		msg = strings.TrimPrefix(msg, p)
+	}
+	return strings.TrimSuffix(msg, "\"")
 }
 
 func isUnreachable(err error) bool {

@@ -15,14 +15,14 @@ description: Common gMountie problems and what to check first — mount failures
 # Server reachable from the client?
 nc -zv <server-host> 9449
 
-# Client mounted?
-mount | grep gmountie
+# Client mounted? (and its server, cache and write-caching state)
+gmountie status
 
 # Look at the mount log — gmountie mount logs to stderr; run with -v for debug.
 gmountie mount -v -c client.yaml /mnt/shared
 ```
 
-If the server prints `serving on :9449` and `nc` connects but the mount still fails, the issue is auth, volume, or FUSE — keep reading.
+If the server logged `gRPC server is running` and `nc` connects but the mount still fails, the issue is TLS, auth, volume, or FUSE — keep reading. The CLI prints one line per failure with the likely fix; add `-v` for the full gRPC detail.
 
 ## Mount failures
 
@@ -48,25 +48,41 @@ gMountie mounts as the invoking user, not root. If you see `fusermount3: option 
 A stale mount is still registered at the same path. Unmount it before re-mounting:
 
 ```bash
-umount /mnt/shared                   # normal
-fusermount3 -u /mnt/shared           # FUSE-aware
-sudo umount -l /mnt/shared           # lazy — last resort
+gmountie unmount /mnt/shared         # stops a gMountie mount cleanly (flushes cached writes)
+fusermount3 -uz /mnt/shared          # lazy FUSE detach — last resort for a dead mount
 ```
 
-### `mountpoint must be an empty directory`
+(`umount` on a FUSE mount needs root; `gmountie unmount` does not.)
 
-The directory you're mounting at has content. Either pick an empty path or move the contents:
+### `mountpoint /mnt/shared does not exist`
 
-```bash
-ls /mnt/shared                       # must be empty
-mkdir -p /mnt/shared                 # create one if missing
-```
+Create the directory first — `mkdir -p /mnt/shared` — or pass an existing one. A path that exists but is a file fails with `mountpoint … is not a directory`. The check runs before the password prompt.
+
+## TLS errors
+
+The client verifies the server's certificate. By default (`server.tls.verify: auto`) a certificate from a public CA is accepted as usual, and a **self-signed** one — what `gmountie serve` generates on first run — is trusted on first use: its fingerprint is pinned in `~/.local/state/gmountie/known_hosts` and logged once. The server's first-run banner prints the same fingerprint; compare them.
+
+### `the TLS certificate of <host> changed since it was first trusted`
+
+The server now presents a different certificate than the one pinned. Legitimate after the server was reinstalled, its state directory was lost (a container without a persistent state volume), or its certificate was rotated. Run `gmountie fingerprint` **on the server**; if it matches the new fingerprint in the error, remove the old line for that host from `known_hosts` and connect again. If you can't explain the change, don't connect.
+
+### `the TLS certificate of <host> is not signed by a trusted CA`
+
+You set `server.tls.verify: verify` (or a `ca_file`) but the server's certificate is self-signed or from another CA. Use the default `auto`, `tofu`, pin it with `server.tls.expected_fingerprint` (from `gmountie fingerprint` on the server), or point `ca_file` at the right CA.
+
+### `the TLS certificate of <host> does not match the address you used`
+
+The certificate's names don't include the host you dialled (common when connecting by IP to a certificate issued for a name). Connect by a name the certificate lists, or set `server.tls.server_name`.
+
+### `<host> is not speaking TLS`
+
+Something answered on that port without TLS — a gMountie server with `server.tls.disabled: true` (loopback-only), or a different service.
 
 ## Connection errors
 
-### `Unavailable: connection refused`
+### `server unreachable at <host:port>`
 
-The server isn't listening where the client is looking.
+The server isn't listening where the client is looking (`connection refused`), or the network drops the connection (`i/o timeout`, `no route to host`).
 
 - Confirm the server process is running: `pgrep -a gmountie`.
 - Confirm the server's `address` / `port` (from `server.yaml`) match the `--server` flag the client passes.
@@ -83,13 +99,20 @@ The TCP path went away — NAT rebind, ISP IP change, server reboot, network hic
 Tighten or loosen detection with `server.keepalive` and `rpc.keepalive` — see the [server](./server/config.md) and [client](./client/config.md) config pages.
 :::
 
-### `Unauthenticated` / `PermissionDenied`
+### `authentication failed connecting to <host:port>`
 
 The auth handshake failed.
 
-- Confirm `auth.type: basic` on both sides — it's the only scheme today.
+- Confirm both sides use the same scheme: `basic` (username/password) or `mtls` (client certificate).
 - Confirm `username` / `password` match an entry in the server's `auth.users` list.
 - The client always supplies credentials; there is no anonymous mode (the previous `auth: none` was removed).
+
+## macOS
+
+- **Install a FUSE provider first**: [macFUSE](https://osxfuse.github.io/) (kernel extension — approve it in *System Settings → Privacy & Security*, then reboot) or [FUSE-T](https://www.fuse-t.org/) (no kernel extension). Without one, `gmountie mount` fails with an install hint.
+- **Finder shows "-50" or "permission denied" copying in, or `._*` files appear**: update gMountie — macOS sends Finder metadata as `com.apple.*` extended attributes, which older clients forwarded with flags the Linux server rejected.
+- **Expose a subdirectory of an ext4/xfs volume, not its root**: the filesystem root's `lost+found` (owned by root) makes Finder copies into the volume fail with `-8060`.
+- `gmountie unmount <path>` works the same; `diskutil unmount <path>` is the macOS fallback for a dead mount.
 
 ## Permission and ownership issues
 

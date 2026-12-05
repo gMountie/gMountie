@@ -22,13 +22,15 @@ var fingerprintCmd = &cobra.Command{
 	Use:   "fingerprint",
 	Short: "Print the server certificate fingerprint",
 	Long: "Resolves the cert path the server would present and prints its SHA-256\n" +
-		"fingerprint in SSH form (SHA256:<base64>). One line by default; --verbose\n" +
+		"fingerprint in SSH form (SHA256:<base64>). One line by default; --details\n" +
 		"adds subject, issuer, and validity dates. Read-only: never auto-generates.",
 	RunE: runFingerprint,
 }
 
 func init() {
-	fingerprintCmd.Flags().BoolVar(&fingerprintVerbose, "verbose", false,
+	// --details, not --verbose: a local --verbose shadowed the global
+	// -v/--verbose (debug logging) on this command.
+	fingerprintCmd.Flags().BoolVar(&fingerprintVerbose, "details", false,
 		"print subject, issuer, NotBefore, NotAfter alongside the fingerprint")
 	addProfileFlag(fingerprintCmd)
 	rootCmd.AddCommand(fingerprintCmd)

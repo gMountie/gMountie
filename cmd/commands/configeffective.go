@@ -138,12 +138,23 @@ func renderEffectiveConfig(path, which string) (string, error) {
 	case "server":
 		cfg, err = serverconfig.ParseConfig(v)
 	case "client", "":
+		// The CLI treats a missing auth.type as basic (mount/ls); resolve it
+		// the same way here, or a working client.yaml fails to display.
+		// (Set the whole map: a nested Set("auth.type") shadows the file's
+		// other auth keys in v.Sub("auth").)
+		if v.GetString("auth.type") == "" {
+			auth := v.GetStringMap("auth")
+			auth["type"] = "basic"
+			v.Set("auth", auth)
+		}
 		cfg, err = clientconfig.ParseConfig(v)
 	default:
 		return "", fmt.Errorf("--for must be server or client, got %q", which)
 	}
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s does not resolve to a complete %s config yet (%w) — "+
+			"`gmountie config show` prints the file as written; values given on the command line "+
+			"(e.g. user@host/volume) are not part of the file", path, firstNonEmpty(which, "client"), err)
 	}
 
 	yamlStr, err := marshalEffective(cfg)

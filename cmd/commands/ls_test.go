@@ -85,3 +85,22 @@ func (s *LsSuite) TestLsCmd_ProfileAndConfigConflict() {
 	s.Require().Error(err)
 	s.Assert().Contains(err.Error(), "one of --profile or --config")
 }
+
+// TestLsCmd_ServerFlag: ls takes -s host:port like mount (it had only the
+// positional form) — an unreachable address proves it dialled that address.
+func (s *LsSuite) TestLsCmd_ServerFlag() {
+	s.resetLsState()
+	defer s.resetLsState()
+	s.T().Setenv("GMOUNTIE_AUTH_PASSWORD", "x")
+	root, _ := s.newLsRoot()
+	root.SetArgs([]string{"ls", "-s", "127.0.0.1:1", "-u", "admin"})
+	err := root.Execute()
+	s.Require().Error(err)
+	s.Contains(err.Error(), "127.0.0.1:1")
+
+	root, _ = s.newLsRoot()
+	root.SetArgs([]string{"ls", "-s", "no-port", "-u", "admin"})
+	err = root.Execute()
+	s.Require().Error(err)
+	s.Contains(err.Error(), "invalid server address")
+}

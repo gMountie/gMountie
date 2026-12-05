@@ -5,6 +5,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -89,6 +90,7 @@ var serveCmd = &cobra.Command{
 		var (
 			cfgString string
 			err       error
+			firstRun  *firstRunInfo
 		)
 
 		if configFile == "" {
@@ -129,18 +131,7 @@ var serveCmd = &cobra.Command{
 				return err
 			}
 
-			// Print the generated password once — it is never stored in plaintext.
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-				"\n  ┌─ gMountie first run ───────────────────────────────\n"+
-					"  │ A server config was created at:\n  │   %s\n"+
-					"  │ Exposing volume \"shared\" at: %s\n"+
-					"  │\n"+
-					"  │ Login:    admin\n"+
-					"  │ Password: %s\n"+
-					"  │ (shown only now — save it; rotate with `gmountie genpass`)\n"+
-					"  └────────────────────────────────────────────────────\n\n",
-				configFile, dataDir, plaintext)
-
+			firstRun = &firstRunInfo{dataDir: dataDir, password: plaintext}
 			cfgString = generated
 		} else {
 			cfgString = string(data)
@@ -154,11 +145,61 @@ var serveCmd = &cobra.Command{
 		cfg.ConfigPath = configFile
 		applyServeVerbose(cfg, verbose) // global --verbose → debug logging
 
+		if firstRun != nil {
+			// The password is printed once — it is never stored in plaintext.
+			// The certificate is generated now (not at Start) so the banner can
+			// show the fingerprint a client pins on first connect.
+			fp := "(TLS disabled)"
+			if !cfg.Server.TLS.Disabled {
+				if fp, err = server.EnsureCertificate(cfg); err != nil {
+					return err
+				}
+			}
+			printFirstRunBanner(cmd.ErrOrStderr(), configFile, cfg.Server.Port, firstRun, fp)
+		}
+
 		// Start server
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		return serverStart(ctx, cfg)
 	},
+}
+
+// firstRunInfo is what the first-run banner reports.
+type firstRunInfo struct {
+	dataDir  string
+	password string
+}
+
+// printFirstRunBanner prints the one-time first-run summary: where the config
+// and data live, the generated login, the TLS fingerprint the client pins on
+// its first connect (compare it with the client's log line), and a ready
+// mount command.
+func printFirstRunBanner(w io.Writer, configFile string, port uint, fr *firstRunInfo, fingerprint string) {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "<this-host>"
+	}
+	target := "admin@" + host
+	if port != 9449 {
+		target += fmt.Sprintf(":%d", port)
+	}
+	_, _ = fmt.Fprintf(w,
+		"\n  ┌─ gMountie first run ───────────────────────────────\n"+
+			"  │ A server config was created at:\n  │   %s\n"+
+			"  │ Exposing volume \"shared\" at: %s\n"+
+			"  │\n"+
+			"  │ Login:    admin\n"+
+			"  │ Password: %s\n"+
+			"  │ (shown only now — save it; rotate with `gmountie genpass`)\n"+
+			"  │\n"+
+			"  │ TLS fingerprint (clients pin it on first connect):\n"+
+			"  │   %s\n"+
+			"  │\n"+
+			"  │ Mount it from a client:\n"+
+			"  │   gmountie mount %s/shared ~/gmountie\n"+
+			"  └────────────────────────────────────────────────────\n\n",
+		configFile, fr.dataDir, fr.password, fingerprint, target)
 }
 
 // applyServeVerbose forces debug-level logging when the global --verbose flag

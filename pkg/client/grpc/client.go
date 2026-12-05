@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -535,6 +536,11 @@ func (c *ClientImpl) sessionIDStreamInterceptor() grpc.StreamClientInterceptor {
 func (c *ClientImpl) getInterceptors() []grpc.UnaryClientInterceptor {
 	opts := []logging.Option{
 		logging.WithLogOnEvents(logging.FinishCall),
+		// Per-call lines are debug on the client: a failed call is retried
+		// or surfaced by the caller with context (an unreachable server
+		// used to print a raw JSON "finished call" warning before the CLI's
+		// own error). Visible with --verbose.
+		logging.WithLevels(func(codes.Code) logging.Level { return logging.LevelDebug }),
 	}
 	base := []grpc.UnaryClientInterceptor{
 		commongrpc.ClientUnaryRequestID(),

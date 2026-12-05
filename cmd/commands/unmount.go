@@ -4,6 +4,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -122,6 +123,17 @@ func looksNotMounted(s string) bool {
 	return false
 }
 
+// pathMissing reports whether path does not exist at all (a typo, not a
+// mountpoint). A hung FUSE mount answers ENOTCONN, not ENOENT, so it still
+// reaches the unmount tooling. A var so tests can substitute it.
+var pathMissing = func(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// errNotMounted: the unmount tool found nothing mounted at the path.
+var errNotMounted = errors.New("not mounted")
+
 // fuseUnmount tears down a FUSE mount we don't own a process for, trying the
 // FUSE-aware tools first and falling back to umount. A var so tests can
 // substitute it.
@@ -142,9 +154,10 @@ var fuseUnmount = func(path string) error {
 			return nil
 		}
 		// Already unmounted is success — keeps unmount idempotent rather than
-		// failing a second invocation after a busy mount finally detached.
+		// failing a second invocation after a busy mount finally detached —
+		// but reported as such, not as "Unmounted".
 		if looksNotMounted(string(out)) {
-			return nil
+			return errNotMounted
 		}
 		errs = append(errs, fmt.Sprintf("%s: %v: %s", c[0], err, strings.TrimSpace(string(out))))
 	}
@@ -212,13 +225,21 @@ func unmountTarget(out io.Writer, path string) error {
 	// No live gMountie process owns this path. If it is confidently no longer a
 	// mount point, unmount is idempotent — report success instead of erroring.
 	// An indeterminate stat falls through to fuseUnmount below.
+	if pathMissing(abs) {
+		_ = removeMountState(abs)
+		return fmt.Errorf("%s does not exist (not a mountpoint)", abs)
+	}
 	if checkMounted(abs) == mountNo {
 		_ = removeMountState(abs)
 		_, _ = fmt.Fprintf(out, "%s is not mounted\n", abs)
 		return nil
 	}
 
-	if err := fuseUnmount(abs); err != nil {
+	if err := fuseUnmount(abs); errors.Is(err, errNotMounted) {
+		_ = removeMountState(abs)
+		_, _ = fmt.Fprintf(out, "%s is not mounted\n", abs)
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("unmount %s: %w", abs, err)
 	}
 	_ = removeMountState(abs)

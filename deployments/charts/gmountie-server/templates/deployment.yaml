@@ -120,9 +120,32 @@ spec:
           livenessProbe:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with .Values.readinessProbe }}
+          {{- if .Values.readinessProbe }}
           readinessProbe:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          {{- else }}
+          {{- $ops := (.Values.config.server.ops | default dict) }}
+          {{- if $ops.auth }}
+          # ops auth is on: /readyz needs credentials — TCP dial instead.
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          {{- else }}
+          # /readyz on the ops server's loopback bind (fails when a volume's
+          # directory is gone; a TCP dial of grpc cannot see that).
+          readinessProbe:
+            exec:
+              command:
+                - wget
+                - -q
+                - -O-
+                - http://127.0.0.1:{{ regexFind "[0-9]+$" ($ops.addr | default "127.0.0.1:9090") }}/readyz
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- end }}
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

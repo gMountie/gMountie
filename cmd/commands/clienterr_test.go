@@ -42,3 +42,32 @@ func (s *ClientErrSuite) TestPlainErrorPassesThrough() {
 	err := remediate(errors.New("multiple volumes available, pass --volume: photos, music"), "host:9449", "")
 	s.Equal("multiple volumes available, pass --volume: photos, music", err.Error())
 }
+
+// TestUnreachableShowsRootCauseOnly: the nested gRPC wrapping is stripped.
+func (s *ClientErrSuite) TestUnreachableShowsRootCauseOnly() {
+	err := remediate(status.Error(codes.Unavailable,
+		`connection error: desc = "transport: Error while dialing: dial tcp 127.0.0.1:1: connect: connection refused"`),
+		"127.0.0.1:1", "")
+	s.Contains(err.Error(), "unreachable")
+	s.Contains(err.Error(), "dial tcp 127.0.0.1:1: connect: connection refused")
+	s.NotContains(err.Error(), "rpc error")
+	s.NotContains(err.Error(), "transport:")
+}
+
+// TestTLSFailureIsNotReportedAsUnreachable: grpc-go reports a failed TLS
+// handshake as Unavailable; it used to read "unreachable — check the firewall".
+func (s *ClientErrSuite) TestTLSFailureIsNotReportedAsUnreachable() {
+	cases := map[string]string{
+		"x509: certificate signed by unknown authority":                             "not signed by a trusted CA",
+		"server cert fingerprint changed; if this is intentional, remove the entry": "changed since it was first trusted",
+		"x509: certificate is valid for gmountie-server, not 10.0.0.5":              "does not match the address",
+		"tls: first record does not look like a TLS handshake":                      "not speaking TLS",
+	}
+	for cause, want := range cases {
+		err := remediate(status.Error(codes.Unavailable,
+			`connection error: desc = "transport: authentication handshake failed: `+cause+`"`), "h:9449", "")
+		s.Contains(err.Error(), want, cause)
+		s.NotContains(err.Error(), "unreachable", cause)
+		s.Contains(err.Error(), cause)
+	}
+}

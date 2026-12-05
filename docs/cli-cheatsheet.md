@@ -213,7 +213,7 @@ gmountie status
 # Unmount (cleanly stops a --daemon mount; works for any gmountie mount)
 gmountie unmount /mnt/shared
 # …or press Ctrl-C in the terminal where a foreground gmountie mount is running,
-# …or, for a mount started elsewhere: umount /mnt/shared
+# …or, for a dead mount: fusermount3 -uz /mnt/shared (macOS: diskutil unmount)
 ```
 
 ## Environment variables

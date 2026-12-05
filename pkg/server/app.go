@@ -272,16 +272,12 @@ func Start(ctx context.Context, cfg *config.Config) error {
 	var serverCreds credentials.TransportCredentials
 	if !cfg.Server.TLS.Disabled {
 		certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
-		if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
-			return errors.Wrap(err, "ensure cert dir")
-		}
-		host := hostFromBind(bind)
-		// LoadOrGenerate keeps the generate-on-first-boot + fail-fast
+		// EnsureCertificate keeps the generate-on-first-boot + fail-fast
 		// behavior; the Reloader then owns the pair so a rotated cert is
 		// picked up at the next handshake without a restart.
-		_, _, fp, err := servertls.LoadOrGenerate(certPath, keyPath, host)
+		fp, err := EnsureCertificate(cfg)
 		if err != nil {
-			return errors.Wrap(err, "load/generate server cert")
+			return err
 		}
 		reloader, err := servertls.NewReloader(certPath, keyPath,
 			servertls.WithMetrics(appCtx.Metrics))
@@ -453,6 +449,24 @@ func Start(ctx context.Context, cfg *config.Config) error {
 			return errors.New("shutdown deadline exceeded")
 		}
 	}
+}
+
+// EnsureCertificate loads the server's TLS certificate, generating a
+// self-signed one on first boot, and returns its fingerprint (the value a
+// client pins). Start calls it; `gmountie serve` calls it early on first run
+// so the banner can show the fingerprint.
+func EnsureCertificate(cfg *config.Config) (string, error) {
+	xdg.Reload() // pick up $XDG_STATE_HOME / $HOME changes since package init
+	certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
+	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
+		return "", errors.Wrap(err, "ensure cert dir")
+	}
+	bind := net.JoinHostPort(cfg.Server.Address, strconv.FormatUint(uint64(cfg.Server.Port), 10))
+	_, _, fp, err := servertls.LoadOrGenerate(certPath, keyPath, hostFromBind(bind))
+	if err != nil {
+		return "", errors.Wrap(err, "load/generate server cert")
+	}
+	return fp, nil
 }
 
 // resolveCertPaths returns the cert + key paths to use. When config is unset

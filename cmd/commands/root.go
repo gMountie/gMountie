@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 
-	"go.gmountie.dev/gmountie/pkg/common"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/spf13/cobra"
@@ -16,10 +15,16 @@ var (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   common.AppName,
-	Short: "gMountie - A network filesystem server",
-	Long: `gMountie is a high-performance network filesystem server 
-that allows sharing directories over the network using FUSE.`,
+	Use:   "gmountie",
+	Short: "gmountie — mount remote directories over the network",
+	Long: `gMountie is a network filesystem. 'gmountie serve' exposes local directories
+as named volumes; 'gmountie mount' mounts one anywhere over TLS-secured gRPC
+(FUSE on the client) — no VPN required.`,
+	// Errors are printed once, by Execute — not also by cobra, followed by the
+	// whole usage text for what is usually a runtime failure (server down,
+	// wrong password). Flag/argument errors still point at --help.
+	SilenceUsage:  true,
+	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return cmd.Help()
 	},
@@ -30,6 +35,9 @@ func init() {
 		"path to a server.yaml or client.yaml; explicit flags override file values, which override $GMOUNTIE_* env vars")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false,
 		"enable verbose (debug-level) logging")
+	rootCmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		return fmt.Errorf("%w\nRun '%s --help' for usage", err, c.CommandPath())
+	})
 }
 
 func Execute() {
@@ -41,7 +49,7 @@ func Execute() {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
 }
