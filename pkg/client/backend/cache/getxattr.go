@@ -98,6 +98,9 @@ func (c *getXAttrCache) put(path, attr string, data []byte, status proto.FsError
 	defer c.mu.Unlock()
 	byAttr := c.m[path]
 	if byAttr == nil {
+		if len(c.m) >= maxSideCachePaths {
+			pruneSideCache(c.m, c.now(), func(e getXAttrEntry) time.Time { return e.expiresAt })
+		}
 		byAttr = make(map[string]getXAttrEntry)
 		c.m[path] = byAttr
 	}

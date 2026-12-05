@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -52,4 +53,33 @@ func (s *AccessCacheSuite) TestZeroTTLDisables() {
 	c.put("/f", 4, proto.FsError_FS_OK)
 	_, ok := c.get("/f", 4)
 	s.Assert().False(ok, "ttl<=0 disables caching")
+}
+
+// TestSideCachesAreBounded: the access and getxattr caches stay under their
+// path cap however many distinct paths are primed.
+func (s *AccessCacheSuite) TestSideCachesAreBounded() {
+	now := time.Unix(1000, 0)
+	clock := func() time.Time { return now }
+	ac := newAccessCache(time.Hour, clock)
+	gx := newGetXAttrCache(time.Hour, clock)
+	for i := 0; i < maxSideCachePaths+5000; i++ {
+		p := "/f" + strconv.Itoa(i)
+		ac.put(p, 4, 0)
+		gx.put(p, securityCapabilityXAttr, nil, 0)
+	}
+	s.LessOrEqual(len(ac.m), maxSideCachePaths)
+	s.LessOrEqual(len(gx.m), maxSideCachePaths)
+}
+
+// TestPruneSideCacheDropsExpiredFirst: at the cap, fully expired paths go
+// before live ones.
+func (s *AccessCacheSuite) TestPruneSideCacheDropsExpiredFirst() {
+	now := time.Unix(1000, 0)
+	m := map[string]map[uint32]accessEntry{
+		"/old":  {4: {expiresAt: now.Add(-time.Second)}},
+		"/live": {4: {expiresAt: now.Add(time.Hour)}},
+	}
+	pruneSideCache(m, now, func(e accessEntry) time.Time { return e.expiresAt })
+	s.NotContains(m, "/old")
+	s.Contains(m, "/live")
 }

@@ -76,6 +76,9 @@ func (c *accessCache) put(path string, mask uint32, result proto.FsError) {
 	defer c.mu.Unlock()
 	byMask := c.m[path]
 	if byMask == nil {
+		if len(c.m) >= maxSideCachePaths {
+			pruneSideCache(c.m, c.now(), func(e accessEntry) time.Time { return e.expiresAt })
+		}
 		byMask = make(map[uint32]accessEntry)
 		c.m[path] = byMask
 	}
@@ -88,4 +91,35 @@ func (c *accessCache) invalidate(path string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.m, path)
+}
+
+// maxSideCachePaths bounds the getxattr and access caches (paths). Their
+// entries are tiny and TTL-bounded, but an expired entry was only dropped
+// when its path was looked up again — paths never revisited (an npm install
+// primes security.capability for every file it creates) piled up without
+// bound, outside the cache's memory budget.
+const maxSideCachePaths = 65536
+
+// pruneSideCache makes room in a path-keyed side cache at its cap: it drops
+// every path whose entries have all expired, and if that frees too little,
+// arbitrary paths (map order) down to 3/4 of the cap. Caller holds the lock.
+func pruneSideCache[K comparable, E any](m map[string]map[K]E, now time.Time, expiry func(E) time.Time) {
+	for p, byKey := range m {
+		live := false
+		for _, e := range byKey {
+			if now.Before(expiry(e)) {
+				live = true
+				break
+			}
+		}
+		if !live {
+			delete(m, p)
+		}
+	}
+	for p := range m {
+		if len(m) <= maxSideCachePaths*3/4 {
+			break
+		}
+		delete(m, p)
+	}
 }
