@@ -106,9 +106,16 @@ import (
 // R/W operations on a syntheticHandle are routed through the coordinator
 // (RecordOp for writes, ReadMerge for reads) rather than through inner,
 // because inner has no record of the file until the WAL is flushed.
-type syntheticHandle struct{ path string }
+// syntheticHandle is an open handle on an overlay-created file. path is the
+// file's CURRENT path: a rename while open moves it (Layer.open), so later
+// writes are recorded against the file's new name instead of the moved-away
+// one (where they used to strand: ENOENT on flush = ordered-halt loss). A
+// detached path (unlinked / replaced while open) fails with ESTALE — the
+// overlay cannot represent an open-but-unlinked file, and recording by path
+// would write into whatever now has that name.
+type syntheticHandle struct{ path *backend.LivePath }
 
-func (h *syntheticHandle) Path() string               { return h.path }
+func (h *syntheticHandle) Path() string               { return h.path.Get() }
 func (h *syntheticHandle) Unwrap() backend.FileHandle { return h }
 
 // asSynthetic walks the FileHandle Unwrap chain and returns the first
@@ -136,6 +143,15 @@ type Layer struct {
 	backend.PassthroughBackend
 	mgr   *delegation.Manager
 	coord *Coordinator
+	// open tracks synthetic handles' paths so Rename/Unlink move or detach them.
+	open backend.OpenPaths
+}
+
+// newSynthetic returns a tracked synthetic handle for path.
+func (l *Layer) newSynthetic(path string) *syntheticHandle {
+	sh := &syntheticHandle{path: backend.NewLivePath(path)}
+	l.open.Add(sh.path)
+	return sh
 }
 
 // NewLayer constructs the WAL backend layer.
@@ -259,15 +275,19 @@ func (l *Layer) Read(ctx context.Context, fh backend.FileHandle, off int64, dest
 	path := fh.Path()
 
 	if sh := asSynthetic(fh); sh != nil {
-		_, ok, tombstoned, baseDelta, _ := l.coord.Stat(sh.path)
+		if sh.path.Detached() {
+			return 0, proto.FsError_FS_ESTALE
+		}
+		spath := sh.path.Get()
+		_, ok, tombstoned, baseDelta, _ := l.coord.Stat(spath)
 		if !ok || tombstoned || baseDelta {
 			// The overlay no longer fully owns this file: it was flushed
 			// (interval/recall — bytes now live on the server), deleted, or
 			// partially flushed (base-delta). Serve via a transient inner
 			// handle, merging any still-pending bytes on top.
-			return l.readThrough(ctx, sh.path, off, dest)
+			return l.readThrough(ctx, spath, off, dest)
 		}
-		merged := l.coord.ReadMerge(sh.path, off, nil)
+		merged := l.coord.ReadMerge(spath, off, nil)
 		copied := copy(dest, merged)
 		return copied, proto.FsError_FS_OK
 	}
@@ -318,7 +338,11 @@ func (l *Layer) readThrough(ctx context.Context, path string, off int64, dest []
 // defer to; write through a transient inner handle instead.
 func (l *Layer) Write(ctx context.Context, fh backend.FileHandle, off int64, data []byte) (uint32, proto.FsError) {
 	if sh := asSynthetic(fh); sh != nil {
-		op := Op{Kind: OpWrite, Path: sh.path, Offset: off, Data: data}
+		if sh.path.Detached() {
+			return 0, proto.FsError_FS_ESTALE
+		}
+		spath := sh.path.Get()
+		op := Op{Kind: OpWrite, Path: spath, Offset: off, Data: data}
 		switch err := l.recordDeferred(ctx, op); {
 		case err == nil:
 			return uint32(len(data)), proto.FsError_FS_OK
@@ -326,7 +350,7 @@ func (l *Layer) Write(ctx context.Context, fh backend.FileHandle, off int64, dat
 			// Orphaned synthetic handle: its delegation was recalled while
 			// open. The recall flush materialised the file on the server;
 			// write through a transient inner handle.
-			return l.writeThrough(ctx, sh.path, off, data)
+			return l.writeThrough(ctx, spath, off, data)
 		default:
 			return 0, proto.FsError_FS_EIO
 		}
@@ -361,7 +385,7 @@ func (l *Layer) Open(ctx context.Context, path string, flags uint32) (backend.Fi
 		_, ok, tombstoned, baseDelta, _ := l.coord.Stat(path)
 		if ok && !tombstoned && !baseDelta {
 			// Full overlay-created node: inner cannot serve it.
-			return &syntheticHandle{path: path}, proto.FsError_FS_OK
+			return l.newSynthetic(path), proto.FsError_FS_OK
 		}
 	}
 	return l.Inner.Open(ctx, path, flags)
@@ -399,10 +423,93 @@ func (l *Layer) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) p
 // or transport handle to close. For all other handles, release is delegated
 // to inner.
 func (l *Layer) Release(ctx context.Context, fh backend.FileHandle) proto.FsError {
-	if asSynthetic(fh) != nil {
+	if sh := asSynthetic(fh); sh != nil {
+		l.open.Remove(sh.path)
 		return proto.FsError_FS_OK
 	}
 	return l.Inner.Release(ctx, fh)
+}
+
+// Allocate, Lseek and CopyFileRange are server-side fd ops. Two things must
+// hold before one runs:
+//   - a pending WAL tail for the file is applied first (settle) — a punch-hole
+//     overtaken by an older deferred write would resurrect the punched bytes;
+//   - an overlay-created file (synthetic handle) has no server fd: it is
+//     materialised (settle flushes it) and the op runs on a transient inner
+//     handle. Passing the synthetic handle inward failed with EBADF.
+
+func (l *Layer) Allocate(ctx context.Context, fh backend.FileHandle, off, size uint64, mode uint32) proto.FsError {
+	ih, done, st := l.innerFor(ctx, fh, uint32(syscall.O_WRONLY))
+	if st != proto.FsError_FS_OK {
+		return st
+	}
+	defer done()
+	return l.Inner.Allocate(ctx, ih, off, size, mode)
+}
+
+func (l *Layer) Lseek(ctx context.Context, fh backend.FileHandle, offset uint64, whence uint32) (uint64, proto.FsError) {
+	ih, done, st := l.innerFor(ctx, fh, uint32(syscall.O_RDONLY))
+	if st != proto.FsError_FS_OK {
+		return 0, st
+	}
+	defer done()
+	return l.Inner.Lseek(ctx, ih, offset, whence)
+}
+
+func (l *Layer) CopyFileRange(ctx context.Context, fhIn backend.FileHandle, offIn uint64, fhOut backend.FileHandle, offOut uint64, length, flags uint64) (uint64, proto.FsError) {
+	in, doneIn, st := l.innerFor(ctx, fhIn, uint32(syscall.O_RDONLY))
+	if st != proto.FsError_FS_OK {
+		return 0, st
+	}
+	defer doneIn()
+	out, doneOut, st := l.innerFor(ctx, fhOut, uint32(syscall.O_WRONLY))
+	if st != proto.FsError_FS_OK {
+		return 0, st
+	}
+	defer doneOut()
+	return l.Inner.CopyFileRange(ctx, in, offIn, out, offOut, length, flags)
+}
+
+// innerFor returns the inner handle a server-side fd op on fh runs against,
+// after settling fh's pending WAL state, and a func to call when done. For a
+// synthetic handle that is a transient inner open of the (now materialised)
+// file.
+func (l *Layer) innerFor(ctx context.Context, fh backend.FileHandle, flags uint32) (backend.FileHandle, func(), proto.FsError) {
+	sh := asSynthetic(fh)
+	if sh == nil {
+		// The handle's own buffered writes first: the transport drains them
+		// through the WAL on a delegated path, so they must be in the log
+		// BEFORE the settle flush — drained later (by the transport's own
+		// pre-op drain) they would be applied after the server-side op.
+		if st := l.Inner.Flush(ctx, fh); st != proto.FsError_FS_OK {
+			return nil, nil, st
+		}
+		if st := l.settle(ctx, fh.Path()); st != proto.FsError_FS_OK {
+			return nil, nil, st
+		}
+		return fh, func() {}, proto.FsError_FS_OK
+	}
+	if sh.path.Detached() {
+		return nil, nil, proto.FsError_FS_ESTALE
+	}
+	p := sh.path.Get()
+	if st := l.settle(ctx, p); st != proto.FsError_FS_OK {
+		return nil, nil, st
+	}
+	ih, st := l.Inner.Open(ctx, p, flags)
+	if st != proto.FsError_FS_OK {
+		return nil, nil, st
+	}
+	return ih, func() { _ = l.Inner.Release(ctx, ih) }, proto.FsError_FS_OK
+}
+
+// settle applies path's pending WAL state (a synchronous flush) so a
+// server-side op on it sees the caller's writes.
+func (l *Layer) settle(ctx context.Context, path string) proto.FsError {
+	if l.coord.Has(path) {
+		return l.coord.Fsync(ctx)
+	}
+	return proto.FsError_FS_OK
 }
 
 // GetXAttr serves pending xattr state, falling through to inner when absent.
@@ -507,7 +614,7 @@ func (l *Layer) Create(ctx context.Context, parent, name string, flags, mode uin
 		if !ok {
 			return nil, nil, proto.FsError_FS_EIO
 		}
-		return &syntheticHandle{path: path}, attr, proto.FsError_FS_OK
+		return l.newSynthetic(path), attr, proto.FsError_FS_OK
 	case stderrors.Is(err, ErrNotDelegated):
 		return l.Inner.Create(ctx, parent, name, flags, mode)
 	default:
@@ -538,9 +645,13 @@ func (l *Layer) Mkdir(ctx context.Context, path string, mode uint32) (*backend.A
 // Unlink records a pending delete for delegated paths. Falls back to inner
 // when the path is not write-delegated.
 func (l *Layer) Unlink(ctx context.Context, path string) proto.FsError {
-	return l.deferOrForward(ctx, Op{Kind: OpUnlink, Path: path}, func() proto.FsError {
+	st := l.deferOrForward(ctx, Op{Kind: OpUnlink, Path: path}, func() proto.FsError {
 		return l.Inner.Unlink(ctx, path)
 	})
+	if st == proto.FsError_FS_OK {
+		l.open.Unlink(path)
+	}
+	return st
 }
 
 // Rmdir records a pending rmdir for delegated paths. Falls back to inner when
@@ -571,6 +682,7 @@ func (l *Layer) Rename(ctx context.Context, oldPath, newPath string) proto.FsErr
 	op := Op{Kind: OpRename, Path: oldPath, NewPath: newPath}
 	switch err := l.recordDeferred(ctx, op); {
 	case err == nil:
+		l.open.Rename(oldPath, newPath)
 		return proto.FsError_FS_OK
 	case stderrors.Is(err, ErrNotOwned), stderrors.Is(err, ErrNotDelegated):
 		// Not deferrable: run synchronously below.
@@ -583,9 +695,8 @@ func (l *Layer) Rename(ctx context.Context, oldPath, newPath string) proto.FsErr
 	// path the rename has moved away, so a later flush ENOENTs it (ordered-halt
 	// loss). BeginDrain reuses the recall drain machinery: racing deferrals are
 	// refused admission, park in WaitDrained, and re-decide after release.
-	// Residual path-capture caveat: an op whose path was captured BEFORE the
-	// rename (an already-open fd under oldPath) can still be deferred after
-	// release, referencing the moved path — see design doc §7.7 gap (d).
+	// Open handles under oldPath follow the rename (Layer.open), so an
+	// already-open fd records its later ops against the new path.
 	// The barrier is taken even for fully-undelegated renames: concurrent
 	// Drain/recordDeferred calls under the endpoints briefly park instead of
 	// going straight to the wire — harmless serialization, and release never
@@ -603,7 +714,11 @@ func (l *Layer) Rename(ctx context.Context, oldPath, newPath string) proto.FsErr
 			return st
 		}
 	}
-	return l.Inner.Rename(ctx, oldPath, newPath)
+	st := l.Inner.Rename(ctx, oldPath, newPath)
+	if st == proto.FsError_FS_OK {
+		l.open.Rename(oldPath, newPath)
+	}
+	return st
 }
 
 // SetAttr records a pending setattr for delegated paths and returns merged

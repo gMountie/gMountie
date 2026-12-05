@@ -522,3 +522,76 @@ func (s *TortureSuite) TestRefusedWriteIsQuarantined() {
 func TestTortureSuite(t *testing.T) {
 	suite.Run(t, new(TortureSuite))
 }
+
+// runScript runs a fixed op list on a write-caching volume, checking the
+// mount after every op and the server disk after unmount. fsyncBefore[i]
+// names a file fsynced (flushing the WAL) before op i.
+func (s *TortureSuite) runScript(ops []op, fsyncBefore map[int]string) {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive)
+	rn := s.newRunner([]mount{e.first}, false)
+	for i, o := range ops {
+		if p, ok := fsyncBefore[i]; ok {
+			f, err := os.OpenFile(filepath.Join(e.first.root, filepath.FromSlash(p)), os.O_RDWR, 0)
+			s.Require().NoError(err)
+			s.Require().NoError(f.Sync())
+			s.Require().NoError(f.Close())
+			rn.log = append(rn.log, "fsync "+p)
+		}
+		rn.log = append(rn.log, o.String())
+		if err := exec(e.first.root, o); err != nil {
+			rn.fail("op failed: %s: %v", o, err)
+		}
+		rn.m.apply(o)
+		rn.verifyMounts("after " + o.String())
+	}
+	s.Require().NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	rn.verifyServer(e.src)
+}
+
+func pattern(n, mul, add int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i*mul + add)
+	}
+	return b
+}
+
+// TestScriptedTruncatedBaseRewrite: a write-cached file is materialised on
+// the server (fsync), truncated (pending base-delta setattr), then rewritten
+// across a cache-chunk boundary through an O_TRUNC open. The direct wire
+// writes used to overtake the deferred truncate: the first MiB read back, and
+// was stored, as zeros.
+func (s *TortureSuite) TestScriptedTruncatedBaseRewrite() {
+	s.runScript([]op{
+		{kind: opMkdir, p: "e"},
+		{kind: opWrite, p: "e/e", data: pattern(7996, 13, 1)},
+		{kind: opTruncate, p: "e/e", size: 5938},
+		{kind: opWrite, p: "e/e", data: pattern(2059435, 7, 3)},
+	}, map[int]string{2: "e/e"})
+}
+
+// TestScriptedPunchAfterBufferedWrite: write through an fd, then punch a hole
+// through the same fd — on a file the write cache created (no server fd: was
+// EBADF) and on a server file (the buffered write must land before the hole).
+func (s *TortureSuite) TestScriptedPunchAfterBufferedWrite() {
+	s.runScript([]op{
+		{kind: opWrite, p: "new", data: pattern(9000, 3, 5)},
+		{kind: opPunch, p: "new", data: pattern(3000, 11, 7), off: 1000, size: 1500},
+		{kind: opWrite, p: "base", data: pattern(9000, 5, 9)},
+		{kind: opPunch, p: "base", data: pattern(6000, 17, 2), off: 2485, size: 1327},
+		{kind: opTruncate, p: "base", size: 3403},
+	}, map[int]string{3: "base"})
+}
+
+// TestScriptedRenameWhileOpen: a file renamed while an fd on it is open (log
+// rotation), then written through that fd — the bytes belong to the renamed
+// file, never to the old name.
+func (s *TortureSuite) TestScriptedRenameWhileOpen() {
+	s.runScript([]op{
+		{kind: opMkdir, p: "logs"},
+		{kind: opWrite, p: "logs/app.log", data: pattern(5000, 7, 1)},
+		{kind: opRenameOpen, p: "logs/app.log", dst: "logs/app.log.1", data: pattern(1200, 3, 3)},
+		{kind: opWrite, p: "logs/app.log", data: pattern(100, 1, 1)},
+		{kind: opRenameOpen, p: "logs/app.log", dst: "rotated", data: pattern(700, 5, 5)},
+	}, map[int]string{4: "logs/app.log"})
+}

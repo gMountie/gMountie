@@ -215,3 +215,64 @@ func (s *DataCacheTestSuite) TestPruneAfterInvalidateDoesNotResurrect() {
 	s.Assert().False(rec.wroteChunk, "stale persist job must be dropped after invalidate+prune, never resurrected on disk")
 	s.Assert().False(rec.putRef, "stale persist job must not write a chunk ref after invalidate+prune")
 }
+
+// racingReaderPersist serves a stale disk chunk until it is invalidated and,
+// DURING the invalidation, runs a concurrent reader's load-and-insert (hook).
+type racingReaderPersist struct {
+	stalePersist
+	cleaned bool
+	hook    func()
+}
+
+func (r *racingReaderPersist) GetChunkRef(path string, idx int) (persist.ChunkRef, bool, error) {
+	if r.cleaned {
+		return persist.ChunkRef{}, false, nil
+	}
+	return r.stalePersist.GetChunkRef(path, idx)
+}
+
+func (r *racingReaderPersist) InvalidatePathChunks(string) error {
+	if r.hook != nil {
+		r.hook()
+	}
+	r.cleaned = true
+	return nil
+}
+
+func (r *racingReaderPersist) InvalidateChunkRange(path string, _, _ int) error {
+	return r.InvalidatePathChunks(path)
+}
+
+// readerDuringInvalidation models a reader that missed memory while the disk
+// tier still held the stale chunk: it samples the generation, reads the stale
+// bytes, and inserts them.
+func readerDuringInvalidation(c *dataCache, path string) {
+	gen := c.currentGen(path)
+	c.putGen(path, 0, []byte("stale-disk-bytes"), gen, 0)
+}
+
+// TestInvalidatePathDropsReaderOfStaleDisk: a reader that loaded the stale
+// disk chunk while the invalidation was in progress must not leave it in the
+// memory tier. The old bump → memory → disk order let it re-insert the stale
+// bytes under the post-bump generation, serving them as current.
+func (s *DataCacheTestSuite) TestInvalidatePathDropsReaderOfStaleDisk() {
+	fake := &racingReaderPersist{stalePersist: stalePersist{stale: []byte("stale-disk-bytes")}}
+	c := newDataCacheWithChunkPersist(newAccountant(1<<20, 0), 1024, fake, metrics.NopRecorder{})
+	defer c.Close()
+	fake.hook = func() { readerDuringInvalidation(c, "/f") }
+
+	c.invalidatePath("/f")
+	s.Assert().Nil(c.get("/f", 0), "stale disk bytes read during the invalidation must not be served afterwards")
+}
+
+// TestInvalidateRangeDropsReaderOfStaleDisk is the same guard for the range
+// path.
+func (s *DataCacheTestSuite) TestInvalidateRangeDropsReaderOfStaleDisk() {
+	fake := &racingReaderPersist{stalePersist: stalePersist{stale: []byte("stale-disk-bytes")}}
+	c := newDataCacheWithChunkPersist(newAccountant(1<<20, 0), 1024, fake, metrics.NopRecorder{})
+	defer c.Close()
+	fake.hook = func() { readerDuringInvalidation(c, "/f") }
+
+	c.invalidateRange("/f", 0, 1)
+	s.Assert().Nil(c.get("/f", 0), "stale disk bytes read during the invalidation must not be served afterwards")
+}

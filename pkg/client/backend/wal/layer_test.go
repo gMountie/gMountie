@@ -1226,3 +1226,72 @@ func dirNames(entries []backend.DirEntryPlus) []string {
 func TestLayerSuite(t *testing.T) {
 	suite.Run(t, new(LayerSuite))
 }
+
+// TestWriteAfterRenameOfOpenFileRecordsNewPath: an overlay-created file is
+// renamed while open (log rotation) and then written through the old fd. The
+// write must be recorded against the file's NEW path — recorded against the
+// moved-away path it stranded (ENOENT on flush = ordered-halt loss).
+func (s *LayerSuite) TestWriteAfterRenameOfOpenFileRecordsNewPath() {
+	s.grant("dir")
+	_, err := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+
+	fh, _, st := s.layer.Create(s.ctx, "dir", "app.log", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/app.log", "dir/app.log.1"))
+	s.Equal("dir/app.log.1", fh.Path())
+
+	_, st = s.layer.Write(s.ctx, fh, 0, []byte("line\n"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	ops, logerr := s.log.Replay(0)
+	s.Require().NoError(logerr)
+	last := ops[len(ops)-1]
+	s.Equal(wal.OpWrite, last.Kind)
+	s.Equal("dir/app.log.1", last.Path)
+
+	buf := make([]byte, 16)
+	n, rst := s.layer.Read(s.ctx, fh, 0, buf)
+	s.Require().Equal(proto.FsError_FS_OK, rst)
+	s.Equal("line\n", string(buf[:n]))
+}
+
+// TestWriteToReplacedOpenFileIsStale: a file replaced by a rename while open
+// must not record its writes by path — they would land in the file that
+// replaced it.
+func (s *LayerSuite) TestWriteToReplacedOpenFileIsStale() {
+	s.grant("dir")
+	_, err := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+
+	victim, _, st := s.layer.Create(s.ctx, "dir", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, _, st = s.layer.Create(s.ctx, "dir", "tmp", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/tmp", "dir/f"))
+
+	_, st = s.layer.Write(s.ctx, victim, 0, []byte("x"))
+	s.Equal(proto.FsError_FS_ESTALE, st)
+}
+
+// TestUnlinkMkdirRmdirKeepsBaseFileHidden: a server file is unlinked, a
+// directory of the same name is created and removed again — all deferred.
+// The file is still on the server until the flush, so the overlay must keep
+// hiding it: in Stat AND in the parent's listing.
+func (s *LayerSuite) TestUnlinkMkdirRmdirKeepsBaseFileHidden() {
+	s.grant(".")
+	s.writeInner("e", []byte("base"))
+
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "e"))
+	_, st := s.layer.Mkdir(s.ctx, "e", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rmdir(s.ctx, "e"))
+
+	_, st = s.layer.Stat(s.ctx, "e")
+	s.Equal(proto.FsError_FS_ENOENT, st)
+	ents, st := s.layer.ListDir(s.ctx, "")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	for _, e := range ents {
+		s.NotEqual("e", e.Name, "the unlinked base file must stay hidden in the listing")
+	}
+}

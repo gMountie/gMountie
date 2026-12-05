@@ -109,7 +109,7 @@ func (s *WriteDrainWiringSuite) TestWithWriteDrain_DrainIsCalledWithPath() {
 	}, nil).Once()
 
 	// Write and then flush to trigger the drain.
-	h.dirty.Store(true) // force flush to run (skip the clean-handle fast-path)
+	h.markDirty() // force flush to run (skip the clean-handle fast-path)
 	if h.coalescer != nil {
 		h.coalescer.Append(pending, 5)
 	}

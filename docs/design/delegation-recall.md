@@ -343,7 +343,7 @@ principal (`walPrincipal`), so a reclaim or a fence always finds its grant.
 | Self-access | Never recalls its own delegation; cooldown only triggers on a recall event |
 | Draining a recalled root (Phase 2) | Write admission stops (`IsWriteDelegated` false) the instant the recall starts; reads keep merging the overlay (`IsDelegated` true) until the flush clears it. Refcounted across concurrent recalls for the same root — stays draining until the last one finishes. Racing ops — including the coalescer's `Drain` — park in `WaitDrained` and re-decide in a loop; each refusal is resolved from one atomic admission snapshot (`AdmissionState`): not-delegated + not-draining (grant gone — only a SUCCESSFUL recall flush drops it — so the handoff is complete) falls back synchronously; still-draining parks again; delegated but no longer draining (a drain that ended with the grant retained, e.g. a failed recall flush) re-defers rather than falling back — two separate oracle reads could misread that state as wire-safe while the retained deferred ops still sit in the WAL. Nothing wire-writes mid-drain: a synchronous write issued then would race the in-flight recall `Apply` stream carrying older deferred writes for the same path, and the server serializes the two arbitrarily (lost update) |
 | Synthetic-handle lifecycle across flush/recall (Phase 2) | A synthetic (overlay-created) handle whose node was flushed away or recalled still has an open fd from the caller's point of view. Routing key: "does the overlay still fully own the node" (not tombstoned, not base-delta). If yes, reads/writes serve purely from the overlay. If no, reads go through a transient inner handle merged with any still-pending bytes (`readThrough`), and writes go through a transient inner handle after a completed handoff (`writeThrough`) |
-| Rename of a delegated path (Phase 2) | Deferred via the WAL ONLY when the source is a full overlay-create node — keeps the atomic `create tmp → rename over` pattern fast. The ownership decision is made by `RecordOp` itself, under `recordMu`, atomically with the append (`ErrNotOwned` otherwise): an unlocked pre-check could race a concurrent flush clearing the node between decision and append, leaving a rename that tombstones the source and synthesizes nothing. A non-owned source cannot be re-homed by the overlay, so it renames synchronously against inner: an admission barrier (`BeginDrain`, the same refcounted entries recalls use) over both endpoints covers the flush-then-rename compound, and any pending state touching either endpoint's subtree is flushed first. This closes the stranding races up to the path-capture caveat (§7.7 gap d) |
+| Rename of a delegated path (Phase 2) | Deferred via the WAL ONLY when the source is a full overlay-create node — keeps the atomic `create tmp → rename over` pattern fast. The ownership decision is made by `RecordOp` itself, under `recordMu`, atomically with the append (`ErrNotOwned` otherwise): an unlocked pre-check could race a concurrent flush clearing the node between decision and append, leaving a rename that tombstones the source and synthesizes nothing. A non-owned source cannot be re-homed by the overlay, so it renames synchronously against inner: an admission barrier (`BeginDrain`, the same refcounted entries recalls use) over both endpoints covers the flush-then-rename compound, and any pending state touching either endpoint's subtree is flushed first. This closes the stranding races; open handles follow the rename (§7.7 gap d) |
 
 ---
 
@@ -630,16 +630,20 @@ lettering of gap (d) below doesn't shift. See the mixed-version upgrade-order
 note at the top of this section — the fix is asymmetrically safe and requires
 upgrading servers before clients.
 
-**(d) Path-capture caveat on the rename admission barrier.** The synchronous
-rename path holds an admission barrier (`BeginDrain`) over both endpoints for
-its flush-then-rename compound, so a racing deferral cannot be *admitted*
-against a path the rename is about to move (§6.3). But WAL ops are
-path-addressed: an op whose path was captured *before* the rename — typically
-a write through an fd that was already open under the old path — can be
-deferred *after* the barrier releases, referencing the moved path. A later
-flush would ENOENT it (ordered halt, loud loss §7.6). This is inherent to
-path-addressed WAL ops; closing it needs handle-identity (fd → current-path)
-tracking through the rename, which is a follow-up.
+**(d) Path-capture on open handles — closed.** WAL ops are path-addressed, and
+an fd opened before a rename used to keep recording under the moved-away path
+(a later flush ENOENTed it: ordered-halt loss). Each layer that keys work by
+path (transport, cache, WAL) now holds an open handle's *current* path
+(`backend.LivePath`, moved by every successful rename in that layer); a handle
+whose file was unlinked or replaced while open is *detached* — it is never
+reopened by path after a server restart, bypasses the cache, and (for an
+overlay-created file) fails further I/O with `ESTALE` instead of writing into
+whatever now has the name. Related ordering rule: a handle that streams bytes
+straight to the server (a big write, a coalescer overflow) first applies the
+file's pending WAL state (`WireGate.BeforeWire`), and a server-side fd op
+(`fallocate`, `lseek`, `copy_file_range`) first drains the handle's buffered
+writes and settles the file's pending state; on an overlay-created file it
+runs on a transient handle of the materialised file.
 
 **(e) Read-recall is unconditional, not dirty-holder-gated.** §3's read-recall
 rule recalls on every foreign read into a delegated subtree, regardless of

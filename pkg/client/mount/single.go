@@ -289,6 +289,9 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 
 			// Wire the WAL drain into the transport BEFORE constructing the transport
 			// backend (backendOpts are consumed by NewBackendClient below).
+			// coord is also the transport's WireGate: direct wire writes settle
+			// the path's pending WAL state first (see transport.WireGate).
+			var _ transport.WireGate = coord
 			backendOpts = append(backendOpts, transport.WithWriteDrain(coord))
 
 			// Wire the transport hook BEFORE constructing the transport backend.

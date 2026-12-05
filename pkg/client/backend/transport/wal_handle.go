@@ -4,7 +4,7 @@
 // write state that the WAL layer (Task 10) needs to intercept:
 //
 //   - WriteCoalescer (small-write accumulation)
-//   - dirty flag    (Flush fast-path gate)
+//   - dirty state   (Flush fast-path gate: write gen vs clean gen)
 //   - lastWriteErr  (sticky write-back error propagated on Flush/Release)
 //
 // These fields are lifted OUT of grpcFileHandle so the WAL backend can insert
@@ -103,7 +103,13 @@ type walHandle struct {
 	threshold int
 	drain     WriteDrain // nil-safe default: writeDrainToWire{}
 
-	dirty        atomic.Bool
+	// writeGen counts writes; cleanGen is the writeGen a successful
+	// Flush/Fsync covered. dirty ⇔ writeGen != cleanGen. (A plain bool
+	// cleared after the RPC lost a write that landed DURING the Flush/Fsync:
+	// the flag went false with those bytes still buffered, so the close-time
+	// Flush skipped them and their errors were never surfaced.)
+	writeGen     atomic.Uint64
+	cleanGen     atomic.Uint64
 	lastWriteErr atomic.Int32
 
 	// sendMu serialises every "take bytes out of the coalescer + put them on
@@ -142,7 +148,7 @@ func newWalHandle(b *BackendClient, leaf *grpcFileHandle, threshold int, drain W
 }
 
 // Path returns the file path this handle was opened against. Satisfies backend.FileHandle.
-func (wh *walHandle) Path() string { return wh.leaf.path }
+func (wh *walHandle) Path() string { return wh.leaf.path.Get() }
 
 // Unwrap returns the leaf so resolveHandle still reaches *grpcFileHandle for
 // non-coalescing ops. Satisfies backend.FileHandle.Unwrap().
@@ -195,10 +201,10 @@ func (wh *walHandle) takeWriteErr() proto.FsError {
 //   - small writes append to the coalescer; a full batch is flushed immediately
 //   - failed batch flushes are stickily recorded so the next Flush surfaces them
 func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
-	wh.dirty.Store(true)
+	wh.markDirty()
 	if h := wh.coalescer; h == nil {
 		// Coalescing disabled (threshold 0): straight to the wire.
-		return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
+		return wh.send(data, off)
 	}
 	// Big write: drain pending first (under sendMu, so a concurrent drain can't
 	// reorder it), then send big directly WITHOUT the lock — the big payload
@@ -209,18 +215,46 @@ func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
 			wh.recordWriteErr(st)
 			return 0, st
 		}
-		return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
+		return wh.send(data, off)
 	}
 	wh.sendMu.Lock()
 	defer wh.sendMu.Unlock()
 	// Small write: append to coalescer; flush batch if returned.
 	if batch := wh.coalescer.Append(data, off); batch != nil {
-		if _, st := wh.b.streamingWrite(wh.leaf, batch.Data, batch.Offset, uuid.NewString()); st != proto.FsError_FS_OK {
+		if _, st := wh.send(batch.Data, batch.Offset); st != proto.FsError_FS_OK {
+			// A non-contiguous Append returns the OLD batch and seeds the
+			// coalescer with THIS write. This write is reported failed, so
+			// its bytes must not still reach the server later: discard the
+			// residue (sendMu is held, so it is exactly this write's data;
+			// after a contiguous overflow the coalescer is already empty).
+			wh.coalescer.Drain()
 			wh.recordWriteErr(st)
 			return 0, st
 		}
 	}
 	return uint32(len(data)), proto.FsError_FS_OK
+}
+
+// send streams data@off to the server. A write straight to the wire must not
+// overtake the file's pending WAL ops — an O_TRUNC's deferred truncate,
+// applied at the next flush, then cut or zeroed the bytes the direct write
+// had already landed (found by the torture harness: a rewritten file read
+// back, and was stored, with its first MiB zeroed). So when the drain can
+// settle the path (the WAL coordinator), it does so first.
+func (wh *walHandle) send(data []byte, off int64) (uint32, proto.FsError) {
+	if g, ok := wh.drain.(WireGate); ok {
+		if st := g.BeforeWire(context.Background(), wh.leaf.path.Get()); st != proto.FsError_FS_OK {
+			return 0, st
+		}
+	}
+	return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
+}
+
+// WireGate is an optional WriteDrain capability: BeforeWire runs before a
+// handle streams bytes straight to the server, and applies any pending
+// deferred state of path first so the direct write lands after it.
+type WireGate interface {
+	BeforeWire(ctx context.Context, path string) proto.FsError
 }
 
 // drainCoalescer flushes any pending coalesced bytes to the wire via a
@@ -235,7 +269,7 @@ func (wh *walHandle) drainCoalescer() proto.FsError {
 	if pending == nil {
 		return proto.FsError_FS_OK
 	}
-	_, st := wh.b.streamingWrite(wh.leaf, pending.Data, pending.Offset, uuid.NewString())
+	_, st := wh.send(pending.Data, pending.Offset)
 	return st
 }
 
@@ -255,11 +289,12 @@ func (wh *walHandle) flush(ctx context.Context) proto.FsError {
 	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
 		return st
 	}
-	if !wh.dirty.Load() {
+	if !wh.isDirty() {
 		return proto.FsError_FS_OK
 	}
 	wh.sendMu.Lock()
 	defer wh.sendMu.Unlock()
+	covered := wh.writeGen.Load() // under sendMu: every write ≤ covered is buffered or sent
 	var pendingOff int64
 	var pendingData []byte
 	if wh.coalescer != nil {
@@ -272,27 +307,46 @@ func (wh *walHandle) flush(ctx context.Context) proto.FsError {
 	leafFlush := func(ctx context.Context, data []byte, off int64, reqID string) proto.FsError {
 		return wh.b.writeAndFlushImpl(ctx, wh.leaf, data, off, reqID)
 	}
-	st := wh.drain.Drain(ctx, wh.leaf.path, pendingData, pendingOff, requestID, leafFlush)
+	st := wh.drain.Drain(ctx, wh.leaf.path.Get(), pendingData, pendingOff, requestID, leafFlush)
 	if st == proto.FsError_FS_OK {
-		wh.dirty.Store(false)
+		wh.markClean(covered)
 	}
 	return st
+}
+
+// markDirty records a write (or other data change) on the handle.
+func (wh *walHandle) markDirty() { wh.writeGen.Add(1) }
+
+// isDirty reports whether a write happened since the last successful
+// Flush/Fsync covered it.
+func (wh *walHandle) isDirty() bool { return wh.writeGen.Load() != wh.cleanGen.Load() }
+
+// markClean records that every write up to gen is durable on the server. It
+// never moves cleanGen backwards (a slower, older Flush finishing last).
+func (wh *walHandle) markClean(gen uint64) {
+	for {
+		cur := wh.cleanGen.Load()
+		if gen <= cur || wh.cleanGen.CompareAndSwap(cur, gen) {
+			return
+		}
+	}
 }
 
 // ── Fsync ─────────────────────────────────────────────────────────────────────
 
 // fsyncPrep surfaces the sticky write-back error and drains the coalescer
 // before the Fsync RPC is issued. Returns non-OK to short-circuit the RPC.
-// On success the caller issues the Fsync RPC and calls clearDirty().
-func (wh *walHandle) fsyncPrep() proto.FsError {
+// It returns the write gen the drain covers: on success the caller issues the
+// Fsync RPC and calls markClean(covered).
+func (wh *walHandle) fsyncPrep() (uint64, proto.FsError) {
 	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
-		return st
+		return 0, st
 	}
-	return wh.drainCoalescer()
+	// Sampled BEFORE the drain: a write racing it may still sit in the
+	// coalescer afterwards, and must keep the handle dirty.
+	covered := wh.writeGen.Load()
+	return covered, wh.drainCoalescer()
 }
-
-// clearDirty clears the dirty flag. Called by BackendClient.Fsync on success.
-func (wh *walHandle) clearDirty() { wh.dirty.Store(false) }
 
 // ── Release ───────────────────────────────────────────────────────────────────
 
@@ -306,11 +360,11 @@ func (wh *walHandle) clearDirty() { wh.dirty.Store(false) }
 func (wh *walHandle) release() {
 	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
 		log.Log.Error("sticky write-back error on Release: acked bytes were lost in an earlier coalesced flush",
-			zap.String("path", wh.leaf.path), zap.Stringer("status", st))
+			zap.String("path", wh.leaf.path.Get()), zap.Stringer("status", st))
 	}
 	if st := wh.drainCoalescer(); st != proto.FsError_FS_OK {
 		log.Log.Error("error draining coalescer on Release",
-			zap.String("path", wh.leaf.path), zap.Stringer("status", st))
+			zap.String("path", wh.leaf.path.Get()), zap.Stringer("status", st))
 	}
 }
 
@@ -342,10 +396,10 @@ func (b *BackendClient) registerWriter(wh *walHandle) {
 	if b.writers == nil {
 		b.writers = make(map[string]map[*walHandle]struct{})
 	}
-	set := b.writers[wh.leaf.path]
+	set := b.writers[wh.leaf.path.Get()]
 	if set == nil {
 		set = make(map[*walHandle]struct{})
-		b.writers[wh.leaf.path] = set
+		b.writers[wh.leaf.path.Get()] = set
 	}
 	set[wh] = struct{}{}
 }
@@ -353,11 +407,40 @@ func (b *BackendClient) registerWriter(wh *walHandle) {
 func (b *BackendClient) unregisterWriter(wh *walHandle) {
 	b.writersMu.Lock()
 	defer b.writersMu.Unlock()
-	set := b.writers[wh.leaf.path]
+	key := wh.leaf.path.Get()
+	if _, ok := b.writers[key][wh]; !ok {
+		// A rename moved the path but the registry is not re-keyed yet:
+		// find the handle wherever it is indexed.
+		for k, set := range b.writers {
+			if _, ok := set[wh]; ok {
+				key = k
+				break
+			}
+		}
+	}
+	set := b.writers[key]
 	delete(set, wh)
 	if len(set) == 0 {
-		delete(b.writers, wh.leaf.path)
+		delete(b.writers, key)
 	}
+}
+
+// rekeyWriters re-indexes the writer registry by each handle's current path
+// (after a rename moved open handles).
+func (b *BackendClient) rekeyWriters() {
+	b.writersMu.Lock()
+	defer b.writersMu.Unlock()
+	next := make(map[string]map[*walHandle]struct{}, len(b.writers))
+	for _, set := range b.writers {
+		for wh := range set {
+			p := wh.leaf.path.Get()
+			if next[p] == nil {
+				next[p] = make(map[*walHandle]struct{})
+			}
+			next[p][wh] = struct{}{}
+		}
+	}
+	b.writers = next
 }
 
 // drainPathWriters pushes every open handle's buffered (acked but not yet

@@ -74,6 +74,8 @@ type BackendClient struct {
 	// drain other fds' acked-but-buffered writes first (drainPathWriters).
 	writersMu sync.Mutex
 	writers   map[string]map[*walHandle]struct{}
+	// open tracks every open handle's path so Rename/Unlink move or detach it.
+	open backend.OpenPaths
 }
 
 // BackendOption customizes a BackendClient at construction.
@@ -657,6 +659,7 @@ func (b *BackendClient) Unlink(ctx context.Context, path string) proto.FsError {
 	)
 	if st == proto.FsError_FS_OK {
 		b.applyGrant(res.GetGrant())
+		b.open.Unlink(path)
 	}
 	return st
 }
@@ -680,6 +683,12 @@ func (b *BackendClient) Rename(ctx context.Context, oldPath, newPath string) pro
 	)
 	if st == proto.FsError_FS_OK {
 		b.applyGrant(res.GetGrant())
+		// Handles open under the old name now live at the new one: an fd
+		// reopen after a server restart, and the per-path writer drains,
+		// must follow the file.
+		if b.open.Rename(oldPath, newPath) > 0 {
+			b.rekeyWriters()
+		}
 	}
 	return st
 }
@@ -836,7 +845,7 @@ func (b *BackendClient) Read(ctx context.Context, fh backend.FileHandle, off int
 	}
 	// Read-your-writes across fds: buffered small writes on this path were
 	// already acked to the kernel, so they must reach the server first.
-	b.drainPathWriters(ctx, h.path)
+	b.drainPathWriters(ctx, h.path.Get())
 	if h.readahead != nil {
 		n, full := h.readahead.Serve(dest, off)
 		if full {
@@ -935,7 +944,7 @@ func (b *BackendClient) readLive(ctx context.Context, h *grpcFileHandle, off int
 		}
 	})
 	if err != nil {
-		log.Log.Error("error in call: Read", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: Read", zap.String("path", h.path.Get()), zap.Error(err))
 		return 0, fdOpStatus(err)
 	}
 	if res.status != proto.FsError_FS_OK {
@@ -988,7 +997,7 @@ func (b *BackendClient) doPrefetch(h *grpcFileHandle, off int64) {
 		SessionId: st.sessionID,
 	})
 	if err != nil {
-		log.Log.Debug("readahead prefetch: stream open failed", zap.String("path", h.path), zap.Int64("offset", off), zap.Error(err))
+		log.Log.Debug("readahead prefetch: stream open failed", zap.String("path", h.path.Get()), zap.Int64("offset", off), zap.Error(err))
 		return
 	}
 	buf := make([]byte, chunk)
@@ -999,11 +1008,11 @@ func (b *BackendClient) doPrefetch(h *grpcFileHandle, off int64) {
 			break
 		}
 		if recvErr != nil {
-			log.Log.Debug("readahead prefetch: stream recv failed", zap.String("path", h.path), zap.Int64("offset", off), zap.Error(recvErr))
+			log.Log.Debug("readahead prefetch: stream recv failed", zap.String("path", h.path.Get()), zap.Int64("offset", off), zap.Error(recvErr))
 			return
 		}
 		if st := frame.GetStatus(); st != proto.FsError_FS_OK {
-			log.Log.Debug("readahead prefetch: server returned non-OK status", zap.String("path", h.path), zap.Int64("offset", off), zap.Stringer("status", st))
+			log.Log.Debug("readahead prefetch: server returned non-OK status", zap.String("path", h.path.Get()), zap.Int64("offset", off), zap.Stringer("status", st))
 			return
 		}
 		data := frame.GetData()
@@ -1083,7 +1092,7 @@ func (b *BackendClient) streamingWrite(h *grpcFileHandle, data []byte, off int64
 			return stream.CloseAndRecv()
 		})
 	if err != nil || res == nil {
-		log.Log.Error("error in call: Write", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: Write", zap.String("path", h.path.Get()), zap.Error(err))
 		return 0, fdOpStatus(err)
 	}
 	b.applyGrant(res.GetGrant())
@@ -1142,6 +1151,7 @@ func (b *BackendClient) Release(ctx context.Context, fh backend.FileHandle) prot
 		wh.release()
 		b.unregisterWriter(wh)
 	}
+	b.open.Remove(h.path)
 	// classFdOp: a duplicate Release of an already-closed fd is benign, so
 	// transient errors retry within the session; a session change makes the fd
 	// (and its server-side resources) gone already, so retryOp stops.
@@ -1158,7 +1168,7 @@ func (b *BackendClient) Release(ctx context.Context, fh backend.FileHandle) prot
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: Release", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: Release", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
 	return proto.FsError_FS_OK
@@ -1220,7 +1230,7 @@ func (b *BackendClient) writeAndFlushImpl(ctx context.Context, h *grpcFileHandle
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: WriteAndFlush", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: WriteAndFlush", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
 	return res.Status
@@ -1237,8 +1247,10 @@ func (b *BackendClient) Fsync(ctx context.Context, fh backend.FileHandle, flags 
 	// Surface any sticky write-back error from a lost coalesced flush before
 	// draining/syncing — same durability-boundary contract as Flush. When
 	// coalescing is enabled (walHandle), fsyncPrep does takeWriteErr + drain.
+	var covered uint64
 	if wh := resolveWalHandle(fh); wh != nil {
-		if st := wh.fsyncPrep(); st != proto.FsError_FS_OK {
+		var st proto.FsError
+		if covered, st = wh.fsyncPrep(); st != proto.FsError_FS_OK {
 			return st
 		}
 	}
@@ -1258,13 +1270,13 @@ func (b *BackendClient) Fsync(ctx context.Context, fh backend.FileHandle, flags 
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: Fsync", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: Fsync", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
 	st := res.Status
 	if st == proto.FsError_FS_OK {
 		if wh := resolveWalHandle(fh); wh != nil {
-			wh.clearDirty()
+			wh.markClean(covered)
 		}
 	}
 	return st
@@ -1279,6 +1291,12 @@ func (b *BackendClient) Allocate(ctx context.Context, fh backend.FileHandle, off
 	if h == nil {
 		return proto.FsError_FS_EBADF
 	}
+	// Drain coalesced writes first: a buffered write landing AFTER a punch-hole
+	// / zero-range / collapse would resurrect or shift bytes the caller
+	// already removed (same ordering rule as Fsync and CopyFileRange).
+	if st := b.coalescerDrainFor(fh); st != proto.FsError_FS_OK {
+		return st
+	}
 	res, err := retryOp(h.client, ctx, "Allocate", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.AllocateReply, error) {
 			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
@@ -1289,7 +1307,7 @@ func (b *BackendClient) Allocate(ctx context.Context, fh backend.FileHandle, off
 				Volume:     h.volume,
 				Caller:     callerFromCtx(ctx),
 				Fd:         snap.fd,
-				Path:       h.path,
+				Path:       h.path.Get(),
 				Off:        off,
 				Size:       size,
 				Mode:       mode,
@@ -1298,7 +1316,7 @@ func (b *BackendClient) Allocate(ctx context.Context, fh backend.FileHandle, off
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: Allocate", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: Allocate", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
 	if res.Status == proto.FsError_FS_OK {
@@ -1348,10 +1366,10 @@ func (b *BackendClient) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 				Volume:    dst.volume,
 				Caller:    caller,
 				FdIn:      stSrc.fd,
-				PathIn:    src.path,
+				PathIn:    src.path.Get(),
 				OffIn:     offIn,
 				FdOut:     stDst.fd,
-				PathOut:   dst.path,
+				PathOut:   dst.path.Get(),
 				OffOut:    offOut,
 				Length:    length,
 				Flags:     flags,
@@ -1360,7 +1378,7 @@ func (b *BackendClient) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: CopyFileRange", zap.String("path", dst.path), zap.Error(err))
+		log.Log.Error("error in call: CopyFileRange", zap.String("path", dst.path.Get()), zap.Error(err))
 		return 0, fdOpStatus(err)
 	}
 	st := res.Status
@@ -1368,7 +1386,7 @@ func (b *BackendClient) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 		// Mark the destination dirty so close() still triggers a Flush.
 		// Dirty state lives on walHandle when coalescing is enabled.
 		if wh := resolveWalHandle(fhOut); wh != nil {
-			wh.dirty.Store(true)
+			wh.markDirty()
 		}
 	}
 	return res.BytesCopied, st
@@ -1396,14 +1414,14 @@ func (b *BackendClient) Lseek(ctx context.Context, fh backend.FileHandle, offset
 				Volume:    h.volume,
 				Caller:    callerFromCtx(ctx),
 				Fd:        snap.fd,
-				Path:      h.path,
+				Path:      h.path.Get(),
 				Offset:    offset,
 				Whence:    fsconv.WhenceToProto(int32(whence)),
 				SessionId: snap.sessionID,
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: Lseek", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: Lseek", zap.String("path", h.path.Get()), zap.Error(err))
 		return 0, fdOpStatus(err)
 	}
 	return res.Offset, res.Status
@@ -1434,7 +1452,7 @@ func (b *BackendClient) GetLk(ctx context.Context, fh backend.FileHandle, owner 
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: GetLk", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: GetLk", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
 	if res.Lk != nil {
@@ -1468,7 +1486,7 @@ func (b *BackendClient) SetLk(ctx context.Context, fh backend.FileHandle, owner 
 			}, grpc.WaitForReady(true))
 		})
 	if err != nil {
-		log.Log.Error("error in call: SetLk", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: SetLk", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
 	return res.Status
@@ -1500,7 +1518,7 @@ func (b *BackendClient) SetLkw(ctx context.Context, fh backend.FileHandle, owner
 		SessionId: snap.sessionID,
 	})
 	if err != nil {
-		log.Log.Error("error in call: SetLkw", zap.String("path", h.path), zap.Error(err))
+		log.Log.Error("error in call: SetLkw", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
 	return res.Status
@@ -1529,7 +1547,8 @@ type grpcFileHandle struct {
 	client     grpcclient.Client
 	fileClient proto.RpcFileClient
 	volume     string
-	path       string
+	// path is the file's CURRENT path (moved by renames while open).
+	path *backend.LivePath
 	// state is the (fd, sessionID) pair this handle currently targets, swapped
 	// atomically by reclaimIfStale after a server restart. reopenMu still
 	// serializes the reopen itself (one Open per restart).
@@ -1563,7 +1582,7 @@ type grpcFileHandle struct {
 }
 
 // Path returns the path this handle was opened against.
-func (h *grpcFileHandle) Path() string { return h.path }
+func (h *grpcFileHandle) Path() string { return h.path.Get() }
 
 // Unwrap returns the receiver: *grpcFileHandle is the leaf in any
 // FileHandle decorator chain. resolveHandle relies on the self-unwrap
@@ -1616,7 +1635,7 @@ func newGrpcFileHandle(
 		client:       client,
 		fileClient:   client.File(),
 		volume:       volume,
-		path:         path,
+		path:         backend.NewLivePath(path),
 		reopenFlags:  sanitizeReopenFlags(flags),
 		reopenCaller: caller,
 		ioTimeout:    ioTimeout,
@@ -1649,6 +1668,7 @@ func (b *BackendClient) newFileHandle(
 ) backend.FileHandle {
 	leaf := newGrpcFileHandle(client, volume, path, fd, flags, caller, ioTimeout, sessionID, epoch, cfg)
 	wh := newWalHandle(b, leaf, cfg.WriteCoalesceBytes, b.writeDrain)
+	b.open.Add(leaf.path)
 	b.registerWriter(wh)
 	return wh
 }

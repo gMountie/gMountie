@@ -2250,7 +2250,7 @@ func (s *FdOpReclaimSuite) TestFlushUsesReclaimedFd() {
 	).Return(&proto.WriteAndFlushReply{Status: proto.FsError_FS_OK}, nil).Once()
 
 	h := s.newStaleHandle()
-	h.dirty.Store(true)
+	h.markDirty()
 	st := s.backend.Flush(context.Background(), h)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.fileClient.AssertNumberOfCalls(s.T(), "Open", 1)
@@ -2262,7 +2262,7 @@ func (s *FdOpReclaimSuite) TestFlushReclaimFailureSurfacesStatus() {
 	s.expectOpenReturns(0, proto.FsError_FS_EACCES)
 
 	h := s.newStaleHandle()
-	h.dirty.Store(true)
+	h.markDirty()
 	st := s.backend.Flush(context.Background(), h)
 	s.Assert().Equal(proto.FsError_FS_EACCES, st)
 	s.fileClient.AssertNumberOfCalls(s.T(), "WriteAndFlush", 0)
@@ -2270,4 +2270,115 @@ func (s *FdOpReclaimSuite) TestFlushReclaimFailureSurfacesStatus() {
 
 func TestFdOpReclaimSuite(t *testing.T) {
 	suite.Run(t, new(FdOpReclaimSuite))
+}
+
+// TestAllocate_DrainsCoalescedWritesFirst: a buffered write must reach the
+// server BEFORE a fallocate on the same fd — sent after a punch-hole it would
+// resurrect the bytes the caller just removed.
+func (s *BackendClientTestSuite) TestAllocate_DrainsCoalescedWritesFirst() {
+	h := s.newHandle(grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	_, wst := s.backend.Write(context.Background(), h, 0, []byte("data"))
+	s.Require().Equal(proto.FsError_FS_OK, wst)
+
+	var order []string
+	writeStub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).
+		Run(func(context.Context, ...grpc.CallOption) { order = append(order, "write") }).
+		Return(writeStub, nil).Once()
+	s.fileClient.EXPECT().Allocate(mock.Anything, mock.Anything, mock.Anything).
+		Run(func(context.Context, *proto.AllocateRequest, ...grpc.CallOption) { order = append(order, "allocate") }).
+		Return(&proto.AllocateReply{Status: proto.FsError_FS_OK}, nil).Once()
+
+	s.Require().Equal(proto.FsError_FS_OK, s.backend.Allocate(context.Background(), h, 0, 4, 0x03))
+	s.Equal([]string{"write", "allocate"}, order)
+}
+
+// TestFsync_WriteDuringFsyncKeepsHandleDirty: a write that lands while the
+// Fsync RPC is in flight is still buffered afterwards. The handle must stay
+// dirty so the close-time Flush sends it (a plain flag cleared after the RPC
+// made Flush skip those bytes).
+func (s *BackendClientTestSuite) TestFsync_WriteDuringFsyncKeepsHandleDirty() {
+	h := s.newHandle(grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	_, wst := s.backend.Write(context.Background(), h, 0, []byte("data"))
+	s.Require().Equal(proto.FsError_FS_OK, wst)
+
+	writeStub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(writeStub, nil).Once()
+	s.fileClient.EXPECT().Fsync(mock.Anything, mock.Anything, mock.Anything).
+		Run(func(context.Context, *proto.FsyncRequest, ...grpc.CallOption) {
+			_, st := s.backend.Write(context.Background(), h, 4, []byte("late"))
+			s.Require().Equal(proto.FsError_FS_OK, st)
+		}).
+		Return(&proto.FsyncReply{Status: proto.FsError_FS_OK}, nil).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.backend.Fsync(context.Background(), h, 0))
+
+	s.fileClient.EXPECT().WriteAndFlush(mock.Anything, mock.MatchedBy(func(r *proto.WriteAndFlushRequest) bool {
+		return string(r.GetData()) == "late"
+	}), mock.Anything).Return(&proto.WriteAndFlushReply{Status: proto.FsError_FS_OK, Written: 4}, nil).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.backend.Flush(context.Background(), h))
+}
+
+// TestRenameMovesOpenHandle: a handle opened before a rename follows the file
+// to its new path, and per-path writer drains find it there.
+func (s *BackendClientTestSuite) TestRenameMovesOpenHandle() {
+	fh := s.backend.newFileHandle(s.client, "testVolume", "/dir/f", 3, 0, nil, 30*time.Second,
+		"test-session", "epoch-1", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	s.fsClient.EXPECT().Rename(mock.Anything, mock.Anything, mock.Anything).
+		Return(&proto.RenameReply{Status: proto.FsError_FS_OK}, nil).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.backend.Rename(context.Background(), "/dir", "/moved"))
+	s.Equal("/moved/f", fh.Path())
+
+	// A buffered write is drained by a SetAttr on the NEW path.
+	_, wst := s.backend.Write(context.Background(), fh, 0, []byte("data"))
+	s.Require().Equal(proto.FsError_FS_OK, wst)
+	s.fileClient.EXPECT().WriteAndFlush(mock.Anything, mock.Anything, mock.Anything).
+		Return(&proto.WriteAndFlushReply{Status: proto.FsError_FS_OK, Written: 4}, nil).Once()
+	s.fsClient.EXPECT().SetAttr(mock.Anything, mock.Anything, mock.Anything).
+		Return(&proto.SetAttrReply{Status: proto.FsError_FS_OK}, nil).Once()
+	_, st := s.backend.SetAttr(context.Background(), "/moved/f", backend.SetAttrIn{Valid: backend.FATTR_MODE, Mode: 0o600})
+	s.Require().Equal(proto.FsError_FS_OK, st)
+}
+
+// TestWrite_FailedDiscontiguousWriteIsNotSentLater: a non-contiguous write
+// flushes the OLD batch and seeds the coalescer with itself. When that flush
+// fails the write is reported failed — its bytes must not still be buffered
+// (and reach the server at the next flush).
+func (s *BackendClientTestSuite) TestWrite_FailedDiscontiguousWriteIsNotSentLater() {
+	h := s.newHandle(grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	_, wst := s.backend.Write(context.Background(), h, 0, []byte("aaaa"))
+	s.Require().Equal(proto.FsError_FS_OK, wst)
+
+	failing := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Status: proto.FsError_FS_ENOSPC}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(failing, nil).Once()
+	_, wst = s.backend.Write(context.Background(), h, 100, []byte("bbbb"))
+	s.Require().Equal(proto.FsError_FS_ENOSPC, wst)
+	s.False(h.coalescer.HasPending(), "the failed write's bytes must not stay buffered")
+}
+
+// gateRecorder is a WriteDrain + WireGate that records gate calls.
+type gateRecorder struct {
+	writeDrainToWire
+	order *[]string
+}
+
+func (g gateRecorder) BeforeWire(_ context.Context, path string) proto.FsError {
+	*g.order = append(*g.order, "gate:"+path)
+	return proto.FsError_FS_OK
+}
+
+// TestWrite_BigWriteSettlesPendingStateFirst: a write streamed straight to the
+// server (≥ the coalesce threshold) lets the WAL apply the file's pending ops
+// first — overtaking a deferred O_TRUNC zeroed the written bytes.
+func (s *BackendClientTestSuite) TestWrite_BigWriteSettlesPendingStateFirst() {
+	var order []string
+	leaf := newGrpcFileHandle(s.client, "testVolume", "/f", 1, 0, nil, 30*time.Second, "test-session", "epoch-1",
+		grpcclient.PerFileConfig{WriteCoalesceBytes: 16})
+	h := newWalHandle(s.backend, leaf, 16, gateRecorder{order: &order})
+	stub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 32, Status: proto.FsError_FS_OK}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).
+		Run(func(context.Context, ...grpc.CallOption) { order = append(order, "wire") }).
+		Return(stub, nil).Once()
+	_, st := s.backend.Write(context.Background(), h, 0, make([]byte, 32))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal([]string{"gate:/f", "wire"}, order)
 }

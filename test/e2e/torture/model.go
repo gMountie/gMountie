@@ -22,6 +22,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // node is one entry of the model tree.
@@ -82,10 +84,18 @@ const (
 	opRenameDir
 	opUnlink
 	opRmdir
+	// opRenameOpen renames a file while an fd on it is open, then writes
+	// through that fd (log rotation): the bytes must land in the renamed file.
+	opRenameOpen
+	// opPunch writes through an fd and then punches a hole through the SAME
+	// fd: the buffered write must reach the server before the hole.
+	opPunch
+	numOpKinds
 )
 
 func (k opKind) String() string {
-	return [...]string{"mkdir", "write", "append", "truncate", "rename-file", "rename-dir", "unlink", "rmdir"}[k]
+	return [...]string{"mkdir", "write", "append", "truncate", "rename-file", "rename-dir", "unlink", "rmdir",
+		"rename-open", "punch"}[k]
 }
 
 // op is one generated operation.
@@ -94,13 +104,18 @@ type op struct {
 	p    string // target (or rename source)
 	dst  string // rename destination
 	data []byte // write/append payload
-	size int64  // truncate size
+	size int64  // truncate size; punch length
+	off  int64  // punch offset
 }
 
 func (o op) String() string {
 	switch o.kind {
 	case opRenameFile, opRenameDir:
 		return fmt.Sprintf("%s %s -> %s", o.kind, o.p, o.dst)
+	case opRenameOpen:
+		return fmt.Sprintf("%s %s -> %s (+%d bytes via the open fd)", o.kind, o.p, o.dst, len(o.data))
+	case opPunch:
+		return fmt.Sprintf("%s %s (write %d bytes @0, hole [%d,+%d))", o.kind, o.p, len(o.data), o.off, o.size)
 	case opWrite, opAppend:
 		return fmt.Sprintf("%s %s (%d bytes)", o.kind, o.p, len(o.data))
 	case opTruncate:
@@ -119,6 +134,16 @@ func (o op) touched() []string {
 	}
 	return out
 }
+
+// genOpKinds bounds the generated op kinds. The fd-holding ops (rename-open,
+// punch) are opt-in via GMOUNTIE_TORTURE_FDOPS=1 until the write-caching
+// restart scenarios run clean with them over long runs (see the roadmap).
+var genOpKinds = func() opKind {
+	if os.Getenv("GMOUNTIE_TORTURE_FDOPS") != "" {
+		return numOpKinds
+	}
+	return opRenameOpen
+}()
 
 // names is a deliberately small namespace so operations collide (overwrite,
 // rename-over, recreate-after-delete) often.
@@ -153,7 +178,7 @@ func gen(r *rand.Rand, m *model) op {
 		return randBytes(n)
 	}
 	for {
-		switch k := opKind(r.IntN(8)); k {
+		switch k := opKind(r.IntN(int(genOpKinds))); k {
 		case opMkdir:
 			d := dirs[r.IntN(len(dirs))]
 			if strings.Count(d, "/") >= 2 { // keep the tree shallow
@@ -207,6 +232,22 @@ func gen(r *rand.Rand, m *model) op {
 			if len(files) > 0 {
 				return op{kind: k, p: files[r.IntN(len(files))]}
 			}
+		case opRenameOpen:
+			if len(files) == 0 {
+				continue
+			}
+			if dst, ok := freeIn(dirs[r.IntN(len(dirs))]); ok {
+				return op{kind: k, p: files[r.IntN(len(files))], dst: dst, data: randBytes(r.IntN(4096) + 1)}
+			}
+		case opPunch:
+			if len(files) == 0 {
+				continue
+			}
+			f := files[r.IntN(len(files))]
+			data := randBytes(r.IntN(8192) + 1)
+			n := max(int64(len(m.m[f].data)), int64(len(data)))
+			off := r.Int64N(n)
+			return op{kind: k, p: f, data: data, off: off, size: 1 + r.Int64N(n-off)}
 		case opRmdir:
 			var empty []string
 			for _, d := range dirs[1:] {
@@ -247,6 +288,34 @@ func exec(root string, o op) error {
 		return os.Remove(abs(o.p))
 	case opRmdir:
 		return os.Remove(abs(o.p))
+	case opRenameOpen:
+		f, err := os.OpenFile(abs(o.p), os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			return err
+		}
+		if err := os.Rename(abs(o.p), abs(o.dst)); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if _, err := f.Write(o.data); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
+	case opPunch:
+		f, err := os.OpenFile(abs(o.p), os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		if _, err := f.WriteAt(o.data, 0); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err := unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_KEEP_SIZE|unix.FALLOC_FL_PUNCH_HOLE, o.off, o.size); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("fallocate: %w", err)
+		}
+		return f.Close()
 	}
 	return fmt.Errorf("unknown op %v", o.kind)
 }
@@ -284,6 +353,21 @@ func (m *model) apply(o op) {
 		}
 	case opUnlink, opRmdir:
 		delete(m.m, o.p)
+	case opRenameOpen:
+		n := m.m[o.p]
+		delete(m.m, o.p)
+		n.data = append(n.data, o.data...)
+		m.m[o.dst] = n
+	case opPunch:
+		n := m.m[o.p]
+		if len(o.data) > len(n.data) {
+			n.data = append(n.data, make([]byte, len(o.data)-len(n.data))...)
+		}
+		copy(n.data, o.data)
+		end := min(o.off+o.size, int64(len(n.data)))
+		for i := o.off; i < end; i++ {
+			n.data[i] = 0
+		}
 	}
 }
 
@@ -345,10 +429,34 @@ func diff(want, got *model, limit int) string {
 		case w.dir != g.dir:
 			add("%s: want dir=%v, got dir=%v", p, w.dir, g.dir)
 		case !w.dir && !bytes.Equal(w.data, g.data):
-			add("%s: content differs (want %d bytes, got %d bytes)", p, len(w.data), len(g.data))
+			first, last := firstDiff(w.data, g.data)
+			add("%s: content differs (want %d bytes, got %d bytes; first differing byte %d, last %d)",
+				p, len(w.data), len(g.data), first, last)
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// firstDiff returns the first and last offsets where a and b differ (over the
+// common length; a length mismatch counts from the shorter end).
+func firstDiff(a, b []byte) (first, last int) {
+	n := min(len(a), len(b))
+	first, last = -1, -1
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+	}
+	if len(a) != len(b) {
+		if first < 0 {
+			first = n
+		}
+		last = max(len(a), len(b)) - 1
+	}
+	return first, last
 }
 
 // subset returns the model restricted to paths and (for directories) their

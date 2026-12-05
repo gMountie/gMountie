@@ -1239,3 +1239,66 @@ func (s *CachedBackendTestSuite) TestAttrMissRecordsViaInjectedRecorder() {
 func TestCachedBackendTestSuite(t *testing.T) {
 	suite.Run(t, new(CachedBackendTestSuite))
 }
+
+// TestAllocateKeepSizeDoesNotGrowCachedSize: a keep-size allocation or a
+// punch-hole past EOF does not change the file size — the cached size must
+// not be bumped to off+size.
+func (s *CachedBackendTestSuite) TestAllocateKeepSizeDoesNotGrowCachedSize() {
+	s.b.attr.putPositive("/f", &backend.Attr{Size: 100})
+	h, innerH := s.openCachedHandle("/f")
+	s.inner.EXPECT().Allocate(mock.Anything, innerH, uint64(0), uint64(4096), uint32(fallocKeepSize)).
+		Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Allocate(context.Background(), h, 0, 4096, fallocKeepSize))
+	if a, hit, _ := s.b.attr.get("/f"); hit {
+		s.Equal(uint64(100), a.Size, "keep-size allocation must not grow the cached size")
+	}
+}
+
+// TestAllocateCollapseInvalidatesWholeFile: collapse/insert range shift every
+// byte after off, so chunks beyond the range are stale too.
+func (s *CachedBackendTestSuite) TestAllocateCollapseInvalidatesWholeFile() {
+	s.b.data.put("/f", 0, make([]byte, 1024))
+	s.b.data.put("/f", 3, make([]byte, 1024))
+	s.b.attr.putPositive("/f", &backend.Attr{Size: 4096})
+	h, innerH := s.openCachedHandle("/f")
+	s.inner.EXPECT().Allocate(mock.Anything, innerH, uint64(0), uint64(1024), uint32(fallocCollapseRange)).
+		Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Allocate(context.Background(), h, 0, 1024, fallocCollapseRange))
+	s.Nil(s.b.data.get("/f", 3), "a chunk past the collapsed range shifted")
+	_, hit, _ := s.b.attr.get("/f")
+	s.False(hit, "the size changed")
+}
+
+// TestWriteAfterRenameInvalidatesNewPath: a handle open across a rename keys
+// its invalidations by the file's NEW path. Keyed by the open-time path, a
+// write left the renamed file's cached chunks (and size) stale.
+func (s *CachedBackendTestSuite) TestWriteAfterRenameInvalidatesNewPath() {
+	h, innerH := s.openCachedHandle("/a")
+	s.inner.EXPECT().Rename(mock.Anything, "/a", "/b").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/a", "/b"))
+	s.Equal("/b", h.Path())
+
+	s.b.data.put("/b", 0, []byte("OLD!"))
+	s.inner.EXPECT().Write(mock.Anything, innerH, int64(0), []byte("NEW!")).Return(uint32(4), proto.FsError_FS_OK).Once()
+	_, st := s.b.Write(context.Background(), h, 0, []byte("NEW!"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Nil(s.b.data.get("/b", 0), "the renamed file's chunk must be invalidated")
+}
+
+// TestUnlinkedHandleBypassesCache: after its file is unlinked, an open handle
+// must not read (or populate) the cache of whatever now lives at the path.
+func (s *CachedBackendTestSuite) TestUnlinkedHandleBypassesCache() {
+	h, innerH := s.openCachedHandle("/f")
+	s.inner.EXPECT().Unlink(mock.Anything, "/f").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Unlink(context.Background(), "/f"))
+
+	// A NEW file appears at the path, with cached data.
+	s.b.attr.putPositive("/f", &backend.Attr{Ino: 2, Size: 4})
+	s.b.data.put("/f", 0, []byte("NEWF"))
+
+	s.inner.EXPECT().Read(mock.Anything, innerH, int64(0), mock.Anything).Return(4, proto.FsError_FS_OK).Once()
+	buf := make([]byte, 4)
+	_, st := s.b.Read(context.Background(), h, 0, buf)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.NotEqual([]byte("NEWF"), buf, "the unlinked file's handle must not be served the new file's bytes")
+}
