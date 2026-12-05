@@ -268,6 +268,11 @@ client's WAL identity `(principal, volume, wal_epoch)`, not to a session:
   revoked) instead of going dormant, so the next client does not wait.
 - **Bounded.** A dormant grant nobody reclaims or contends for is fenced after
   `dormant_ttl` (default 7 d).
+- **Absorbed gens.** A wider grant of the same identity absorbs its narrower
+  ones; their gens are kept on the wider entry (and persisted with it), fenced
+  together with it and reported in `held_gens` — the holder may still have
+  un-flushed ops tagged with them. On restart, a persisted grant whose gen is
+  already revoked is dropped rather than restored as dormant.
 
 Grant, fence and dedup-watermark keys all use the request's authenticated
 principal (`walPrincipal`), so a reclaim or a fence always finds its grant.
@@ -440,7 +445,12 @@ fire-hoses the batch, then half-closes; the server:
    that the unary handlers also call (no logic duplication).
 2. Per op, in order: `seq ≤ watermark` → skip (dedup); `gen` revoked → reject
    (fenced — the fence outranks contention, since a fenced op belongs to a
-   handoff that already completed); else **arbitrate the op's path(s) against
+   handoff that already completed). The revoked set is re-read whenever the
+   arbiter's fence epoch moves, so a gen fenced *while* the stream applies
+   stops it at its next op. Each op is applied bound to its own caller (a
+   change of uid/gid within the batch re-binds the identity), and the
+   watermark is checkpointed every 256 ops and best-effort when the stream
+   breaks, so a cut-off batch is not replayed from its start. Otherwise **arbitrate the op's path(s) against
    FOREIGN delegations** (a rename arbitrates both endpoints), exactly like
    the unary mutating handlers. Normally this is a self-access no-op — a
    flushing client is applying into its own delegation — but it catches the

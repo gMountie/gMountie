@@ -25,6 +25,11 @@ type entry struct {
 	volume    string // volume name (for fence key = {principal,volume,epoch})
 	epoch     string // client wal-epoch (namespaces gen/fence per wal.db)
 	gen       uint64 // delegation generation (monotone per {principal,volume,epoch}; 0 = untagged)
+	// absorbed are the gens of the same identity's narrower grants this one
+	// absorbed (re-rooted upward). The holder may still have un-flushed ops
+	// tagged with them, so they are fenced, reported and persisted together
+	// with gen: fencing only gen let those ops replay over a contender.
+	absorbed []uint64
 	// dormantSince is non-zero while no live session holds the entry: its
 	// session was reaped, or the server restarted (loaded from the persisted
 	// table). A dormant entry still owns its root: a contender waits up to
@@ -34,6 +39,21 @@ type entry struct {
 }
 
 func (e entry) dormant() bool { return !e.dormantSince.IsZero() }
+
+// gens returns every non-zero gen the entry stands for: its own and the ones
+// it absorbed.
+func (e entry) gens() []uint64 {
+	out := make([]uint64, 0, 1+len(e.absorbed))
+	if e.gen > 0 {
+		out = append(out, e.gen)
+	}
+	for _, g := range e.absorbed {
+		if g > 0 {
+			out = append(out, g)
+		}
+	}
+	return out
+}
 
 // delegationTable is the containment index, scoped per volume: containment
 // (ownership lookup, grant deny/carve/absorb) only ever considers entries on
@@ -70,23 +90,34 @@ func (t *delegationTable) ownerOf(volume, path string) (owner, root string, ok b
 //   - if root is contained by a *foreign* root -> denied (ok=false).
 //   - if root contains foreign roots -> granted, with those foreign roots
 //     returned as excluded (carve around them).
-//   - roots owned by the SAME owner under root are absorbed (re-rooted upward).
+//   - roots owned by the SAME owner under root are absorbed (re-rooted upward):
+//     their gens are carried in the new entry's absorbed list when they belong
+//     to the same WAL identity; an absorbed entry of ANOTHER identity (the same
+//     session under a different principal/epoch — not expected) is returned in
+//     orphans so the caller fences its gens.
 //
 // principal and epoch are stored in the entry for fence-key construction on
 // handoff (Task 6); they are NOT used for table containment logic.
-func (t *delegationTable) grant(owner, root, principal, volume, epoch string, gen uint64) (granted string, excluded []string, ok bool) {
+func (t *delegationTable) grant(owner, root, principal, volume, epoch string, gen uint64) (granted string, excluded []string, orphans []entry, ok bool) {
 	var kept []entry
+	var absorbed []uint64
 	for _, e := range t.entries {
 		switch {
 		case e.volume != volume:
 			// Different volume: unrelated namespace, never interacts.
 			kept = append(kept, e)
 		case e.owner == owner && contains(root, e.root):
-			// absorbed into the wider same-owner grant; drop it.
+			// absorbed into the wider same-owner grant; drop the entry but keep
+			// its gens alive under the new one.
+			if e.principal == principal && e.epoch == epoch {
+				absorbed = append(absorbed, e.gens()...)
+			} else {
+				orphans = append(orphans, e)
+			}
 			continue
 		case e.owner != owner && contains(e.root, root):
 			// requested root sits inside a foreign delegation -> deny.
-			return "", nil, false
+			return "", nil, nil, false
 		case e.owner != owner && contains(root, e.root):
 			// foreign delegation sits inside the requested root -> carve.
 			excluded = append(excluded, e.root)
@@ -95,10 +126,15 @@ func (t *delegationTable) grant(owner, root, principal, volume, epoch string, ge
 			kept = append(kept, e)
 		}
 	}
-	kept = append(kept, entry{owner: owner, root: root, principal: principal, volume: volume, epoch: epoch, gen: gen})
+	kept = append(kept, entry{owner: owner, root: root, principal: principal, volume: volume, epoch: epoch, gen: gen, absorbed: absorbed})
 	t.entries = kept
 	sort.Strings(excluded)
-	return root, excluded, true
+	return root, excluded, orphans, true
+}
+
+// snapshot returns a copy of the entries (restore with t.entries = snap).
+func (t *delegationTable) snapshot() []entry {
+	return append([]entry(nil), t.entries...)
 }
 
 // entryFor returns the entry whose root contains path on volume, if any.

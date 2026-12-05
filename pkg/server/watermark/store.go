@@ -58,4 +58,7 @@ type Grant struct {
 	Principal string
 	Epoch     string
 	Gen       uint64
+	// Absorbed are the gens of narrower grants of the same identity this one
+	// absorbed; fenced together with Gen.
+	Absorbed []uint64 `json:",omitempty"`
 }

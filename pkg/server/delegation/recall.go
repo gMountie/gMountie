@@ -127,17 +127,33 @@ func (r *RecallRegistry) Recall(ownerSession, root string) error {
 	r.inflight[id] = p
 	r.mu.Unlock()
 
-	if err := slot.send(&proto.RecallMsg{Root: root, RecallId: id}); err != nil {
+	// The send is bounded by the same timeout as the ack: a holder that
+	// stopped reading its stream (flow control full) blocks Send indefinitely,
+	// and with it every contender of the region. The send goroutine ends when
+	// the stream is torn down.
+	deadline := time.NewTimer(r.timeout)
+	defer deadline.Stop()
+	sent := make(chan error, 1)
+	go func() { sent <- slot.send(&proto.RecallMsg{Root: root, RecallId: id}) }()
+	select {
+	case err := <-sent:
+		if err != nil {
+			r.mu.Lock()
+			delete(r.inflight, id)
+			r.mu.Unlock()
+			return errors.Wrap(err, "recall: send")
+		}
+	case <-deadline.C:
 		r.mu.Lock()
 		delete(r.inflight, id)
 		r.mu.Unlock()
-		return errors.Wrap(err, "recall: send")
+		return errors.Errorf("recall: timed out after %s sending to %s", r.timeout, ownerSession)
 	}
 
 	select {
 	case <-p.ackCh:
 		return p.err
-	case <-time.After(r.timeout):
+	case <-deadline.C:
 		r.mu.Lock()
 		delete(r.inflight, id)
 		r.mu.Unlock()

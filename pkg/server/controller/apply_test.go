@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -127,6 +128,11 @@ type stubApplyStream struct {
 	ops   []*proto.WalOp
 	pos   int
 	acked *proto.ApplyAck
+	// onRecv, when set, runs (outside mu) before op n (0-based) is handed out.
+	onRecv func(n int)
+	// endErr, when set, is returned after the last op instead of io.EOF (a
+	// broken stream).
+	endErr error
 }
 
 func newStubApplyStream(ctx context.Context, ops ...*proto.WalOp) *stubApplyStream {
@@ -135,8 +141,17 @@ func newStubApplyStream(ctx context.Context, ops ...*proto.WalOp) *stubApplyStre
 
 func (s *stubApplyStream) Recv() (*proto.WalOp, error) {
 	s.mu.Lock()
+	hook, n := s.onRecv, s.pos
+	s.mu.Unlock()
+	if hook != nil && n < len(s.ops) {
+		hook(n)
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pos >= len(s.ops) {
+		if s.endErr != nil {
+			return nil, s.endErr
+		}
 		return nil, io.EOF
 	}
 	op := s.ops[s.pos]
@@ -931,4 +946,88 @@ func unlinkOp(vol, path string, seq uint64, sessionID, requestID string) *proto.
 		}},
 		Seq: seq,
 	}
+}
+
+// withEpoch tags op with the WAL epoch and delegation gen.
+func withEpoch(op *proto.WalOp, epoch string, gen uint64) *proto.WalOp {
+	op.WalEpoch = epoch
+	op.Gen = gen
+	return op
+}
+
+// TestApply_GenFencedMidStreamHaltsAtNextOp: the stream's gen is revoked
+// while it is applying (its holder was fenced / released). The revoked set
+// used to be loaded once per stream, so the rest of the batch landed anyway;
+// it must halt (ESTALE) at the next op.
+func (s *ApplySuite) TestApply_GenFencedMidStreamHaltsAtNextOp() {
+	const vol, epoch = "vol", "ep1"
+	s.bindVolume(vol)
+	g := s.arbiter.Request(s.sessionID, "proj", "test-user", vol, epoch)
+	s.Require().NotZero(g.Gen)
+	s.Require().NoError(os.Mkdir(filepath.Join(s.dir, "proj"), 0o755))
+
+	stream := newStubApplyStream(s.ctxWithSession(),
+		withEpoch(mkdirOp(vol, "proj/a", 1, s.sessionID, "r1"), epoch, g.Gen),
+		withEpoch(mkdirOp(vol, "proj/b", 2, s.sessionID, "r2"), epoch, g.Gen),
+	)
+	stream.onRecv = func(n int) {
+		if n == 1 {
+			s.Require().Equal(1, s.arbiter.ReleaseIdentity("test-user", vol, epoch))
+		}
+	}
+	s.Require().NoError(s.server.Apply(stream))
+	s.Require().NotNil(stream.acked)
+	s.Equal(uint64(1), stream.acked.Watermark)
+	s.Equal(uint64(2), stream.acked.FailedSeq)
+	s.Equal(proto.FsError_FS_ESTALE, stream.acked.Fserr)
+	_, err := os.Stat(filepath.Join(s.dir, "proj/b"))
+	s.True(os.IsNotExist(err), "an op with a gen fenced mid-stream must not land")
+}
+
+// TestApply_BrokenStreamRecordsAppliedPrefix: a long batch cut off mid-way
+// (transport error) must not be replayed from its start — the applied prefix
+// is checkpointed and recorded best-effort when the stream breaks.
+func (s *ApplySuite) TestApply_BrokenStreamRecordsAppliedPrefix() {
+	const vol = "vol"
+	s.bindVolume(vol)
+	n := applyCheckpointOps + 44
+	ops := make([]*proto.WalOp, 0, n)
+	for i := 1; i <= n; i++ {
+		ops = append(ops, mkdirOp(vol, fmt.Sprintf("d%d", i), uint64(i), s.sessionID, fmt.Sprintf("r%d", i)))
+	}
+	stream := newStubApplyStream(s.ctxWithSession(), ops...)
+	stream.endErr = status.Error(codes.Unavailable, "link dropped")
+	s.Require().Error(s.server.Apply(stream))
+	s.Nil(stream.acked, "a broken stream is never acked")
+	s.Equal(uint64(n), s.wmStore.getWatermark(watermark.Key{Identity: "test-user", Volume: vol}),
+		"the applied prefix is durable: a retry must not re-apply it")
+	s.GreaterOrEqual(s.wmStore.advanceCount(), 2, "checkpointed mid-batch, then on the break")
+}
+
+// TestApply_EachOpRunsAsItsCaller: ops of different local users in one batch
+// are applied bound to their OWN caller, not the stream's first one.
+func (s *ApplySuite) TestApply_EachOpRunsAsItsCaller() {
+	const vol = "vol"
+	fs := pathfs.NewLoopbackFileSystem(s.dir)
+	var mu sync.Mutex
+	var uids []uint32
+	s.fsService.On("BindIdentity", mock.Anything, vol, mock.Anything).
+		Run(func(args mock.Arguments) {
+			mu.Lock()
+			defer mu.Unlock()
+			uids = append(uids, args.Get(2).(*service.Caller).Uid)
+		}).
+		Return(fs, service.Identity{Principal: "test-user"}, nil)
+
+	a := mkdirOp(vol, "a", 1, s.sessionID, "r1")
+	b := mkdirOp(vol, "b", 2, s.sessionID, "r2")
+	b.GetMkdir().Caller = CreateCaller(1001, 1001, 0)
+	c := mkdirOp(vol, "c", 3, s.sessionID, "r3")
+	c.GetMkdir().Caller = CreateCaller(1001, 1001, 0)
+	stream := newStubApplyStream(s.ctxWithSession(), a, b, c)
+	s.Require().NoError(s.server.Apply(stream))
+	s.Equal(proto.FsError_FS_OK, stream.acked.Fserr)
+	mu.Lock()
+	defer mu.Unlock()
+	s.Equal([]uint32{0, 1001}, uids, "rebound once when the caller changed, not per op")
 }

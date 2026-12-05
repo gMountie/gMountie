@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 
 	grpc2 "go.gmountie.dev/gmountie/pkg/common/grpc"
 	_ "go.gmountie.dev/gmountie/pkg/common/grpc/snappy" // Installing the snappy encoding as an available compressor.
@@ -55,6 +56,10 @@ type Server struct {
 	// probes work regardless of the metrics toggle, and the
 	// graceful-shutdown path flips it to NOT_SERVING before GracefulStop.
 	HealthService *HealthService
+	// shutdown is closed by Stop: long-lived streams (Keepalive, Subscribe,
+	// Recall) end on it so a graceful stop drains only real work.
+	shutdown     chan struct{}
+	shutdownOnce sync.Once
 }
 
 // ServerOption is a type that defines the ServerOption function.
@@ -126,6 +131,7 @@ func NewServer(config *config.Config, authService service.AuthService, services 
 		services:      services,
 		authService:   authService,
 		HealthService: NewHealthService(),
+		shutdown:      make(chan struct{}),
 	}
 
 	for _, opt := range options {
@@ -182,6 +188,7 @@ func (s *Server) Stop(gracefully bool) {
 	if s.HealthService != nil {
 		s.HealthService.SetNotServing()
 	}
+	s.shutdownOnce.Do(func() { close(s.shutdown) })
 	if gracefully {
 		s.server.GracefulStop()
 	} else {
@@ -229,10 +236,11 @@ func (s *Server) getOptions() []grpc.ServerOption {
 
 	streamInterceptors := append(
 		[]grpc.StreamServerInterceptor{
-			grpc2.ServerStreamRequestID(),  // 1. request_id from metadata (also injects log field).
-			grpc2.ServerStreamLogContext(), // 2. session_fp/volume holder, filled by the first message.
-			authInterceptor.Stream(),       // 3. user (already injects).
-			streamLog,                      // 4. finish-call line; reads the holder via StreamLogFields.
+			grpc2.ServerStreamRequestID(),         // 1. request_id from metadata (also injects log field).
+			grpc2.ServerStreamLogContext(),        // 2. session_fp/volume holder, filled by the first message.
+			authInterceptor.Stream(),              // 3. user (already injects).
+			streamLog,                             // 4. finish-call line; reads the holder via StreamLogFields.
+			shutdownStreamInterceptor(s.shutdown), // 5. end mount-lifetime streams on shutdown.
 		},
 		s.extraStreamInterceptors...,
 	)

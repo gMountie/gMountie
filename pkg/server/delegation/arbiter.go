@@ -52,6 +52,10 @@ const (
 // dormantPoll is how often a contender re-checks a dormant grant it waits on.
 const dormantPoll = 50 * time.Millisecond
 
+// sweepInterval rate-limits the dormant-TTL sweep: it scans the whole table,
+// and OnMutationCtx runs on every RPC while any grant exists.
+const sweepInterval = time.Second
+
 // helloGrace: a session that has not yet introduced its WAL identity (the
 // Recall-stream hello) gets this long from first being seen before it may
 // fence an expired dormant grant of its own principal — it may BE that grant's
@@ -100,6 +104,11 @@ type Arbiter struct {
 	introduced map[string]bool
 	firstSeen  map[string]time.Time
 	grantCount atomic.Int64 // maintained at every table mutation (under mu)
+	// fenceEpoch is bumped after every durable RevokeGen. An Apply stream
+	// caches its identity's revoked gens; when this moves it reloads them, so
+	// a gen fenced mid-stream stops the stream at its next op (FenceEpoch).
+	fenceEpoch atomic.Uint64
+	lastSweep  time.Time // last dormant-TTL sweep (under mu)
 
 	// testHookAfterGrantInsert, when non-nil, runs (under a.mu) between the
 	// table insert in Request and the counter re-derivation that follows. It
@@ -143,18 +152,77 @@ func NewArbiter(r Recaller, cfg Config, now func() time.Time, store watermark.St
 			zap.Error(err))
 	}
 	boot := now()
+	stale := map[string]bool{} // volumes whose persisted table held a revoked grant
+	restored := 0
 	for _, g := range grants {
-		a.table.entries = append(a.table.entries, entry{
+		e := entry{
 			root: g.Root, principal: g.Principal, volume: g.Volume, epoch: g.Epoch, gen: g.Gen,
-			dormantSince: boot,
-		})
+			absorbed: g.Absorbed, dormantSince: boot,
+		}
+		// A grant whose gen was revoked (fenced) but whose table entry was
+		// never re-persisted — the persist after a fence failed, or the server
+		// died between the two — must not come back: a contender would wait
+		// reclaim_wait for a holder that can no longer apply anything.
+		if revoked, err := a.anyRevoked(e); err != nil || revoked {
+			if err != nil {
+				log.Log.Error("delegation: cannot check a persisted grant against the revoked gens; dropping it",
+					zap.String("volume", g.Volume), zap.String("root", g.Root), zap.Error(err))
+			}
+			stale[g.Volume] = true
+			continue
+		}
+		a.table.entries = append(a.table.entries, e)
+		restored++
 	}
-	if len(grants) > 0 {
-		log.Log.Info("delegation: restored grants as dormant (awaiting reclaim)", zap.Int("grants", len(grants)),
+	for vol := range stale {
+		if err := a.persistLocked(vol); err != nil {
+			log.Log.Error("delegation: persisting the grant table after dropping fenced grants failed", zap.Error(err))
+		}
+	}
+	if restored > 0 {
+		log.Log.Info("delegation: restored grants as dormant (awaiting reclaim)", zap.Int("grants", restored),
 			zap.Duration("reclaim_wait", a.reclaimWait))
 	}
 	a.grantCount.Store(int64(a.table.size()))
 	return a
+}
+
+// anyRevoked reports whether any of e's gens is in its identity's revoked set.
+func (a *Arbiter) anyRevoked(e entry) (bool, error) {
+	gens := e.gens()
+	if len(gens) == 0 {
+		return false, nil
+	}
+	rec, err := a.store.Get(watermark.Key{Identity: e.principal, Volume: e.volume, Epoch: e.epoch})
+	if err != nil {
+		return false, err
+	}
+	for _, g := range gens {
+		for _, r := range rec.RevokedGens {
+			if g == r {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// FenceEpoch returns a counter bumped after every durable gen revocation.
+// Readers that cache revoked gens re-read them when it changes.
+func (a *Arbiter) FenceEpoch() uint64 { return a.fenceEpoch.Load() }
+
+// revokeGens durably revokes every gen of e (its own and the absorbed ones).
+// It stops at the first failure (the caller then keeps the entry: fail
+// closed); gens revoked before it stay revoked, which is safe.
+func (a *Arbiter) revokeGens(e entry) error {
+	key := watermark.Key{Identity: e.principal, Volume: e.volume, Epoch: e.epoch}
+	for _, g := range e.gens() {
+		if err := a.store.RevokeGen(key, g); err != nil {
+			return err
+		}
+		a.fenceEpoch.Add(1)
+	}
+	return nil
 }
 
 // persistLocked durably saves volume's table (caller holds a.mu).
@@ -162,7 +230,7 @@ func (a *Arbiter) persistLocked(volume string) error {
 	es := a.table.volumeEntries(volume)
 	gs := make([]watermark.Grant, 0, len(es))
 	for _, e := range es {
-		gs = append(gs, watermark.Grant{Volume: e.volume, Root: e.root, Principal: e.principal, Epoch: e.epoch, Gen: e.gen})
+		gs = append(gs, watermark.Grant{Volume: e.volume, Root: e.root, Principal: e.principal, Epoch: e.epoch, Gen: e.gen, Absorbed: e.absorbed})
 	}
 	return a.store.SaveGrants(volume, gs)
 }
@@ -171,11 +239,8 @@ func (a *Arbiter) persistLocked(volume string) error {
 // persisted table — the holder's later replay is fenced (ESTALE). Caller holds
 // a.mu. Returns the RevokeGen error (the entry is then kept: fail closed).
 func (a *Arbiter) fenceLocked(e entry, why string) error {
-	if e.gen > 0 {
-		fenceKey := watermark.Key{Identity: e.principal, Volume: e.volume, Epoch: e.epoch}
-		if err := a.store.RevokeGen(fenceKey, e.gen); err != nil {
-			return err
-		}
+	if err := a.revokeGens(e); err != nil {
+		return err
 	}
 	a.table.release(e.volume, e.root)
 	if err := a.persistLocked(e.volume); err != nil {
@@ -185,7 +250,7 @@ func (a *Arbiter) fenceLocked(e entry, why string) error {
 	a.mGrantsActive()
 	log.Log.Warn("delegation: grant fenced (gen revoked); its holder's un-flushed WAL ops will be rejected on replay",
 		zap.String("why", why), zap.String("volume", e.volume), zap.String("root", e.root),
-		zap.String("principal", e.principal), zap.Uint64("gen", e.gen))
+		zap.String("principal", e.principal), zap.Uint64("gen", e.gen), zap.Uint64s("absorbed_gens", e.absorbed))
 	return nil
 }
 
@@ -197,8 +262,8 @@ func (a *Arbiter) HeldGens(principal, volume, epoch string) []uint64 {
 	defer a.mu.Unlock()
 	var out []uint64
 	for _, e := range a.table.entries {
-		if e.volume == volume && e.principal == principal && e.epoch == epoch && e.gen > 0 {
-			out = append(out, e.gen)
+		if e.volume == volume && e.principal == principal && e.epoch == epoch {
+			out = append(out, e.gens()...)
 		}
 	}
 	return out
@@ -223,12 +288,9 @@ func (a *Arbiter) ReleaseIdentity(principal, volume, epoch string) int {
 	}
 	n := 0
 	for _, e := range mine {
-		if e.gen > 0 {
-			fenceKey := watermark.Key{Identity: e.principal, Volume: e.volume, Epoch: e.epoch}
-			if err := a.store.RevokeGen(fenceKey, e.gen); err != nil {
-				log.Log.Error("delegation: revoking a released grant's gen failed; keeping it", zap.Error(err))
-				continue
-			}
+		if err := a.revokeGens(e); err != nil {
+			log.Log.Error("delegation: revoking a released grant's gen failed; keeping it", zap.Error(err))
+			continue
 		}
 		a.table.release(e.volume, e.root)
 		n++
@@ -247,6 +309,10 @@ func (a *Arbiter) ReleaseIdentity(principal, volume, epoch string) int {
 
 // sweepExpiredLocked fences dormant grants older than the dormant TTL.
 func (a *Arbiter) sweepExpiredLocked(now time.Time) {
+	if !a.lastSweep.IsZero() && now.Sub(a.lastSweep) < sweepInterval && !now.Before(a.lastSweep) {
+		return
+	}
+	a.lastSweep = now
 	for _, e := range a.table.expiredDormant(now, a.dormantTTL) {
 		a.table.entries = append(a.table.entries, e) // fenceLocked releases it
 		if err := a.fenceLocked(e, "dormant TTL expired"); err != nil {
@@ -360,7 +426,8 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 	// direction is always safe: a non-zero count merely sends the reader to
 	// the slow path, which serializes on a.mu and sees the truth.
 	a.grantCount.Add(1)
-	granted, excluded, ok := a.table.grant(owner, root, principal, volume, epoch, gen)
+	before := a.table.snapshot()
+	granted, excluded, orphans, ok := a.table.grant(owner, root, principal, volume, epoch, gen)
 	if ok && a.testHookAfterGrantInsert != nil {
 		a.testHookAfterGrantInsert()
 	}
@@ -372,11 +439,23 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 		a.grantCount.Store(int64(a.table.size()))
 		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
 	}
+	// An absorbed grant of another WAL identity cannot ride along under this
+	// one's gen: fence it, or deny (restoring the table) if that fails.
+	for _, o := range orphans {
+		if err := a.revokeGens(o); err != nil {
+			log.Log.Error("delegation: fencing an absorbed grant of another identity failed; denying the grant", zap.Error(err))
+			a.table.entries = before
+			a.grantCount.Store(int64(a.table.size()))
+			return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
+		}
+	}
 	// Persist before the client can defer anything under this grant: after a
-	// restart the table must still say who holds the region.
+	// restart the table must still say who holds the region. On failure the
+	// table is restored as it was — releasing just the new root would also
+	// drop the narrower grants it absorbed (and their gens with them).
 	if err := a.persistLocked(volume); err != nil {
 		log.Log.Error("delegation: persisting the grant table failed; denying the grant", zap.Error(err))
-		a.table.release(volume, root)
+		a.table.entries = before
 		a.grantCount.Store(int64(a.table.size()))
 		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
 	}
@@ -465,7 +544,11 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 	if rs := a.regions[rk]; rs != nil {
 		done := rs.done
 		a.mu.Unlock()
-		<-done
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err() // the contender's RPC is gone; its retry re-arbitrates
+		}
 		// Re-check: if the leader's recall FAILED the root is still foreign-owned.
 		// Return an error so the contender maps it to FS_EAGAIN, consistent with
 		// what the leader returns on failure.
@@ -541,13 +624,13 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 		err = nil // a successful contended handoff: the contender proceeds
 	}
 
-	if handoff && hasEntry && revokedEntry.gen > 0 {
-		// Persist-before-handoff: durably record the revoked gen BEFORE releasing
-		// the table + closing rs.done, so coalesced waiters (the contenders now
-		// unblocked) can never proceed before the fence is durable. If RevokeGen
-		// fails, fail the handoff closed: keep the entry, return the error.
-		fenceKey := watermark.Key{Identity: revokedEntry.principal, Volume: revokedEntry.volume, Epoch: revokedEntry.epoch}
-		if rErr := a.store.RevokeGen(fenceKey, revokedEntry.gen); rErr != nil {
+	if handoff && hasEntry {
+		// Persist-before-handoff: durably record the revoked gens BEFORE
+		// releasing the table + closing rs.done, so coalesced waiters (the
+		// contenders now unblocked) can never proceed before the fence is
+		// durable. If RevokeGen fails, fail the handoff closed: keep the entry,
+		// return the error.
+		if rErr := a.revokeGens(revokedEntry); rErr != nil {
 			err = rErr
 			handoff = false
 		}
