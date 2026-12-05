@@ -49,7 +49,7 @@ var errReady = errors.New("daemon child exited before signalling mount ready")
 // is the resolved basic-auth secret to hand the child over the password pipe
 // (empty for mtls / no-password mounts — nothing is written then).
 type daemonizer interface {
-	spawnAndAwaitReady(childArgs []string, password string) error
+	spawnAndAwaitReady(childArgs []string, password, logPath string) error
 }
 
 // buildDaemonChildArgs returns args for the child with any --daemon / --daemon=...
@@ -69,8 +69,8 @@ func buildDaemonChildArgs(args []string) []string {
 // mount is ready, then return (the caller exits 0). Errors if the child dies
 // first. fullArgs is os.Args (argv[0] is dropped). password is handed to the
 // child over the password pipe rather than the environment (CQ-L2).
-func daemonize(d daemonizer, fullArgs []string, password string) error {
-	return d.spawnAndAwaitReady(buildDaemonChildArgs(fullArgs[1:]), password)
+func daemonize(d daemonizer, fullArgs []string, password, mountpoint string) error {
+	return d.spawnAndAwaitReady(buildDaemonChildArgs(fullArgs[1:]), password, daemonLogPath(mountpoint))
 }
 
 // isDaemonChild reports whether this process is the re-exec'd child.
@@ -114,9 +114,41 @@ func applyDaemonPassword() {
 	}
 }
 
-// daemonLogPath is where the detached child's stdout/stderr go.
-func daemonLogPath() string {
-	return filepath.Join(xdg.StateHome, "gmountie", "mount-daemon.log")
+// daemonLogEnv carries the child's log path from the parent, so the child
+// records it in its mount state (shown by `gmountie status`).
+const daemonLogEnv = "GMOUNTIE_DAEMON_LOG"
+
+// daemonLogMaxBytes: a log above this size is rotated (to <log>.1) when the
+// next daemon for the same mountpoint starts.
+const daemonLogMaxBytes = 10 << 20
+
+// daemonLogPath is where the detached child for mountpoint logs: one file per
+// mountpoint (all daemons used to share one unrotated mount-daemon.log).
+func daemonLogPath(mountpoint string) string {
+	abs := mountpoint
+	if a, err := filepath.Abs(mountpoint); err == nil {
+		abs = a
+	}
+	slug := strings.Trim(strings.Map(func(r rune) rune {
+		if r == '/' || r == ' ' || r == ':' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, abs), "_")
+	if len(slug) > 80 {
+		slug = slug[len(slug)-80:]
+	}
+	if slug == "" {
+		slug = "root"
+	}
+	return filepath.Join(xdg.StateHome, "gmountie", "logs", "mount-"+slug+".log")
+}
+
+// rotateIfLarge moves path to path.1 when it exceeds daemonLogMaxBytes.
+func rotateIfLarge(path string) {
+	if fi, err := os.Stat(path); err == nil && fi.Size() > daemonLogMaxBytes {
+		_ = os.Rename(path, path+".1")
+	}
 }
 
 // daemonChildEnviron builds the detached child's environment from the parent's:
@@ -137,11 +169,11 @@ func daemonChildEnviron(parent []string) []string {
 // pipe to report success.
 type execDaemonizer struct{}
 
-func (execDaemonizer) spawnAndAwaitReady(childArgs []string, password string) error {
-	logPath := daemonLogPath()
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+func (execDaemonizer) spawnAndAwaitReady(childArgs []string, password, logPath string) error {
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return fmt.Errorf("create daemon log dir: %w", err)
 	}
+	rotateIfLarge(logPath)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open daemon log %s: %w", logPath, err)
@@ -170,7 +202,7 @@ func (execDaemonizer) spawnAndAwaitReady(childArgs []string, password string) er
 	// CommandContext (not Command) per the project's noctx lint; the daemon
 	// parent is short-lived, so a background context is appropriate.
 	cmd := exec.CommandContext(context.Background(), self, childArgs...)
-	cmd.Env = daemonChildEnviron(os.Environ())
+	cmd.Env = append(daemonChildEnviron(os.Environ()), daemonLogEnv+"="+logPath)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	// Order is load-bearing: index 0 → fd 3 (ready, child→parent), index 1 →

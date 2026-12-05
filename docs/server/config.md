@@ -263,6 +263,17 @@ server:
       key_file: /etc/gmountie/ops.key
 ```
 
+#### Metrics worth alerting on
+
+| Metric | Meaning |
+|---|---|
+| `gmountie_server_fs_errors_total{volume,op,errno}` | Filesystem errors returned to clients inside a successful RPC. A rising `ENOSPC`, `EIO`, `EROFS` or `EDQUOT` means the volume's storage needs attention; those errnos are also logged (at most once a minute per volume and errno). `ENOENT`/`EEXIST`/`EACCES` are ordinary application outcomes. |
+| `gmountie_server_rpc_errors_total{volume,op,code}` | RPCs that failed at the gRPC level. |
+| `gmountie_delegation_fences_total{reason}` | Write-caching holders fenced: their un-flushed writes land in the client's quarantine. `handoff`/`unreachable_holder` = another client took the region over; `reclaim_timeout`/`dormant_ttl` = the holder stayed away; `released` = clean unmount (normal). |
+| `gmountie_delegation_grants_dormant` | Grants whose holder is gone and has not come back yet (contenders wait `reclaim_wait` for it). |
+| `gmountie_delegation_recall_failures_total` | Recalls that failed (the contender was told to retry). |
+| `gmountie_wal_applies_fenced_total{volume}` | A client replayed writes under a fenced grant (it quarantines them). |
+
 ### Plain metrics listener
 
 `server.plain_metrics_addr` starts an **additional** HTTP listener that serves

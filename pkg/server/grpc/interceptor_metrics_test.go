@@ -4,7 +4,9 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
+	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -158,4 +160,57 @@ func (s *MetricsInterceptorTestSuite) TestVolumePeekStreamRace() {
 
 func TestMetricsInterceptorTestSuite(t *testing.T) {
 	suite.Run(t, new(MetricsInterceptorTestSuite))
+}
+
+// sinkStream accepts SendMsg (the base fake has no sender).
+type sinkStream struct{ fakeMetricsStream }
+
+func (*sinkStream) SendMsg(any) error { return nil }
+
+// TestInBandFsErrorIsCounted: a filesystem error travels in-band (gRPC OK,
+// non-OK FsError in the reply); it used to be invisible to every metric.
+func (s *MetricsInterceptorTestSuite) TestInBandFsErrorIsCounted() {
+	interceptor := UnaryServerMetricsInterceptor(s.m)
+	info := &grpc.UnaryServerInfo{FullMethod: "/gmountie.RpcFs/Mkdir"}
+	handler := func(ctx context.Context, req any) (any, error) {
+		return &proto.MkdirReply{Status: proto.FsError_FS_ENOSPC}, nil
+	}
+	_, err := interceptor(context.Background(), vReq{}, info, handler)
+	s.Require().NoError(err)
+	s.Equal(1, int(testutil.ToFloat64(s.m.FsErrors.WithLabelValues("photos", "Mkdir", "ENOSPC"))))
+	s.Equal(0, int(testutil.ToFloat64(s.m.RpcErrors.WithLabelValues("photos", "Mkdir", "OK"))))
+
+	ok := func(ctx context.Context, req any) (any, error) { return &proto.MkdirReply{}, nil }
+	_, err = interceptor(context.Background(), vReq{}, info, ok)
+	s.Require().NoError(err)
+	s.Equal(1, testutil.CollectAndCount(s.m.FsErrors), "an OK reply adds no series")
+}
+
+// TestStreamInBandFsErrorIsCounted: the same for a stream's reply (Write's
+// reply, Apply's ack).
+func (s *MetricsInterceptorTestSuite) TestStreamInBandFsErrorIsCounted() {
+	interceptor := StreamServerMetricsInterceptor(s.m)
+	info := &grpc.StreamServerInfo{FullMethod: "/gmountie.RpcFs/Apply"}
+	err := interceptor(nil, &sinkStream{}, info, func(_ any, ss grpc.ServerStream) error {
+		var m vMsg
+		_ = ss.RecvMsg(&m)
+		return ss.SendMsg(&proto.ApplyAck{Fserr: proto.FsError_FS_EIO})
+	})
+	s.Require().NoError(err)
+	s.Equal(1, int(testutil.ToFloat64(s.m.FsErrors.WithLabelValues("photos", "Apply", "EIO"))))
+}
+
+// TestFsErrorReporterRateLimitsWarnings: operator errnos log once per
+// interval per (volume, errno); ordinary errnos never log.
+func (s *MetricsInterceptorTestSuite) TestFsErrorReporterRateLimitsWarnings() {
+	r := newFsErrorReporter(time.Hour)
+	for range 5 {
+		r.observe(s.m, "photos", "Write", &proto.WriteReply{Status: proto.FsError_FS_ENOSPC})
+	}
+	r.observe(s.m, "photos", "Lookup", &proto.MkdirReply{Status: proto.FsError_FS_ENOENT})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s.Len(r.last, 1, "ENOENT is an application outcome: never logged")
+	s.Equal(4, r.pending[fsErrKey{"photos", "ENOSPC"}], "later ENOSPCs are batched into the next report")
+	s.Equal(5, int(testutil.ToFloat64(s.m.FsErrors.WithLabelValues("photos", "Write", "ENOSPC"))))
 }

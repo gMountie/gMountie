@@ -4,6 +4,7 @@ package commands
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -30,14 +31,14 @@ func (s *DaemonSuite) TestStripsDaemonEqualsForm() {
 
 func (s *DaemonSuite) TestParentWaitsForReadyViaSeam() {
 	fake := &fakeDaemonizer{ready: true}
-	err := daemonize(fake, []string{"gmountie", "mount", "/mnt", "--daemon"}, "secret")
+	err := daemonize(fake, []string{"gmountie", "mount", "/mnt", "--daemon"}, "secret", "/mnt")
 	s.Require().NoError(err)
 	s.True(fake.spawned)
 }
 
 func (s *DaemonSuite) TestParentReportsChildFailure() {
 	fake := &fakeDaemonizer{ready: false}
-	err := daemonize(fake, []string{"gmountie", "mount", "/mnt", "--daemon"}, "secret")
+	err := daemonize(fake, []string{"gmountie", "mount", "/mnt", "--daemon"}, "secret", "/mnt")
 	s.Require().Error(err)
 }
 
@@ -46,7 +47,7 @@ func (s *DaemonSuite) TestParentReportsChildFailure() {
 // environment (CQ-L2).
 func (s *DaemonSuite) TestDaemonizePassesPasswordToSeam() {
 	fake := &fakeDaemonizer{ready: true}
-	err := daemonize(fake, []string{"gmountie", "mount", "/mnt", "--daemon"}, "s3cr3t")
+	err := daemonize(fake, []string{"gmountie", "mount", "/mnt", "--daemon"}, "s3cr3t", "/mnt")
 	s.Require().NoError(err)
 	s.Equal("s3cr3t", fake.gotPassword)
 }
@@ -55,11 +56,13 @@ type fakeDaemonizer struct {
 	ready       bool
 	spawned     bool
 	gotPassword string
+	gotLog      string
 }
 
-func (f *fakeDaemonizer) spawnAndAwaitReady(childArgs []string, password string) error {
+func (f *fakeDaemonizer) spawnAndAwaitReady(childArgs []string, password, logPath string) error {
 	f.spawned = true
 	f.gotPassword = password
+	f.gotLog = logPath
 	if !f.ready {
 		return errReady
 	}
@@ -143,4 +146,27 @@ func (s *DaemonSuite) TestReadyMsgEmptyIsTimeout() {
 func (s *DaemonSuite) TestSignalDaemonErrorNoopOutsideChild() {
 	s.NotPanics(func() { signalDaemonError(nil) })
 	s.NotPanics(func() { signalDaemonError(errReady) })
+}
+
+// TestDaemonLogPerMountpoint: each daemon mount logs to its own file (all
+// used to share one unrotated mount-daemon.log).
+func (s *DaemonSuite) TestDaemonLogPerMountpoint() {
+	a, b := daemonLogPath("/mnt/a"), daemonLogPath("/mnt/b")
+	s.NotEqual(a, b)
+	s.Contains(a, "mount-mnt_a.log")
+	fake := &fakeDaemonizer{ready: true}
+	s.Require().NoError(daemonize(fake, []string{"gmountie", "mount", "/mnt/a", "--daemon"}, "", "/mnt/a"))
+	s.Equal(a, fake.gotLog)
+}
+
+// TestRotateIfLarge: a log over the cap moves to .1 when the next daemon for
+// the mountpoint starts.
+func (s *DaemonSuite) TestRotateIfLarge() {
+	p := filepath.Join(s.T().TempDir(), "m.log")
+	s.Require().NoError(os.WriteFile(p, make([]byte, daemonLogMaxBytes+1), 0o600))
+	rotateIfLarge(p)
+	_, err := os.Stat(p + ".1")
+	s.Require().NoError(err)
+	_, err = os.Stat(p)
+	s.True(os.IsNotExist(err))
 }

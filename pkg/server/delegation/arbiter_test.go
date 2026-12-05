@@ -511,10 +511,22 @@ func (s *ArbiterSuite) TestRecallFailurePropagates() {
 
 // fakeMetrics records delegation.Metrics calls for assertions.
 type fakeMetrics struct {
-	grantsActive []int
-	recalls      int
-	cooldowns    int
+	grantsActive   []int
+	recalls        int
+	cooldowns      int
+	fences         map[string]int
+	recallFailures int
+	dormant        []int
 }
+
+func (f *fakeMetrics) FenceInc(reason string) {
+	if f.fences == nil {
+		f.fences = map[string]int{}
+	}
+	f.fences[reason]++
+}
+func (f *fakeMetrics) RecallFailureInc()      { f.recallFailures++ }
+func (f *fakeMetrics) GrantsDormantSet(n int) { f.dormant = append(f.dormant, n) }
 
 func (f *fakeMetrics) GrantsActiveSet(n int) { f.grantsActive = append(f.grantsActive, n) }
 func (f *fakeMetrics) RecallInc()            { f.recalls++ }
@@ -1075,4 +1087,33 @@ func (s *ArbiterSuite) TestCoalescedWaitHonoursCtx() {
 
 	close(block)
 	s.NoError(<-leaderDone)
+}
+
+// TestMetricsFencesRecallFailuresAndDormant: fences are counted by reason,
+// failed recalls are counted, and the dormant gauge follows reap → reclaim.
+func (s *ArbiterSuite) TestMetricsFencesRecallFailuresAndDormant() {
+	fr := &fakeRecaller{failOn: map[string]bool{"sessC": true}}
+	fm := &fakeMetrics{}
+	s.setClock(time.Unix(1000, 0))
+	a := NewArbiter(fr, Config{
+		Cooldown: cooldownConfig{Base: time.Second, Max: time.Minute, Cap: 256},
+		Metrics:  fm,
+	}, s.now, newFakeStore())
+
+	a.Request("sessA", "proj", "userA", "vol", "epA")
+	a.ReleaseSession("sessA")
+	s.Equal(1, fm.dormant[len(fm.dormant)-1], "a reaped holder's grant is dormant")
+	a.Reclaim("sessA2", "userA", "vol", "epA")
+	s.Equal(0, fm.dormant[len(fm.dormant)-1], "reclaimed")
+
+	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/x"))
+	s.Equal(1, fm.fences[FenceHandoff], "a recall handoff fences the holder")
+
+	a.Request("sessC", "other", "userC", "vol", "epC")
+	s.Require().Error(a.OnMutation("sessB", "vol", "other/x"))
+	s.Equal(1, fm.recallFailures)
+
+	a.Request("sessD", "d", "userD", "vol", "epD")
+	a.ReleaseIdentity("userD", "vol", "epD")
+	s.Equal(1, fm.fences[FenceReleased])
 }

@@ -394,6 +394,8 @@ func runMount(t *mountTarget) error {
 		PID:        os.Getpid(),
 		StartedAt:  time.Now(),
 		Healthy:    c.SessionLive(),
+		Cache:      t.cfg.Cache != nil && t.cfg.Cache.Enabled,
+		LogPath:    os.Getenv(daemonLogEnv),
 	}
 	if err := writeMountState(baseState); err != nil {
 		log.Log.Warn("could not record mount state", zap.Error(err))
@@ -408,7 +410,7 @@ func runMount(t *mountTarget) error {
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
-		runMountHeartbeat(baseState, c.SessionLive, stopHeartbeat)
+		runMountHeartbeat(baseState, c.SessionLive, func() *walSummary { return walSummaryOf(mounter, volume) }, stopHeartbeat)
 	}()
 
 	// Release a waiting --daemon parent now that the mount is up (no-op
@@ -442,18 +444,33 @@ func runMount(t *mountTarget) error {
 	return nil
 }
 
+// walSummaryOf reads the volume's write-cache state (nil when off).
+func walSummaryOf(m mount.SingleVolumeMounter, volume string) *walSummary {
+	st, ok := m.WALStats(volume)
+	if !ok {
+		return nil
+	}
+	return &walSummary{
+		PendingOps: st.PendingOps, PendingBytes: st.PendingBytes, PendingSince: st.PendingSince,
+		FlushFailures: st.FlushFailures, Quarantined: st.Quarantined,
+	}
+}
+
 // runMountHeartbeat refreshes the mount record's Healthy/HeartbeatAt every
 // mountHeartbeatInterval until stop is closed. health is the daemon's
 // session-liveness probe (grpc.Client.SessionLive). Best-effort: a failed
 // write is logged and retried on the next tick — a heartbeat hiccup must never
 // affect the running mount. An immediate first beat means status reflects
 // health without waiting a full interval.
-func runMountHeartbeat(base mountState, health func() bool, stop <-chan struct{}) {
+func runMountHeartbeat(base mountState, health func() bool, wal func() *walSummary, stop <-chan struct{}) {
 	ticker := time.NewTicker(mountHeartbeatInterval)
 	defer ticker.Stop()
 	beat := func() {
 		rec := base
 		rec.Healthy = health()
+		if wal != nil {
+			rec.WAL = wal()
+		}
 		rec.HeartbeatAt = time.Now()
 		if err := writeMountState(rec); err != nil {
 			log.Log.Warn("mount heartbeat write failed", zap.Error(err))
@@ -499,7 +516,7 @@ func newMountCmd() *cobra.Command {
 			// password over the password pipe (NOT the environment, which would
 			// linger in the child's /proc/<pid>/environ for the mount lifetime).
 			if f.daemon {
-				return daemonize(execDaemonizer{}, os.Args, t.password)
+				return daemonize(execDaemonizer{}, os.Args, t.password, t.mountpoint)
 			}
 
 			// In the detached child, a mount failure before the mount is up
