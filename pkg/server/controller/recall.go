@@ -48,10 +48,38 @@ func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
 	}
 	release := r.recalls.Register(sess.ID(), send)
 	defer release()
+	// Recv runs on its own goroutine so the handler also ends when the
+	// stream's context does (server shutdown cancels it; a blocked Recv would
+	// not notice). Returning tears the stream down, which unblocks Recv.
+	type recvResult struct {
+		ack *proto.RecallAck
+		err error
+	}
+	acks := make(chan recvResult)
+	ctx := stream.Context()
+	go func() {
+		for {
+			ack, err := stream.Recv()
+			select {
+			case acks <- recvResult{ack, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	for {
-		ack, err := stream.Recv()
-		if err != nil {
-			return err // EOF / cancel -> defer release() deregisters
+		var ack *proto.RecallAck
+		select {
+		case <-ctx.Done():
+			return status.FromContextError(ctx.Err()).Err() // cancelled: client gone or server shutting down
+		case res := <-acks:
+			if res.err != nil {
+				return res.err // EOF / cancel -> defer release() deregisters
+			}
+			ack = res.ack
 		}
 		if ack.GetRecallId() == 0 {
 			// Hello: the WAL identity behind this session. Re-bind its grants

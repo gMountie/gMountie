@@ -72,9 +72,19 @@ type fakeStore struct {
 
 func newFakeStore() *fakeStore { return &fakeStore{genHi: make(map[watermark.Key]uint64)} }
 
-func (f *fakeStore) Get(k watermark.Key) (watermark.Record, error) { return watermark.Record{}, nil }
-func (f *fakeStore) Advance(_ watermark.Key, _ uint64) error       { return nil }
-func (f *fakeStore) Close() error                                  { return nil }
+func (f *fakeStore) Get(k watermark.Key) (watermark.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var r watermark.Record
+	for i, rk := range f.revokedKeys {
+		if rk == k {
+			r.RevokedGens = append(r.RevokedGens, f.revokedGens[i])
+		}
+	}
+	return r, nil
+}
+func (f *fakeStore) Advance(_ watermark.Key, _ uint64) error { return nil }
+func (f *fakeStore) Close() error                            { return nil }
 
 func (f *fakeStore) RevokeGen(k watermark.Key, gen uint64) error {
 	f.mu.Lock()
@@ -964,3 +974,105 @@ func (e *erroringRevokeStore) RevokeGen(_ watermark.Key, _ uint64) error {
 	return errInfo("injected revoke failure")
 }
 func (e *erroringRevokeStore) Close() error { return nil }
+
+// failingSaveStore is a fakeStore whose SaveGrants fails while failSave is set.
+type failingSaveStore struct {
+	*fakeStore
+	failSave bool
+}
+
+func (f *failingSaveStore) SaveGrants(volume string, grants []watermark.Grant) error {
+	if f.failSave {
+		return errInfo("injected save failure")
+	}
+	return f.fakeStore.SaveGrants(volume, grants)
+}
+
+// TestAbsorbedGensFencedOnHandoff: a wider grant absorbs the holder's narrower
+// one. The holder may still have un-flushed ops tagged with the narrower gen,
+// so a handoff must fence BOTH gens — else those ops replay over the contender.
+func (s *ArbiterSuite) TestAbsorbedGensFencedOnHandoff() {
+	st := newFakeStore()
+	a := s.newArbiterWithStore(&fakeRecaller{}, st)
+	g1 := a.Request("sessA", "proj/a", "userA", "vol", "epA")
+	g2 := a.Request("sessA", "proj", "userA", "vol", "epA")
+	s.Require().Equal("proj", g2.GrantedRoot)
+	s.Require().NotEqual(g1.Gen, g2.Gen)
+	s.ElementsMatch([]uint64{g1.Gen, g2.Gen}, a.HeldGens("userA", "vol", "epA"),
+		"the absorbed gen is still held (the hello reply must not report it fenced)")
+
+	before := a.FenceEpoch()
+	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/a/x"))
+	s.ElementsMatch([]uint64{g1.Gen, g2.Gen}, st.revokedGensCopy())
+	s.Equal(before+2, a.FenceEpoch(), "every durable revoke bumps the fence epoch")
+}
+
+// TestAbsorbedGensPersistedAndFencedAfterRestart: the absorbed gens survive a
+// restart with the grant and are fenced with it.
+func (s *ArbiterSuite) TestAbsorbedGensPersistedAndFencedAfterRestart() {
+	st := newFakeStore()
+	a := s.newArbiterWithStore(&fakeRecaller{}, st)
+	g1 := a.Request("sessA", "proj/a", "userA", "vol", "epA")
+	g2 := a.Request("sessA", "proj", "userA", "vol", "epA")
+
+	b := s.newArbiterWithStore(&fakeRecaller{}, st) // restart: dormant
+	s.ElementsMatch([]uint64{g1.Gen, g2.Gen}, b.HeldGens("userA", "vol", "epA"))
+	s.advance(DefaultReclaimWait + time.Second)
+	s.Require().NoError(b.OnMutation("sessB", "vol", "proj/a/x"))
+	s.ElementsMatch([]uint64{g1.Gen, g2.Gen}, st.revokedGensCopy())
+}
+
+// TestRestartDropsRevokedGrant: a grant whose gen was revoked but whose table
+// entry was never re-persisted must not be restored — a contender would wait
+// reclaim_wait for a holder that can no longer apply anything.
+func (s *ArbiterSuite) TestRestartDropsRevokedGrant() {
+	st := newFakeStore()
+	a := s.newArbiterWithStore(&fakeRecaller{}, st)
+	g := a.Request("sessA", "proj", "userA", "vol", "epA")
+	s.Require().NoError(st.RevokeGen(watermark.Key{Identity: "userA", Volume: "vol", Epoch: "epA"}, g.Gen))
+
+	b := s.newArbiterWithStore(&fakeRecaller{}, st)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	s.Require().NoError(b.OnMutationCtx(ctx, "sessB", "vol", "proj/x"), "no dormant wait on a fenced grant")
+	persisted, err := st.LoadGrants()
+	s.Require().NoError(err)
+	s.Empty(persisted, "the stale entry is dropped from the persisted table too")
+}
+
+// TestRequestPersistFailureKeepsAbsorbedGrant: a wider grant that cannot be
+// persisted is denied, and the narrower grant it would have absorbed is kept
+// (releasing only the new root used to drop it and its gen with it).
+func (s *ArbiterSuite) TestRequestPersistFailureKeepsAbsorbedGrant() {
+	st := &failingSaveStore{fakeStore: newFakeStore()}
+	a := s.newArbiterWithStore(&fakeRecaller{}, st)
+	g1 := a.Request("sessA", "proj/a", "userA", "vol", "epA")
+	s.Require().Equal("proj/a", g1.GrantedRoot)
+
+	st.failSave = true
+	g2 := a.Request("sessA", "proj", "userA", "vol", "epA")
+	s.Empty(g2.GrantedRoot)
+	s.Equal([]uint64{g1.Gen}, a.HeldGens("userA", "vol", "epA"))
+	g3 := a.Request("sessB", "proj/a/x", "userB", "vol", "epB")
+	s.Empty(g3.GrantedRoot, "the narrower grant still holds its region")
+}
+
+// TestCoalescedWaitHonoursCtx: a contender coalesced onto an in-flight recall
+// returns when its own RPC context ends, not only when the recall does.
+func (s *ArbiterSuite) TestCoalescedWaitHonoursCtx() {
+	block := make(chan struct{})
+	fr := &fakeRecaller{block: block}
+	a := s.newArbiter(fr)
+	a.Request("sessA", "proj", "userA", "vol", "epA")
+
+	leaderDone := make(chan error, 1)
+	go func() { leaderDone <- a.OnMutation("sessB", "vol", "proj/x") }()
+	s.Require().Eventually(func() bool { return fr.callCount() == 1 }, time.Second, time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	s.Require().ErrorIs(a.OnMutationCtx(ctx, "sessC", "vol", "proj/y"), context.DeadlineExceeded)
+
+	close(block)
+	s.NoError(<-leaderDone)
+}

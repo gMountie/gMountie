@@ -85,3 +85,45 @@ func (s *ResolveBeneathSuite) TestEmptyNameMeansRoot() {
 	defer unix.Close(parentFd)
 	s.Equal(".", leaf, "empty name addresses the root itself")
 }
+
+// ConfinedOpenDirSuite covers OpenDir's per-entry attributes.
+type ConfinedOpenDirSuite struct {
+	suite.Suite
+	rootDir string
+	fs      *ConfinedLoopbackFileSystem
+}
+
+func TestConfinedOpenDirSuite(t *testing.T) { suite.Run(t, new(ConfinedOpenDirSuite)) }
+
+func (s *ConfinedOpenDirSuite) SetupTest() {
+	s.rootDir = s.T().TempDir()
+	s.Require().NoError(os.Mkdir(filepath.Join(s.rootDir, "d"), 0o755))
+	s.Require().NoError(os.WriteFile(filepath.Join(s.rootDir, "d", "f.txt"), []byte("hi"), 0o640))
+	var err error
+	s.fs, err = NewConfinedLoopbackFileSystem(s.rootDir)
+	s.Require().NoError(err)
+}
+
+// TestEntriesStatRelativeToTheDirectory: entry attributes come from the
+// volume's directory, never from a same-named path under the server's
+// working directory (DirEntry.Info resolved "<leaf>/<entry>" against CWD).
+func (s *ConfinedOpenDirSuite) TestEntriesStatRelativeToTheDirectory() {
+	// A decoy "d/f.txt" under the CWD that is a DIRECTORY.
+	cwd := s.T().TempDir()
+	s.Require().NoError(os.MkdirAll(filepath.Join(cwd, "d", "f.txt"), 0o700))
+	s.T().Chdir(cwd)
+
+	entries, st := s.fs.OpenDir("d", nil)
+	s.Require().True(st.Ok())
+	s.Require().Len(entries, 1)
+	var want unix.Stat_t
+	s.Require().NoError(unix.Lstat(filepath.Join(s.rootDir, "d", "f.txt"), &want))
+	s.Equal(want.Ino, entries[0].Ino, "ino of the volume's file")
+	s.Equal(uint32(unix.S_IFREG|0o640), entries[0].Mode, "mode of the volume's file, not the decoy")
+}
+
+func (s *ConfinedOpenDirSuite) TearDownTest() {
+	if s.fs != nil {
+		_ = unix.Close(s.fs.rootFd)
+	}
+}

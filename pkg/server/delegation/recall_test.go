@@ -148,3 +148,22 @@ func (s *RecallSuite) TestConcurrentRecallsDistinctIDs() {
 	wg.Wait()
 	s.Len(ids, 8)
 }
+
+// TestRecallSendBlockedTimesOut: a holder that stopped reading its stream
+// blocks Send; the recall must still fail at the timeout (it used to wait
+// forever, wedging every contender of the region).
+func (s *RecallSuite) TestRecallSendBlockedTimesOut() {
+	reg := NewRecallRegistry(50 * time.Millisecond)
+	unblock := make(chan struct{})
+	defer close(unblock)
+	release := reg.Register("sessA", func(*proto.RecallMsg) error { <-unblock; return nil })
+	defer release()
+	done := make(chan error, 1)
+	go func() { done <- reg.Recall("sessA", "proj") }()
+	select {
+	case err := <-done:
+		s.Require().ErrorContains(err, "timed out")
+	case <-time.After(2 * time.Second):
+		s.Fail("recall blocked on a stalled send")
+	}
+}

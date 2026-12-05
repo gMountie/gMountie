@@ -26,9 +26,15 @@ package controller
 //     belong to exactly one key. The key is derived from the first received op
 //     and cached for the stream's lifetime.
 //
-//  5. Gen-fencing seam (Task 6): the WalOp.Gen field is loaded here but not
-//     checked yet. Task 6 will add the RevokedGens check against store.Get()
-//     after the watermark load.
+//  5. Gen-fencing: an op whose gen is revoked halts the stream with ESTALE.
+//     The revoked set is loaded at stream start and RELOADED whenever the
+//     arbiter's fence epoch moves, so a gen fenced mid-stream (a contender
+//     took the region over while this stream was applying) stops the stream
+//     at its next op instead of letting the rest of the batch land.
+//
+//  6. Checkpoints: the watermark is advanced (durably) every
+//     applyCheckpointOps applied ops, and best-effort when the stream breaks,
+//     so a long batch cut off mid-way is not replayed from its start.
 //
 // Create, WriteOp, and all path ops are path-based (no client fd): the server
 // opens/writes/closes a transient handle internally, using nodefs.File.Flush
@@ -60,6 +66,10 @@ import (
 	"go.uber.org/zap"
 )
 
+// applyCheckpointOps is how many applied ops may pass between durable
+// watermark advances within one Apply stream.
+const applyCheckpointOps = 256
+
 // Apply is the server handler for the Apply client-streaming RPC.
 // See the package-level doc for the invariant contract.
 func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
@@ -88,9 +98,12 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		committed   uint64
 		wmKey       watermark.Key
 		keyResolved bool
-		revokedGens []uint64 // gen-fencing: loaded once from store per stream
+		revokedGens []uint64 // gen-fencing: reloaded when the fence epoch moves
+		fenceEpoch  uint64   // arbiter fence epoch revokedGens was loaded at
 		fs          pathfs.FileSystem
 		id          service.Identity
+		boundOwner  *proto.Owner // caller owner fs/id are bound to
+		checkpoint  uint64       // watermark last durably advanced
 	)
 
 	// sendAck is the single exit path — always persists before acking.
@@ -117,7 +130,16 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 				// Normal half-close: all ops received. Persist then ack.
 				return sendAck(0, proto.FsError_FS_OK)
 			}
-			// Transport error — no ack.
+			// Transport error — no ack. Still record the applied prefix
+			// (best-effort) so the client's retry does not re-apply it: the
+			// ops landed, and a replayed rename/exclusive create is not
+			// idempotent.
+			if keyResolved && committed > checkpoint {
+				if advErr := r.watermark.Advance(wmKey, committed); advErr != nil {
+					log.Log.Warn("wal apply: recording the applied prefix of a broken stream failed",
+						zap.Uint64("committed", committed), zap.Error(advErr))
+				}
+			}
 			return errors.Wrap(err, "apply: recv")
 		}
 
@@ -134,6 +156,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			if bindErr != nil {
 				return bindErr
 			}
+			boundOwner = caller.GetOwner()
 			// Namespace the dedup watermark + revoked-gen fence by the client's
 			// wal-epoch (carried on every WalOp): a fresh wal.db gets its own seq
 			// space and is never dedup-skipped against a prior epoch's watermark.
@@ -145,11 +168,13 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			// full-replay batch that was already applied acks the last seq
 			// again and Advance is a no-op). RevokedGens fences superseded
 			// replays: any op tagged with a revoked gen is halted below.
+			fenceEpoch = r.arbiter.FenceEpoch() // before the load: a revoke racing it forces a reload
 			rec, getErr := r.watermark.Get(wmKey)
 			if getErr != nil {
 				return errors.Wrap(getErr, "apply: get watermark")
 			}
 			committed = rec.Watermark
+			checkpoint = committed
 			revokedGens = rec.RevokedGens
 			keyResolved = true
 			// A replay is its WAL identity speaking: reclaim that identity's
@@ -187,7 +212,19 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		// now-revoked gen but must not be fenced (they're already committed).
 		//
 		// gen == 0 is untagged (pre-fencing client) and is never fenced.
+		if cur := r.arbiter.FenceEpoch(); cur != fenceEpoch {
+			// A gen was revoked somewhere since the set was loaded: reload it
+			// (cheap, and rare — only fences and releases move the epoch).
+			fenceEpoch = cur
+			rec, getErr := r.watermark.Get(wmKey)
+			if getErr != nil {
+				return errors.Wrap(getErr, "apply: reload revoked gens")
+			}
+			revokedGens = rec.RevokedGens
+		}
 		if opGen := op.Gen; opGen > 0 && isRevokedGen(opGen, revokedGens) {
+			log.Log.Info("wal apply: op carries a fenced delegation gen; halting the stream (the client quarantines the rest)",
+				zap.String("volume", wmKey.Volume), zap.Uint64("seq", seq), zap.Uint64("gen", opGen))
 			return sendAck(seq, proto.FsError_FS_ESTALE)
 		}
 
@@ -200,6 +237,18 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		// in the client's WAL for retry (it is NOT a data-loss discard).
 		if st := arbitrateApplyOp(ctx, r.arbiter, sessionID, wmKey.Volume, op); st != proto.FsError_FS_OK {
 			return sendAck(seq, st)
+		}
+
+		// Each op runs as ITS caller: under the system/static identity modes
+		// different local users map to different server identities, so the
+		// stream's first caller must not apply everyone's ops.
+		if _, caller := walOpVolumeCaller(op); !sameOwner(caller.GetOwner(), boundOwner) {
+			var bindErr error
+			fs, id, bindErr = r.fsService.BindIdentity(ctx, wmKey.Volume, CallerFromProto(caller))
+			if bindErr != nil {
+				return sendAckOrErr(sendAck, seq, bindErr)
+			}
+			boundOwner = caller.GetOwner()
 		}
 
 		// Dispatch the op.
@@ -228,6 +277,30 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			return sendAck(seq, fserr.FromErrno(syscall.Errno(st)))
 		}
 		committed = seq
+		if committed-checkpoint >= applyCheckpointOps {
+			if advErr := r.watermark.Advance(wmKey, committed); advErr != nil {
+				return errors.Wrap(advErr, "apply: checkpoint watermark")
+			}
+			checkpoint = committed
+		}
+	}
+}
+
+// sameOwner reports whether two callers' owners are the same uid/gid.
+func sameOwner(a, b *proto.Owner) bool {
+	return a.GetUid() == b.GetUid() && a.GetGid() == b.GetGid()
+}
+
+// sendAckOrErr halts the stream on a per-op identity bind failure: a gRPC
+// status carrying a permission code is reported as an ordered halt with the
+// matching fs error (the committed prefix is acked); anything else fails the
+// stream.
+func sendAckOrErr(sendAck func(uint64, proto.FsError) error, seq uint64, err error) error {
+	switch status.Code(err) {
+	case codes.PermissionDenied, codes.Unauthenticated:
+		return sendAck(seq, proto.FsError_FS_EACCES)
+	default:
+		return err
 	}
 }
 

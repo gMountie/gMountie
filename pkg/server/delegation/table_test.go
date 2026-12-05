@@ -13,7 +13,8 @@ func TestTableSuite(t *testing.T) { suite.Run(t, new(TableSuite)) }
 // testGrant is a helper that calls grant with placeholder principal/volume/gen
 // so table-only tests stay readable.
 func testGrant(t *delegationTable, owner, root string) (string, []string, bool) {
-	return t.grant(owner, root, "user-"+owner, "vol", "", 0)
+	g, ex, _, ok := t.grant(owner, root, "user-"+owner, "vol", "", 0)
+	return g, ex, ok
 }
 
 func (s *TableSuite) TestGrantDisjointSucceeds() {
@@ -116,7 +117,7 @@ func (s *TableSuite) TestVolumeRootContainsEverything() {
 // on handoff).
 func (s *TableSuite) TestEntryForRootReturnsGenAndKey() {
 	tbl := newDelegationTable()
-	_, _, ok := tbl.grant("sessA", "proj", "alice", "myvol", "", 7)
+	_, _, _, ok := tbl.grant("sessA", "proj", "alice", "myvol", "", 7)
 	s.Require().True(ok)
 
 	e, found := tbl.entryForRoot("myvol", "proj")
@@ -139,12 +140,12 @@ func (s *TableSuite) TestEntryForRootMissingReturnsNotFound() {
 // release must only drop the (volume, root) it names.
 func (s *TableSuite) TestContainmentIsVolumeScoped() {
 	tbl := newDelegationTable()
-	g1, _, ok1 := tbl.grant("sessA", "proj", "alice", "vol1", "", 1)
+	g1, _, _, ok1 := tbl.grant("sessA", "proj", "alice", "vol1", "", 1)
 	s.Require().True(ok1)
 	s.Equal("proj", g1)
 
 	// Identical root, different volume, different owner: granted, no carve.
-	g2, excluded, ok2 := tbl.grant("sessB", "proj", "bob", "vol2", "", 1)
+	g2, excluded, _, ok2 := tbl.grant("sessB", "proj", "bob", "vol2", "", 1)
 	s.Require().True(ok2, "a foreign same-path grant on another volume must not deny")
 	s.Equal("proj", g2)
 	s.Empty(excluded, "cross-volume roots never carve each other")
@@ -152,7 +153,7 @@ func (s *TableSuite) TestContainmentIsVolumeScoped() {
 	// A subtree requested on vol2: containment against vol1's grant never
 	// applies (different volume), but sessB already holds vol2's "proj" —
 	// same-volume containment still denies it.
-	g3, _, ok3 := tbl.grant("sessC", "proj/src", "carol", "vol2", "", 1)
+	g3, _, _, ok3 := tbl.grant("sessC", "proj/src", "carol", "vol2", "", 1)
 	s.Require().False(ok3, "vol2 proj/src IS inside sessB's vol2 proj — denied on the SAME volume")
 	s.Empty(g3)
 

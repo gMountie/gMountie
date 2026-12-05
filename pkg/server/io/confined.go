@@ -548,19 +548,20 @@ func (c *ConfinedLoopbackFileSystem) OpenDir(name string, _ *fuse.Context) ([]fu
 	if st != fuse.OK {
 		return nil, st
 	}
-	// OpenDir does not need the fd beyond this point; close it now.
-	_ = f.Close()
+	defer func() { _ = f.Close() }()
+	dirfd := int(f.Fd())
 	out := make([]fuse.DirEntry, 0, len(entries))
 	for _, e := range entries {
 		d := fuse.DirEntry{Name: e.Name()}
-		// info.Sys() is *syscall.Stat_t on Linux; that carries the kernel
-		// mode bits (S_IFREG/S_IFDIR/…) FUSE expects, not Go's os.FileMode
-		// layout. Fall back to the dirent type if per-entry stat fails.
-		if info, ierr := e.Info(); ierr == nil {
-			if st, ok := info.Sys().(*syscall.Stat_t); ok {
-				d.Mode = st.Mode
-				d.Ino = st.Ino
-			}
+		// Stat each entry RELATIVE TO THE OPEN DIRECTORY fd. (DirEntry.Info()
+		// lstats "<file name>/<entry>", and the file is named by its leaf
+		// only — so it resolved against the server's working directory: a
+		// wrong or missing file, never the volume's.) Fall back to the dirent
+		// type if the per-entry stat fails (entry removed meanwhile).
+		var st unix.Stat_t
+		if unix.Fstatat(dirfd, e.Name(), &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
+			d.Mode = st.Mode
+			d.Ino = st.Ino
 		}
 		if d.Mode == 0 {
 			d.Mode = direntTypeToMode(e.Type())
