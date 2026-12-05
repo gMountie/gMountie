@@ -294,7 +294,8 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
   - Locally written files keep their pre-write attr version, so their cached chunks drop at the first server refresh; `WriteAndFlush.FinalAttr` could re-prime instead.
   - The transport readahead ring (cache **off** only) is not invalidated by local writes.
   - Server: `ReadDir` materializes the whole directory before streaming; Subscribe runs one identity-bound `Access` per event per subscriber; per-IP login rate limit (the global verification bound exists).
-  - go-fuse 2.10 → 2.12 bump (needs a FUSE-tested PR); Go 1.27.
+  - Go 1.27. (The go-fuse 2.12 bump is done — v2.12.1.)
+  - **go-fuse v3** — see [D2](#d2--go-fuse-v3-migration) (waiting for the v3.0.0 final; rc1 out).
 
 ---
 
@@ -390,3 +391,36 @@ Run a gMountie process in shared-cache mode in a cloud AZ (e.g. AWS) that sits b
 - *Discovery.* Downstream clients need to know to connect to the proxy, not the origin. DNS, config, or service-mesh routing — a deployment concern, out of scope for the gMountie binary.
 
 This is "Phase 9+" material. The Phase 4 protocol additions (`Attr.version`, `GetAttrIfChanged`, `Subscribe`) deliberately don't preclude it: the same RPCs that today flow origin↔client will flow origin↔proxy↔client unchanged.
+
+### D2 — go-fuse v3 migration
+
+go-fuse `v3.0.0-rc1` is out (we are on `v2.12.1`, the last v2). **Wait for the
+final v3.0.0**, then migrate in steps. Its `docs/v3.md` lists the changes; the
+parts that matter here:
+
+- **Client — small.** It uses only the `fs` node API, which is unchanged: an
+  import-path change plus context tweaks (`fuse.FromContext` returns a value;
+  `Call`/`CallFromContext` for request details). Kernel invalidation
+  (`Inode.NotifyEntry`/`NotifyContent`) keeps working. v3 cancels the request
+  context on a kernel interrupt — keep our deliberate
+  "don't abort on FUSE_INTERRUPT" handling (Go async-preemption `SIGURG`).
+- **Server — real work.** `pkg/server/io` (the confined loopback FS),
+  `controller` and `service` are built on `fuse/pathfs` and `fuse.Status`,
+  which v3 removes. The server never mounts anything — it only borrows
+  go-fuse's interface and types. Options: keep the server on v2's `pathfs`
+  while the client moves to v3 (the two import paths coexist in one module),
+  or move the server onto gMountie's own FS interface and drop go-fuse from it
+  entirely (cleaner; a sizeable refactor).
+- **New capabilities worth evaluating after the move:**
+  - **FSKit on macOS** (`fskit`: macFUSE 5.3+, macOS 15.4+, no kernel extension,
+    no cgo via purego) — could replace much of the cgofuse fork for macOS
+    (FUSE-T is not supported by it, so cgofuse stays for FUSE-T users).
+  - **Windows client** via WinFsp (`winfsp`, amd64/arm64) — gMountie has none today.
+  - **Mount handoff without unmounting** (`Server.Stop` + `Server.Dev` +
+    `NewServerFromDev`) — upgrade or restart the client process while the
+    mount stays up.
+  - No `fusermount` dependency (falls back to `mount(2)`/`umount(2)`); unmount
+    errors reported immediately.
+
+Order: client on v3 → evaluate FSKit/Windows/handoff → decide the server path.
+
