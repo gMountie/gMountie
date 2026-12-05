@@ -67,8 +67,20 @@ filesystem** (`securityContext.readOnlyRootFilesystem`); HOME and the XDG base
 dirs are redirected to a writable `state` emptyDir so the default self-signed
 TLS path still works. The ServiceAccount token is **not** mounted by default
 (`serviceAccount.automount: false`) — the server never calls the Kubernetes
-API. Set `persistence.retain: true` to annotate the data PVC
-`helm.sh/resource-policy: keep` so it survives `helm uninstall`.
+API.
+
+The data PVC and the state PVC are annotated `helm.sh/resource-policy: keep`
+by default (`persistence.retain` / `statePersistence.retain`), so
+`helm uninstall` leaves your files and the server's TLS certificate behind —
+delete them by hand (`kubectl delete pvc`) when you really mean to. The state
+PVC (`statePersistence.enabled`, on by default) keeps the self-signed
+certificate across restarts, so clients that pinned it on first use keep
+connecting after an upgrade.
+
+The readiness probe fetches the ops server's `/readyz` over the pod's
+loopback (it fails when a volume's directory is gone); with `config.server.ops.auth`
+set it falls back to a TCP dial of the gRPC port. Set `readinessProbe` to
+override.
 
 On block-backed storage (ext4/xfs on RBD, rook-ceph-block, EBS, …) the
 filesystem root carries a `lost+found` directory that would otherwise appear

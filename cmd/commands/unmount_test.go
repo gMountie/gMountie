@@ -19,6 +19,7 @@ type UnmountSuite struct {
 	restoreSignal  func(int) error
 	restoreFuse    func(string) error
 	restoreMounted func(string) mountCheck
+	restoreMissing func(string) bool
 	restoreTimeout time.Duration
 	restorePoll    time.Duration
 
@@ -32,7 +33,8 @@ func (s *UnmountSuite) SetupTest() {
 	s.T().Setenv("XDG_STATE_HOME", s.T().TempDir())
 	xdg.Reload()
 	s.restoreAlive, s.restoreSignal, s.restoreFuse = processAlive, signalMount, fuseUnmount
-	s.restoreMounted = checkMounted
+	s.restoreMounted, s.restoreMissing = checkMounted, pathMissing
+	pathMissing = func(string) bool { return false }
 	s.restoreTimeout, s.restorePoll = unmountWaitTimeout, unmountPollInterval
 	unmountWaitTimeout, unmountPollInterval = 250*time.Millisecond, 5*time.Millisecond
 	s.signalled, s.fuseCalled = nil, nil
@@ -52,7 +54,7 @@ func (s *UnmountSuite) SetupTest() {
 
 func (s *UnmountSuite) TearDownTest() {
 	processAlive, signalMount, fuseUnmount = s.restoreAlive, s.restoreSignal, s.restoreFuse
-	checkMounted = s.restoreMounted
+	checkMounted, pathMissing = s.restoreMounted, s.restoreMissing
 	unmountWaitTimeout, unmountPollInterval = s.restoreTimeout, s.restorePoll
 }
 
@@ -175,4 +177,26 @@ func (s *UnmountSuite) TestSignalErrorSurfaces() {
 	err := unmountTarget(&buf, "/mnt/x")
 	s.Require().Error(err)
 	s.Contains(err.Error(), "no such process")
+}
+
+// TestMissingPathIsAnError: `unmount /typo` used to print "Unmounted /typo"
+// with rc 0 (the unmount tool's "not found" counted as success).
+func (s *UnmountSuite) TestMissingPathIsAnError() {
+	pathMissing = func(string) bool { return true }
+	var buf bytes.Buffer
+	err := unmountTarget(&buf, "/mnt/typo")
+	s.Require().Error(err)
+	s.Contains(err.Error(), "does not exist")
+	s.NotContains(buf.String(), "Unmounted")
+	s.Empty(s.fuseCalled)
+}
+
+// TestToolSaysNotMountedIsReportedAsSuch: when the unmount tool finds nothing
+// mounted the command succeeds but says so, instead of "Unmounted".
+func (s *UnmountSuite) TestToolSaysNotMountedIsReportedAsSuch() {
+	fuseUnmount = func(string) error { return errNotMounted }
+	var buf bytes.Buffer
+	s.Require().NoError(unmountTarget(&buf, "/mnt/plain-dir"))
+	s.Contains(buf.String(), "is not mounted")
+	s.NotContains(buf.String(), "Unmounted")
 }

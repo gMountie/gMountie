@@ -113,18 +113,19 @@ The client supports two authentication methods:
 
 1. **Password:** Never pass passwords on the command line in production — they show up in `ps` output and shell history. Use the interactive prompt, `$GMOUNTIE_AUTH_PASSWORD`, or a config file instead.
 
-2. **TLS:** The connection is TLS-encrypted. For self-signed server certs (the default on first run), use TOFU mode so the client pins the server fingerprint on first connect. See **[Client configuration → Server Options](./config.md#server-options)** and `gmountie fingerprint`.
+2. **TLS:** The connection is TLS-encrypted. The default `server.tls.verify: auto` accepts a public-CA certificate and trusts a self-signed one (the default on first run) on first use, pinning its fingerprint — compare it with the server's first-run banner or `gmountie fingerprint`. Use `verify` with a `ca_file` (or `expected_fingerprint`) where first-use trust is not acceptable. See **[Client configuration → Server Options](./config.md#server-options)** and `gmountie fingerprint`.
 
 ## Unmounting
 
-To unmount a filesystem:
+```bash
+gmountie unmount /mountpoint   # any gMountie mount, foreground or --daemon
+```
 
-1. Use the standard system unmount command:
-   ```bash
-   umount /mountpoint
-   ```
-
-2. Or press Ctrl+C in the terminal where gMountie is running
+It signals the mount process, which flushes cached writes and detaches; a
+path that is not mounted is reported as such (and a path that doesn't exist is
+an error). Ctrl+C in the terminal of a foreground mount does the same. For a
+dead mount use `fusermount3 -uz /mountpoint` (macOS: `diskutil unmount`).
+`gmountie status` lists the active mounts.
 
 ## Write cache: refused writes (`gmountie wal status`)
 

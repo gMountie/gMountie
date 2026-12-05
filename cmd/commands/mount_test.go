@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -601,4 +602,20 @@ func (s *MountCmdTestSuite) TestStartClientMetrics_NoopWhenUnset() {
 
 func TestMountCmdSuite(t *testing.T) {
 	suite.Run(t, new(MountCmdTestSuite))
+}
+
+// TestMountCmd_MissingMountpointFailsBeforePasswordPrompt: the mountpoint is
+// validated before the password prompt — typing a password only to learn the
+// directory is missing was the wrong order.
+func (s *MountCmdTestSuite) TestMountCmd_MissingMountpointFailsBeforePasswordPrompt() {
+	s.T().Setenv("GMOUNTIE_AUTH_PASSWORD", "")
+	var stderr bytes.Buffer
+	s.cmd.SetErr(&stderr)
+	s.cmd.SetIn(strings.NewReader(""))
+	missing := filepath.Join(s.tempDir, "no-such-mount")
+	s.cmd.SetArgs([]string{"mount", "admin@192.168.11.11:9449/shared", missing})
+	err := s.cmd.Execute()
+	s.Require().Error(err)
+	s.Contains(err.Error(), "does not exist")
+	s.NotContains(stderr.String(), "assword", "no password prompt before the mountpoint check")
 }

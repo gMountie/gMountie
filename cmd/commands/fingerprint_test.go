@@ -101,7 +101,7 @@ func (s *FingerprintCmdSuite) TestPrintsFingerprintWhenCertExists() {
 func (s *FingerprintCmdSuite) TestVerboseIncludesSubjectAndDates() {
 	cfgPath, _ := s.writeCertConfig("verbose.example")
 
-	out, err := s.runCmd("--config", cfgPath, "--verbose")
+	out, err := s.runCmd("--config", cfgPath, "--details")
 	s.Require().NoError(err)
 	s.Contains(out, "Path:")
 	s.Contains(out, "Subject:")

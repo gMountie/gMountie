@@ -12,7 +12,10 @@ import (
 	"net"
 	"os"
 
+	"go.uber.org/zap"
+
 	commontls "go.gmountie.dev/gmountie/pkg/common/tls"
+	"go.gmountie.dev/gmountie/pkg/utils/log"
 )
 
 // Mode constants for TLS verification policy.
@@ -20,6 +23,13 @@ const (
 	ModeVerify   = "verify"
 	ModeTOFU     = "tofu"
 	ModeInsecure = "insecure"
+	// ModeAuto (the default) verifies the chain when a CA is configured;
+	// otherwise it accepts a chain that verifies against the system roots
+	// (a public-CA server — never pinned, so its renewals keep working) and
+	// falls back to trust-on-first-use for anything else (a self-signed
+	// server, e.g. the quickstart). The first pin is logged with the
+	// fingerprint so it can be checked against the server's first-run banner.
+	ModeAuto = "auto"
 )
 
 // Config is the inputs the client provides; mirrors the YAML TLSConfig.
@@ -27,7 +37,7 @@ const (
 // server name when ServerName is empty.
 type Config struct {
 	Endpoint            string
-	Mode                string // "verify" | "tofu" | "insecure" — empty = "verify"
+	Mode                string // "auto" | "verify" | "tofu" | "insecure" — empty = "auto"
 	CAFile              string
 	ExpectedFingerprint string
 	ServerName          string
@@ -75,7 +85,10 @@ func resolvePEM(name, inline, file string) ([]byte, error) {
 func BuildConfig(cfg Config) (*tls.Config, error) {
 	mode := cfg.Mode
 	if mode == "" {
-		mode = ModeVerify
+		mode = ModeAuto
+	}
+	if mode == ModeAuto && (cfg.CAPEM != "" || cfg.CAFile != "") {
+		mode = ModeVerify // a configured CA means strict chain verification
 	}
 	serverName := cfg.ServerName
 	if serverName == "" {
@@ -115,6 +128,20 @@ func BuildConfig(cfg Config) (*tls.Config, error) {
 		// value (capturing the lookup result here would freeze it at "missing"
 		// for the lifetime of the *tls.Config).
 		out.VerifyPeerCertificate = pinVerifier(cfg.ExpectedFingerprint, kh, cfg.Endpoint)
+	case ModeAuto:
+		out.InsecureSkipVerify = true // chain check done below, then the TOFU pin
+		kh, err := openKnownHosts(cfg.KnownHostsPath)
+		if err != nil {
+			return nil, err
+		}
+		tofu := pinVerifier(cfg.ExpectedFingerprint, kh, cfg.Endpoint)
+		explicitPin := cfg.ExpectedFingerprint != ""
+		out.VerifyPeerCertificate = func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
+			if !explicitPin && chainVerifies(rawCerts, serverName) {
+				return nil
+			}
+			return tofu(rawCerts, chains)
+		}
 	case ModeInsecure:
 		out.InsecureSkipVerify = true
 	default:
@@ -191,6 +218,8 @@ func pinVerifier(expected string, kh *KnownHosts, endpoint string) func(rawCerts
 			if err := kh.Pin(endpoint, got); err != nil {
 				return fmt.Errorf("pin %s -> %s in known_hosts: %w", endpoint, got, err)
 			}
+			log.Log.Info("trusting the server's certificate on first use; compare this fingerprint with the server's startup banner",
+				zap.String("server", endpoint), zap.String("fingerprint", got), zap.String("pinned_in", kh.path))
 			return nil
 		}
 		return fmt.Errorf("pinVerifier installed with neither expected fingerprint nor known_hosts (programmer error)")
@@ -204,6 +233,28 @@ func fingerprintChangedErr(endpoint string, kh *KnownHosts, got, want string) er
 	}
 	return fmt.Errorf("server cert fingerprint changed; if this is intentional, remove the entry for %q from %s and re-pin (have %s, want %s)",
 		endpoint, khPath, got, want)
+}
+
+// chainVerifies reports whether rawCerts form a chain to a system root that
+// is valid for serverName.
+func chainVerifies(rawCerts [][]byte, serverName string) bool {
+	if len(rawCerts) == 0 {
+		return false
+	}
+	certs := make([]*x509.Certificate, 0, len(rawCerts))
+	for _, raw := range rawCerts {
+		c, err := x509.ParseCertificate(raw)
+		if err != nil {
+			return false
+		}
+		certs = append(certs, c)
+	}
+	inter := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		inter.AddCert(c)
+	}
+	_, err := certs[0].Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter})
+	return err == nil
 }
 
 // derToPEM encodes a DER certificate block to PEM.

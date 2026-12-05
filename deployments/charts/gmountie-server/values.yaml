@@ -214,24 +214,21 @@ metrics:
     # (e.g. release: prometheus).
     labels: {}
 
-# Probes default to a TCP dial of the grpc port. The richer HTTP health
-# endpoints (/healthz, /readyz) live on the ops server, which binds a
-# loopback address by default (and requires auth on a non-loopback bind),
-# so the kubelet can't reach them out of the box — an httpGet probe there
-# would fail and crashloop the pod. A TCP dial of the always-listening grpc
-# port needs no auth and works regardless of the ops/TLS config. Override
-# with an httpGet block if you expose the ops endpoint with auth. Disable
-# by clearing the block.
+# Liveness is a TCP dial of the always-listening grpc port.
+#
+# Readiness, left empty (the default), is chosen by the chart: an exec probe
+# that fetches the ops server's /readyz over the pod's loopback (the ops
+# server binds loopback by default, so an httpGet from the kubelet could not
+# reach it). /readyz fails when a volume's directory has vanished, which a TCP
+# dial cannot see. When config.server.ops.auth is set the endpoint needs
+# credentials, so the chart falls back to a TCP dial of the grpc port. Set
+# readinessProbe explicitly to override (e.g. an httpGet with auth).
 livenessProbe:
   tcpSocket:
     port: grpc
   initialDelaySeconds: 5
   periodSeconds: 10
-readinessProbe:
-  tcpSocket:
-    port: grpc
-  initialDelaySeconds: 2
-  periodSeconds: 5
+readinessProbe: {}
 
 # Optional ingress (default off — most clusters expose gMountie via
 # Service LoadBalancer or NodePort, not HTTP ingress).
@@ -352,7 +349,12 @@ affinity: {}
 # deployment must NOT share one RWO PVC — it needs an external watermark store
 # instead (see the WithWatermarkStore server option seam).
 statePersistence:
-  enabled: false
+  # On by default: besides watermark.db it holds the self-signed TLS
+  # certificate generated when no cert_file is configured. On an emptyDir that
+  # certificate was regenerated on every pod restart, so every client that had
+  # pinned it (the default auto/tofu TLS mode) failed with "fingerprint
+  # changed" after each upgrade.
+  enabled: true
   # Use a pre-created claim instead of letting the chart create one. When set,
   # size/storageClass/accessMode/retain below are ignored.
   existingClaim: ""
@@ -361,7 +363,7 @@ statePersistence:
   # storageClass: "" → cluster default; "-" → "" (explicitly no class).
   storageClass: ""
   # Survive `helm uninstall` / HelmRelease delete (helm.sh/resource-policy: keep).
-  retain: false
+  retain: true
   annotations: {}
 
 persistence:
@@ -372,9 +374,10 @@ persistence:
   enabled: true
   # When true, annotate the PVC with helm.sh/resource-policy: keep so a
   # `helm uninstall` (or HelmRelease delete) leaves the volume and its data
-  # behind instead of deleting it. Off by default — opt in for installs whose
-  # data must survive teardown/recreate.
-  retain: false
+  # behind instead of deleting it. On by default: an uninstall must not
+  # silently delete the users' files (with local-path the data goes with the
+  # PVC). Set false for throwaway installs; delete a retained PVC by hand.
+  retain: true
   accessMode: ReadWriteOnce
   size: 10Gi
   # local-path matches the simple per-node provisioner most test

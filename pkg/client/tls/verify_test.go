@@ -167,12 +167,28 @@ func (s *VerifyTestSuite) TestUnknownModeRejected() {
 	s.Nil(cfg)
 }
 
-// TestEmptyModeDefaultsToVerify — empty Mode is treated as "verify".
-func (s *VerifyTestSuite) TestEmptyModeDefaultsToVerify() {
-	cfg, err := BuildConfig(Config{Endpoint: "x:1"})
+// TestEmptyModeIsAutoAndTrustsSelfSignedOnFirstUse — the default (empty Mode)
+// works against a self-signed server: the first connect pins it, a changed
+// certificate is then refused. (It used to default to strict verification,
+// so the quickstart's self-signed server failed with an opaque TLS error.)
+func (s *VerifyTestSuite) TestEmptyModeIsAutoAndTrustsSelfSignedOnFirstUse() {
+	cfg, err := BuildConfig(Config{Endpoint: "x:1", KnownHostsPath: filepath.Join(s.T().TempDir(), "known_hosts")})
+	s.Require().NoError(err)
+	s.Require().NotNil(cfg.VerifyPeerCertificate)
+	s.Require().NoError(cfg.VerifyPeerCertificate([][]byte{s.certDER}, nil))
+	err = cfg.VerifyPeerCertificate([][]byte{s.altCertDER}, nil)
+	s.Require().Error(err)
+	s.Contains(err.Error(), "fingerprint changed")
+}
+
+// TestAutoWithCAIsStrictVerify — a configured CA turns the default into
+// strict chain verification (no pinning fallback).
+func (s *VerifyTestSuite) TestAutoWithCAIsStrictVerify() {
+	cfg, err := BuildConfig(Config{Endpoint: "x:1", CAPEM: string(derToPEM(s.certDER))})
 	s.Require().NoError(err)
 	s.False(cfg.InsecureSkipVerify)
 	s.Nil(cfg.VerifyPeerCertificate)
+	s.NotNil(cfg.RootCAs)
 }
 
 // TestTLSVersionIsAtLeast13 — all modes enforce TLS 1.3 minimum.

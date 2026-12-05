@@ -29,6 +29,7 @@ type ServeCmdTestSuite struct {
 func (s *ServeCmdTestSuite) SetupTest() {
 	s.tempDir, _ = os.MkdirTemp("", "serveCmd_test")
 	utils.Must0(s.T(), os.Setenv("HOME", s.tempDir))
+	s.T().Setenv("XDG_STATE_HOME", filepath.Join(s.tempDir, ".local", "state"))
 
 	s.cmd = &cobra.Command{Use: "root"}
 	s.cmd.AddCommand(serveCmd)
@@ -78,8 +79,14 @@ func (s *ServeCmdTestSuite) TestServeCmd_ExecuteWithoutConfig() {
 	s.Assert().Contains(string(written), "address: 0.0.0.0")
 	s.Assert().Contains(string(written), "name: shared")
 
-	// The generated password is printed once to the console.
+	// The generated password is printed once to the console, with the TLS
+	// fingerprint a client pins and a ready mount command.
 	s.Assert().Contains(s.buf.String(), "Password:")
+	s.Assert().Contains(s.buf.String(), "TLS fingerprint")
+	s.Assert().Regexp(`SHA256:[0-9a-f]|[0-9A-F]{2}:`, s.buf.String())
+	s.Assert().Contains(s.buf.String(), "gmountie mount admin@")
+	_, err = os.Stat(filepath.Join(s.tempDir, ".local", "state", "gmountie", "server.crt"))
+	s.Require().NoError(err, "the certificate is generated in the state dir")
 
 	// The default volume's data dir is created with 0700.
 	volDir := filepath.Join(s.tempDir, ".local", "share", "gmountie", "shared")

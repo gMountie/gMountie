@@ -19,17 +19,20 @@ import (
 func newLsCmd() *cobra.Command {
 	f := &authFlags{}
 	tf := &rpcTimeoutFlags{}
+	var serverAddr string
 	cmd := &cobra.Command{
 		Use:   "ls [user@host[:port]]",
 		Short: "List the volumes a gMountie server exposes",
 		Long: "Connect to a server and list its available volumes.\n\n" +
 			"  gmountie ls admin@host:9449\n" +
+			"  gmountie ls -s host:9449 -u admin\n" +
 			"  gmountie ls -c client.yaml",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLs(cmd, args, f, tf)
+			return runLs(cmd, args, f, tf, serverAddr)
 		},
 	}
+	cmd.Flags().StringVarP(&serverAddr, "server", "s", "", "server address host:port (like mount -s)")
 	addProfileFlag(cmd)
 	addSetFlag(cmd)
 	addAuthFlags(cmd, f)
@@ -42,7 +45,7 @@ func init() {
 	rootCmd.AddCommand(newLsCmd())
 }
 
-func runLs(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags) error {
+func runLs(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags, serverAddr string) error {
 	profilePath, err := resolveProfilePath()
 	if err != nil {
 		return err
@@ -67,6 +70,15 @@ func runLs(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags)
 			return err
 		}
 		applyMountSpec(v, spec)
+	}
+
+	if cmd.Flags().Changed("server") {
+		host, port, err := net.SplitHostPort(serverAddr)
+		if err != nil {
+			return fmt.Errorf("invalid server address %q (want host:port): %w", serverAddr, err)
+		}
+		v.Set("server.address", host)
+		v.Set("server.port", port)
 	}
 
 	// Apply a single-blob credential (--credentials / $GMOUNTIE_CREDENTIALS)

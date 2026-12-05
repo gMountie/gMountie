@@ -212,3 +212,32 @@ func (s *EffectiveConfigSuite) TestRenderEffectiveConfig_ServerRedactsUserPasswo
 	s.Contains(out, "frame_size_bytes:")
 	s.Contains(out, "username: admin")
 }
+
+// TestRenderEffectiveConfig_LikeTheCLI: a client.yaml the CLI accepts — no
+// auth.type, a mount block without type — renders too (it used to fail with
+// "invalid auth type"), and an empty password shows as <unset>, not REDACTED.
+func (s *EffectiveConfigSuite) TestRenderEffectiveConfig_LikeTheCLI() {
+	path := filepath.Join(s.T().TempDir(), "client.yaml")
+	cfg := "server:\n  address: h\n  port: 9449\n" +
+		"auth:\n  username: demo\n  password: \"\"\n" +
+		"mount:\n  volume: shared\n  path: /mnt/x\n"
+	s.Require().NoError(os.WriteFile(path, []byte(cfg), 0o600))
+
+	out, err := renderEffectiveConfig(path, "client")
+	s.Require().NoError(err)
+	s.Contains(out, "type: basic")
+	s.Contains(out, "username: demo")
+	s.Contains(out, "password: <unset>")
+	s.NotContains(out, "password: REDACTED")
+}
+
+// TestRenderEffectiveConfig_IncompleteExplains: an incomplete file names what
+// is missing and points at the verbatim view.
+func (s *EffectiveConfigSuite) TestRenderEffectiveConfig_IncompleteExplains() {
+	path := filepath.Join(s.T().TempDir(), "client.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("auth:\n  username: demo\n"), 0o600))
+	_, err := renderEffectiveConfig(path, "client")
+	s.Require().Error(err)
+	s.Contains(err.Error(), "server.address is required")
+	s.Contains(err.Error(), "gmountie config show")
+}

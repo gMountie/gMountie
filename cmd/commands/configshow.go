@@ -51,6 +51,12 @@ func redactConfigYAML(in string) string {
 			continue
 		}
 		indent, key, value := m[1], m[2], strings.TrimSpace(m[3])
+		if isEmptyScalar(value) || (value == "" && !hasIndentedBody(lines, i, len(indent))) {
+			// Nothing secret to hide: say it is unset rather than implying a
+			// value exists ("REDACTED" for an empty password misled users).
+			out = append(out, indent+key+": <unset>")
+			continue
+		}
 		out = append(out, indent+key+": REDACTED")
 		if value == "" || blockScalarIndicator.MatchString(value) {
 			// Block scalar (or dangling key): drop the indented body that
@@ -67,6 +73,22 @@ func redactConfigYAML(in string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// isEmptyScalar reports whether a YAML inline value is an explicit empty
+// string or null.
+func isEmptyScalar(v string) bool {
+	switch v {
+	case `""`, `''`, "~", "null":
+		return true
+	}
+	return false
+}
+
+// hasIndentedBody reports whether the key at lines[i] is followed by lines
+// indented deeper than indent (a block or nested value).
+func hasIndentedBody(lines []string, i, indent int) bool {
+	return i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != "" && leadingSpaces(lines[i+1]) > indent
 }
 
 // leadingSpaces returns the number of leading space characters. YAML forbids

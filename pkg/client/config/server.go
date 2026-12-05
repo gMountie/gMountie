@@ -7,14 +7,18 @@ import (
 )
 
 // TLSConfig controls how the client validates the server's certificate.
-// See Phase 7 spec §3.2. The three Verify modes:
-//   - "verify"   (default) — full chain validation against CAFile or system roots
+// See Phase 7 spec §3.2. The Verify modes:
+//   - "auto"     (default, also when empty) — verify against CAFile when set;
+//     otherwise accept a chain valid against the system roots, else trust on
+//     first use (pin) — works with a self-signed quickstart server and with a
+//     public-CA one
+//   - "verify"   — full chain validation against CAFile or system roots
 //   - "tofu"     — trust on first use; pin server's leaf-cert SHA-256 on first
 //     successful connect and refuse on mismatch later
 //   - "insecure" — skip verification entirely; intended for prototyping only
 type TLSConfig struct {
 	CAFile              string `mapstructure:"ca_file"`
-	Verify              string `mapstructure:"verify" validate:"omitempty,oneof=verify tofu insecure"`
+	Verify              string `mapstructure:"verify" validate:"omitempty,oneof=auto verify tofu insecure"`
 	ExpectedFingerprint string `mapstructure:"expected_fingerprint"`
 	ServerName          string `mapstructure:"server_name"`
 	KnownHostsPath      string `mapstructure:"known_hosts_path"` // override default XDG path; used by TOFU tests

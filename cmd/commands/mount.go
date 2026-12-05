@@ -77,7 +77,7 @@ type authFlags struct {
 
 // addAuthFlags registers -t/-u/-p on cmd, bound to f.
 func addAuthFlags(cmd *cobra.Command, f *authFlags) {
-	cmd.PersistentFlags().StringVarP(&f.authType, "auth-type", "t", "basic", "authentication type (basic)")
+	cmd.PersistentFlags().StringVarP(&f.authType, "auth-type", "t", "basic", "authentication type: basic (username/password) or mtls (client certificate)")
 	cmd.PersistentFlags().StringVarP(&f.username, "username", "u", "", "username for basic auth")
 	cmd.PersistentFlags().StringVarP(&f.password, "password", "p", "", "password for basic auth (visible in ps/history; prefer the prompt or $GMOUNTIE_AUTH_PASSWORD)")
 }
@@ -283,6 +283,15 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 		v.Set("server.port", port)
 	}
 
+	// Validate the mountpoint BEFORE resolveAuth may prompt for a password:
+	// typing a password only to learn the directory is missing (or was never
+	// given) is the wrong order.
+	if early := firstNonEmpty(mountpoint, v.GetString("mount.path")); early == "" {
+		return nil, fmt.Errorf("mountpoint is required (pass it as an argument or set mount.path in the profile)")
+	} else if err := checkMountpoint(early); err != nil {
+		return nil, err
+	}
+
 	if err := resolveAuth(cmd, v, &f.auth); err != nil {
 		return nil, err
 	}
@@ -324,9 +333,8 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 		return nil, fmt.Errorf("mountpoint is required (pass it as an argument or set mount.path in the profile)")
 	}
 
-	// Verify that the mountpoint directory exists
-	if _, err := os.Stat(mountpoint); os.IsNotExist(err) {
-		return nil, fmt.Errorf("mountpoint %s does not exist", mountpoint)
+	if err := checkMountpoint(mountpoint); err != nil {
+		return nil, err
 	}
 
 	return &mountTarget{
@@ -337,6 +345,27 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 		password:   v.GetString("auth.password"),
 		rawIDs:     rawIDs,
 	}, nil
+}
+
+// checkMountpoint verifies the mountpoint is an existing directory.
+func checkMountpoint(p string) error {
+	fi, err := os.Stat(p)
+	switch {
+	case os.IsNotExist(err):
+		return fmt.Errorf("mountpoint %s does not exist (create it first: mkdir -p %s)", p, p)
+	case err != nil:
+		return fmt.Errorf("mountpoint %s: %w", p, err)
+	case !fi.IsDir():
+		return fmt.Errorf("mountpoint %s is not a directory", p)
+	}
+	return nil
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // runMount dials the server (following a VolumeService.Resolve referral when

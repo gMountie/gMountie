@@ -59,7 +59,7 @@ func NewSingleMountConfig(v *viper.Viper) (*SingleMountConfig, error) {
 // NewMountConfig creates a new MountConfig from a viper config
 func NewMountConfig(v *viper.Viper) (MountConfig, error) {
 	switch v.GetString("type") {
-	case string(MountTypeSingle):
+	case string(MountTypeSingle), "": // single is the only mount type; omitting it is fine
 		return NewSingleMountConfig(v)
 	default:
 		return nil, fmt.Errorf("invalid mount type: %s", v.GetString("type"))

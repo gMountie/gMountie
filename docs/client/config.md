@@ -45,7 +45,7 @@ The `server` section configures the connection to the gMountie server:
 |------------------|---------|-----------|----------------------------------------------------------|
 | address          | string  | _(required)_ | Server IP address or hostname                         |
 | port             | integer | 9449      | Server port number                                       |
-| tls.verify       | string  | `"verify"` | Verification mode: `verify` \| `tofu` \| `insecure`    |
+| tls.verify       | string  | `"auto"` | Verification mode: `auto` \| `verify` \| `tofu` \| `insecure`    |
 | tls.ca_file      | string  | _(system roots)_ | Path to a CA cert to validate the server against  |
 | tls.expected_fingerprint | string | _(none)_ | Static SHA-256 pin (`SHA256:…`); verified on top of chain check in `verify` mode, or replaces TOFU pin in `tofu` mode |
 | tls.server_name  | string  | _(from endpoint)_ | Override the TLS server name (SNI)               |
@@ -62,7 +62,8 @@ var or a mounted Secret). Setting both the inline PEM and the file path for the
 same item is an error; cert and key must be supplied together.
 
 **Verification modes:**
-- `verify` (default) — full chain validation against `tls.ca_file` or system roots; add `tls.expected_fingerprint` to also pin the leaf cert.
+- `auto` (default) — with a `tls.ca_file`/`ca_pem`, same as `verify`. Otherwise a certificate that chains to the system roots is accepted (and never pinned, so renewals keep working); anything else — a self-signed server — is trusted on first use like `tofu`, and the pinned fingerprint is logged once.
+- `verify` — full chain validation against `tls.ca_file` or system roots; add `tls.expected_fingerprint` to also pin the leaf cert.
 - `tofu` — trust on first use; pins the server's leaf-cert SHA-256 to `$XDG_STATE_HOME/gmountie/known_hosts` on first connect, and refuses on any later mismatch.
 - `insecure` — skip verification; for local development only.
 
