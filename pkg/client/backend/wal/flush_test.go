@@ -1012,3 +1012,46 @@ var _ proto.RpcFs_ApplyClient = (*fakeApplyStream)(nil)
 
 // Silence unused import of grpc (used only through the interface).
 var _ = grpc.CallOption(nil)
+
+// TestStatsReportsPendingAndQuarantine: Stats (gmountie status) reports how
+// many writes wait for the server, since when, and how many were quarantined.
+func (s *FlushSuite) TestStatsReportsPendingAndQuarantine() {
+	s.Zero(s.coord.Stats().PendingOps)
+	s.True(s.coord.Stats().PendingSince.IsZero())
+
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "dir"})
+	before := time.Now()
+	s.Require().NoError(s.coord.RecordOp(Op{Kind: OpCreate, Path: "dir/a", Mode: 0o644}))
+	st := s.coord.Stats()
+	s.Equal(int64(1), st.PendingOps)
+	s.False(st.PendingSince.Before(before.Add(-time.Second)))
+
+	q, err := OpenQuarantine(filepath.Join(s.T().TempDir(), QuarantineFile))
+	s.Require().NoError(err)
+	s.Require().NoError(q.Add([]QuarantinedOp{{Reason: "refused", Op: Op{Kind: OpWrite, Path: "x"}}}))
+	s.coord.quarantine = q
+	s.Equal(1, s.coord.Stats().Quarantined)
+
+	s.stream.ack = &proto.ApplyAck{Watermark: s.log.LastSeq()}
+	s.Require().NoError(s.coord.Flush(context.Background(), s.log.LastSeq()))
+	st = s.coord.Stats()
+	s.Zero(st.PendingOps)
+	s.True(st.PendingSince.IsZero(), "nothing pending: no age")
+}
+
+// TestNoteFlushResultWarnsOnStallOnly: the stall warning needs 3 consecutive
+// failures and is rate-limited; a success resets the count.
+func (s *FlushSuite) TestNoteFlushResultWarnsOnStallOnly() {
+	now := time.Now()
+	var last time.Time
+	fail := errors.New("unavailable")
+	last = s.coord.noteFlushResult(fail, last, now)
+	last = s.coord.noteFlushResult(fail, last, now)
+	s.True(last.IsZero(), "two failures: no warning yet")
+	last = s.coord.noteFlushResult(fail, last, now)
+	s.Equal(now, last, "third consecutive failure warns")
+	s.Equal(now, s.coord.noteFlushResult(fail, last, now.Add(time.Minute)), "rate-limited")
+	s.Equal(int64(4), s.coord.Stats().FlushFailures)
+	s.coord.noteFlushResult(nil, last, now)
+	s.Zero(s.coord.Stats().FlushFailures, "success resets")
+}

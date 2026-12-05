@@ -119,7 +119,8 @@ func (s *StatusSuite) TestHeartbeatWritesHealthAndStops() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMountHeartbeat(mountState{Mountpoint: "/mnt/hb", Volume: "v", PID: 7}, healthy.Load, stop)
+		runMountHeartbeat(mountState{Mountpoint: "/mnt/hb", Volume: "v", PID: 7}, healthy.Load,
+			func() *walSummary { return &walSummary{PendingOps: 3, PendingBytes: 4096} }, stop)
 	}()
 
 	// Let a few beats land, then flip health and confirm it propagates.
@@ -133,5 +134,28 @@ func (s *StatusSuite) TestHeartbeatWritesHealthAndStops() {
 	s.Require().NoError(err)
 	s.Require().True(ok)
 	s.False(st.Healthy, "heartbeat must reflect the latest session health")
+	s.Require().NotNil(st.WAL, "the heartbeat publishes the write-cache state")
+	s.Equal(int64(3), st.WAL.PendingOps)
 	s.False(st.HeartbeatAt.IsZero(), "heartbeat must stamp the record")
+}
+
+// TestRenderShowsCacheWritesAndLogs: status shows the cache, the write-cache
+// state (pending/age, failing flush, quarantine) and a daemon's log path.
+func (s *StatusSuite) TestRenderShowsCacheWritesAndLogs() {
+	now := time.Now()
+	var buf bytes.Buffer
+	renderMountStates(&buf, []mountState{
+		{Mountpoint: "/mnt/a", Volume: "a", Cache: true, LogPath: "/state/logs/mount-mnt_a.log",
+			WAL: &walSummary{PendingOps: 12, PendingBytes: 3_400_000, PendingSince: now.Add(-2 * time.Minute),
+				FlushFailures: 4, Quarantined: 2}},
+		{Mountpoint: "/mnt/b", Volume: "b", WAL: &walSummary{}},
+		{Mountpoint: "/mnt/c", Volume: "c"},
+	})
+	out := buf.String()
+	s.Contains(out, "12 pending (3.4 MB, 2m0s)")
+	s.Contains(out, "flush failing ×4")
+	s.Contains(out, "2 quarantined")
+	s.Contains(out, "synced")
+	s.Contains(out, "direct")
+	s.Contains(out, "/state/logs/mount-mnt_a.log")
 }

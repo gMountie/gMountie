@@ -1,8 +1,12 @@
 package transport
 
 import (
+	"go.uber.org/zap"
+
 	"context"
 	"time"
+
+	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
@@ -80,6 +84,9 @@ var _ retryClient = (grpcclient.Client)(nil)
 // (Create-fallback recovery), only classIdempotentRead keeps retrying — fd-ops
 // and path-mutations stop because their fd is dead / the new idempotency cache
 // is empty.
+// retryStallWarnAfter: a retry still running after this long is logged.
+const retryStallWarnAfter = 10 * time.Second
+
 func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opClass, perAttempt time.Duration, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	window := c.RetryWindow()
@@ -88,6 +95,8 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 	deadline := time.Now().Add(window)
 	backoff := retryInitialDelay
 	ambiguous := false // some attempt may have executed server-side
+	start := time.Now()
+	warned := false // the "still retrying" warning was logged
 
 	for {
 		// Per-attempt ctx: carries fuseCtx values, own deadline, NOT cancelled
@@ -100,6 +109,10 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		cancel()
 
 		if err == nil {
+			if warned {
+				log.Log.Info("server answering again; operation recovered",
+					zap.String("op", op), zap.Duration("after", time.Since(start).Round(time.Second)))
+			}
 			return res, nil
 		}
 		if !isRetryableGrpcError(err) {
@@ -123,7 +136,18 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			if warned {
+				log.Log.Warn("server still not answering; giving up (the operation fails with an I/O error)",
+					zap.String("op", op), zap.Duration("retried_for", time.Since(start).Round(time.Second)), zap.Error(err))
+			}
 			return zero, err // window exhausted
+		}
+		// A long silent stall looked like a hung filesystem: say what is
+		// going on once the retry has run for a while.
+		if !warned && time.Since(start) >= retryStallWarnAfter {
+			warned = true
+			log.Log.Warn("server not answering; retrying (the application waits meanwhile)",
+				zap.String("op", op), zap.Duration("retry_window", window), zap.Error(err))
 		}
 		sleep := backoff
 		if sleep > remaining {

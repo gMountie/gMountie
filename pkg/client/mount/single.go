@@ -47,6 +47,9 @@ type SingleVolumeMounter interface {
 	// then releases that volume's client-side state. It lets a foreground
 	// mount notice an external unmount and exit instead of blocking forever.
 	Wait(volume string)
+	// WALStats reports the named volume's write-cache state (false when write
+	// caching is off for it).
+	WALStats(volume string) (wal.Stats, bool)
 	Mounter
 }
 
@@ -75,6 +78,8 @@ type SingleVolumeMounterImpl struct {
 	// and exited mid-flush, and the deferred writes were left behind (found
 	// dogfooding: the tail of a tar extract missing on the server).
 	releases *xsync.MapOf[string, *releaseState]
+	// coords holds each write-caching volume's WAL coordinator (for WALStats).
+	coords *xsync.MapOf[string, *wal.Coordinator]
 }
 
 // releaseState makes one volume's release happen once; every caller waits
@@ -110,6 +115,7 @@ func NewSingleVolumeMounter(client grpcclient.Client, fuseCfg *config.FUSEConfig
 		persists:   xsync.NewMapOf[string, *persist.Persist](),
 		backends:   xsync.NewMapOf[string, backend.FileSystemBackend](),
 		releases:   xsync.NewMapOf[string, *releaseState](),
+		coords:     xsync.NewMapOf[string, *wal.Coordinator](),
 	}
 }
 
@@ -414,6 +420,9 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	}
 	m.mounts.Store(volume, handle)
 	m.mountPaths.Store(volume, mountPath)
+	if coord != nil && m.coords != nil {
+		m.coords.Store(volume, coord)
+	}
 
 	// Start the recall goroutine and WAL interval flusher only AFTER the FUSE
 	// mount succeeds. Goroutines started before this point would leak on mount
@@ -637,9 +646,25 @@ func (m *SingleVolumeMounterImpl) releaseVolume(volume string) error {
 	return rs.err
 }
 
+// WALStats reports volume's write-cache state; false when write caching is
+// off (or the volume is not mounted).
+func (m *SingleVolumeMounterImpl) WALStats(volume string) (wal.Stats, bool) {
+	if m.coords == nil {
+		return wal.Stats{}, false
+	}
+	c, ok := m.coords.Load(volume)
+	if !ok {
+		return wal.Stats{}, false
+	}
+	return c.Stats(), true
+}
+
 func (m *SingleVolumeMounterImpl) doRelease(volume string) error {
 	m.mounts.Delete(volume)
 	m.mountPaths.Delete(volume)
+	if m.coords != nil {
+		m.coords.Delete(volume)
+	}
 	var err error
 	if be, ok := m.backends.LoadAndDelete(volume); ok {
 		err = be.Close()

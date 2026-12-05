@@ -34,6 +34,21 @@ type mountState struct {
 	// predates heartbeating (treated as healthy/unknown). See mountStatus.
 	Healthy     bool      `json:"healthy,omitempty"`
 	HeartbeatAt time.Time `json:"heartbeat_at,omitempty"`
+	// Cache reports whether the client cache is on; WAL is the write cache's
+	// state (nil when write caching is off). LogPath is where a --daemon
+	// mount logs ("" for a foreground mount: its terminal).
+	Cache   bool        `json:"cache,omitempty"`
+	WAL     *walSummary `json:"wal,omitempty"`
+	LogPath string      `json:"log_path,omitempty"`
+}
+
+// walSummary is the write-cache state a mount publishes for `gmountie status`.
+type walSummary struct {
+	PendingOps    int64     `json:"pending_ops"`
+	PendingBytes  int64     `json:"pending_bytes"`
+	PendingSince  time.Time `json:"pending_since,omitempty"`
+	FlushFailures int64     `json:"flush_failures,omitempty"`
+	Quarantined   int       `json:"quarantined,omitempty"`
 }
 
 // mountHeartbeatInterval is how often the running mount refreshes its record's

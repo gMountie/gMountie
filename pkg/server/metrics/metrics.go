@@ -78,6 +78,25 @@ type Metrics struct {
 	// failures (system/static modes) per volume, mode, and reason. A getent/id
 	// outage silently denies every mapped user without this signal.
 	IdentityResolveFailures *prometheus.CounterVec
+
+	// FsErrors counts filesystem errors returned IN-BAND (gRPC OK, a non-OK
+	// FsError status in the reply), per volume, op and errno. ENOSPC / EIO /
+	// EROFS on the server's disk used to be invisible: rpc_errors_total only
+	// sees gRPC failures and the finish-call log line is debug for OK calls.
+	FsErrors *prometheus.CounterVec
+	// DelegationFences counts gens revoked, per reason (handoff,
+	// unreachable_holder, reclaim_timeout, dormant_ttl, released, untagged):
+	// each one makes its holder's un-flushed writes land in quarantine.
+	DelegationFences *prometheus.CounterVec
+	// DelegationRecallFailures counts recalls that failed (timeout, send
+	// error, holder abort) — the contender got EAGAIN.
+	DelegationRecallFailures prometheus.Counter
+	// DelegationGrantsDormant is the number of grants whose holder is gone
+	// (session reaped / server restarted) and has not reclaimed them yet.
+	DelegationGrantsDormant prometheus.Gauge
+	// WalAppliesFenced counts Apply streams halted because an op carried a
+	// revoked (fenced) gen, per volume.
+	WalAppliesFenced *prometheus.CounterVec
 }
 
 // NewMetrics constructs the set of server collectors. They are NOT
@@ -161,6 +180,26 @@ func NewMetrics() *Metrics {
 			Name: "gmountie_server_identity_resolve_failures_total",
 			Help: "Count of identity-mapping resolution failures, per volume, mode, and reason.",
 		}, []string{"volume", "mode", "reason"}),
+		FsErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gmountie_server_fs_errors_total",
+			Help: "Filesystem errors returned to clients in-band (non-OK FsError in a successful RPC), per volume, op and errno.",
+		}, []string{"volume", "op", "errno"}),
+		DelegationFences: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gmountie_delegation_fences_total",
+			Help: "Write-caching delegation gens revoked (holder fenced), per reason.",
+		}, []string{"reason"}),
+		DelegationRecallFailures: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "gmountie_delegation_recall_failures_total",
+			Help: "Recalls of a write-caching delegation that failed (the contender was told to retry).",
+		}),
+		DelegationGrantsDormant: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gmountie_delegation_grants_dormant",
+			Help: "Write-caching grants whose holder is gone and has not reclaimed them yet.",
+		}),
+		WalAppliesFenced: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gmountie_wal_applies_fenced_total",
+			Help: "WAL Apply streams halted because an op carried a fenced (revoked) delegation gen, per volume.",
+		}, []string{"volume"}),
 	}
 }
 
@@ -172,6 +211,8 @@ func (m *Metrics) MustRegister(r prometheus.Registerer) {
 		m.SubscribeEventsEmitted, m.SubscribeSubscribers, m.SubscribeDroppedSlow,
 		m.DelegationGrantsActive, m.DelegationRecalls, m.DelegationCooldownTrips,
 		m.ConfinementDenials, m.AuthzDenials, m.IdentityResolveFailures,
+		m.FsErrors, m.DelegationFences, m.DelegationRecallFailures, m.DelegationGrantsDormant,
+		m.WalAppliesFenced,
 	)
 }
 
@@ -185,6 +226,8 @@ func (m *Metrics) Register(r prometheus.Registerer) error {
 		m.SubscribeEventsEmitted, m.SubscribeSubscribers, m.SubscribeDroppedSlow,
 		m.DelegationGrantsActive, m.DelegationRecalls, m.DelegationCooldownTrips,
 		m.ConfinementDenials, m.AuthzDenials, m.IdentityResolveFailures,
+		m.FsErrors, m.DelegationFences, m.DelegationRecallFailures, m.DelegationGrantsDormant,
+		m.WalAppliesFenced,
 	}
 	for _, c := range all {
 		if err := r.Register(c); err != nil {
@@ -223,6 +266,12 @@ func (m *Metrics) Register(r prometheus.Registerer) error {
 					m.AuthzDenials = existing
 				case prometheus.Collector(m.IdentityResolveFailures):
 					m.IdentityResolveFailures = existing
+				case prometheus.Collector(m.FsErrors):
+					m.FsErrors = existing
+				case prometheus.Collector(m.DelegationFences):
+					m.DelegationFences = existing
+				case prometheus.Collector(m.WalAppliesFenced):
+					m.WalAppliesFenced = existing
 				}
 			case *prometheus.HistogramVec:
 				m.RequestDuration = existing
@@ -239,6 +288,8 @@ func (m *Metrics) Register(r prometheus.Registerer) error {
 					m.TLSLastReloadUnixtime = existing
 				case prometheus.Collector(m.DelegationGrantsActive):
 					m.DelegationGrantsActive = existing
+				case prometheus.Collector(m.DelegationGrantsDormant):
+					m.DelegationGrantsDormant = existing
 				}
 			case prometheus.Counter:
 				switch c {
@@ -248,6 +299,8 @@ func (m *Metrics) Register(r prometheus.Registerer) error {
 					m.DelegationRecalls = existing
 				case prometheus.Collector(m.DelegationCooldownTrips):
 					m.DelegationCooldownTrips = existing
+				case prometheus.Collector(m.DelegationRecallFailures):
+					m.DelegationRecallFailures = existing
 				}
 			}
 		}
@@ -354,6 +407,25 @@ func (m *Metrics) DelegationRecallInc() { m.DelegationRecalls.Inc() }
 
 // DelegationCooldownTripInc bumps the cooldown-trips counter.
 func (m *Metrics) DelegationCooldownTripInc() { m.DelegationCooldownTrips.Inc() }
+
+// FsErrorInc counts an in-band filesystem error.
+func (m *Metrics) FsErrorInc(volume, op, errno string) {
+	m.FsErrors.WithLabelValues(m.vol(volume), op, errno).Inc()
+}
+
+// DelegationFenceInc counts a revoked gen, by reason.
+func (m *Metrics) DelegationFenceInc(reason string) { m.DelegationFences.WithLabelValues(reason).Inc() }
+
+// DelegationRecallFailureInc counts a failed recall.
+func (m *Metrics) DelegationRecallFailureInc() { m.DelegationRecallFailures.Inc() }
+
+// DelegationGrantsDormantSet sets the dormant-grants gauge.
+func (m *Metrics) DelegationGrantsDormantSet(n int) { m.DelegationGrantsDormant.Set(float64(n)) }
+
+// WalApplyFencedInc counts an Apply stream halted by a fenced gen.
+func (m *Metrics) WalApplyFencedInc(volume string) {
+	m.WalAppliesFenced.WithLabelValues(m.vol(volume)).Inc()
+}
 
 // ConfinementDenialInc bumps the confinement-denial counter for the given
 // volume and op (a RESOLVE_BENEATH path-escape rejection).

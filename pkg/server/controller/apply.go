@@ -225,6 +225,9 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		if opGen := op.Gen; opGen > 0 && isRevokedGen(opGen, revokedGens) {
 			log.Log.Info("wal apply: op carries a fenced delegation gen; halting the stream (the client quarantines the rest)",
 				zap.String("volume", wmKey.Volume), zap.Uint64("seq", seq), zap.Uint64("gen", opGen))
+			if r.metrics != nil {
+				r.metrics.WalApplyFencedInc(wmKey.Volume)
+			}
 			return sendAck(seq, proto.FsError_FS_ESTALE)
 		}
 

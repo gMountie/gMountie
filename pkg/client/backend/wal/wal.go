@@ -82,6 +82,13 @@ type Coordinator struct {
 	log     *BboltLog
 	overlay *Overlay
 
+	// pendingSince is when the log last went from empty to non-empty (unix
+	// nanos; 0 = nothing pending seen yet): how long writes have been waiting
+	// for the server, for `gmountie status` and the stall warning.
+	pendingSince atomic.Int64
+	// flushFailures counts consecutive failed interval flushes.
+	flushFailures atomic.Int64
+
 	// cfg holds the optional flush configuration set via functional options.
 	cfg flushConfig
 
@@ -246,6 +253,35 @@ func (c *Coordinator) Drain(
 	}
 }
 
+// Stats is a snapshot of the write cache's state for `gmountie status`.
+type Stats struct {
+	PendingOps   int64
+	PendingBytes int64
+	// PendingSince is when writes started waiting for the server (zero when
+	// nothing is pending).
+	PendingSince time.Time
+	// FlushFailures counts consecutive failed background flushes.
+	FlushFailures int64
+	// Quarantined counts writes the server refused (see `gmountie wal status`).
+	Quarantined int
+}
+
+// Stats returns the current write-cache state.
+func (c *Coordinator) Stats() Stats {
+	st := Stats{
+		PendingOps:    c.log.PendingOps(),
+		PendingBytes:  c.log.PendingBytes(),
+		FlushFailures: c.flushFailures.Load(),
+		Quarantined:   c.quarantine.Len(),
+	}
+	if st.PendingOps == 0 {
+		c.pendingSince.Store(0)
+	} else if ns := c.pendingSince.Load(); ns != 0 {
+		st.PendingSince = time.Unix(0, ns)
+	}
+	return st
+}
+
 // BeforeWire implements transport.WireGate: a handle is about to stream bytes
 // for path straight to the server (a big write, a coalescer overflow or
 // drain). When the WAL holds pending ops for path, they are applied first —
@@ -313,6 +349,7 @@ func (c *Coordinator) RecordOp(op Op) error {
 		return errors.Wrap(err, "wal RecordOp")
 	}
 	c.overlay.Apply(op)
+	c.pendingSince.CompareAndSwap(0, time.Now().UnixNano())
 	return nil
 }
 

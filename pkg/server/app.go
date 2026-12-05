@@ -637,8 +637,11 @@ type delegationMetricsAdapter struct{ m *metrics.Metrics }
 func (a *delegationMetricsAdapter) GrantsActiveSet(n int) {
 	a.m.DelegationGrantsActive.Set(float64(n))
 }
-func (a *delegationMetricsAdapter) RecallInc()       { a.m.DelegationRecallInc() }
-func (a *delegationMetricsAdapter) CooldownTripInc() { a.m.DelegationCooldownTripInc() }
+func (a *delegationMetricsAdapter) RecallInc()             { a.m.DelegationRecallInc() }
+func (a *delegationMetricsAdapter) CooldownTripInc()       { a.m.DelegationCooldownTripInc() }
+func (a *delegationMetricsAdapter) FenceInc(reason string) { a.m.DelegationFenceInc(reason) }
+func (a *delegationMetricsAdapter) RecallFailureInc()      { a.m.DelegationRecallFailureInc() }
+func (a *delegationMetricsAdapter) GrantsDormantSet(n int) { a.m.DelegationGrantsDormantSet(n) }
 
 // warnIfIdentityEnforcementUnprivileged emits a loud startup warning when the
 // server is running unprivileged on Linux. The per-request identity-bound

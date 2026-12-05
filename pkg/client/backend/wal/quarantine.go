@@ -32,6 +32,7 @@ type Quarantine struct {
 	path  string
 	mu    sync.Mutex
 	roots []string
+	count int // quarantined ops on record
 }
 
 // OpenQuarantine loads (or starts) the quarantine at path.
@@ -44,7 +45,18 @@ func OpenQuarantine(path string) (*Quarantine, error) {
 	for _, e := range entries {
 		q.addRootsLocked(e.Op)
 	}
+	q.count = len(entries)
 	return q, nil
+}
+
+// Len returns how many quarantined ops are on record.
+func (q *Quarantine) Len() int {
+	if q == nil {
+		return 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.count
 }
 
 func (q *Quarantine) addRootsLocked(op Op) {
@@ -98,6 +110,7 @@ func (q *Quarantine) Add(entries []QuarantinedOp) error {
 	for _, e := range entries {
 		q.addRootsLocked(e.Op)
 	}
+	q.count += len(entries)
 	return nil
 }
 

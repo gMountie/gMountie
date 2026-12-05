@@ -729,6 +729,7 @@ func (c *Coordinator) StartIntervalFlusher(d time.Duration) {
 	go func() {
 		defer c.flusherWg.Done()
 		defer t.Stop()
+		var lastStallWarn time.Time
 		for {
 			select {
 			case <-c.flushStop:
@@ -739,11 +740,43 @@ func (c *Coordinator) StartIntervalFlusher(d time.Duration) {
 				}
 				log.Log.Debug("wal interval flusher: tick", zap.Int64("pending_ops", c.log.PendingOps()), zap.Uint64("max_seq", c.log.LastSeq()))
 				ctx, cancel := c.flushCtx()
-				_ = c.Flush(ctx, c.log.LastSeq())
+				err := c.Flush(ctx, c.log.LastSeq())
 				cancel()
+				lastStallWarn = c.noteFlushResult(err, lastStallWarn, time.Now())
 			}
 		}
 	}()
+}
+
+// flushStallWarnEvery rate-limits the stalled-flush warning.
+const flushStallWarnEvery = 5 * time.Minute
+
+// noteFlushResult tracks consecutive background-flush failures and warns —
+// at most every flushStallWarnEvery — while writes are stuck waiting for the
+// server. A failing flush used to be silent at info level: the writes sat in
+// wal.db (safe, but not on the server) with nothing visible. Returns the time
+// of the last warning.
+func (c *Coordinator) noteFlushResult(err error, lastWarn, now time.Time) time.Time {
+	if err == nil {
+		if n := c.flushFailures.Swap(0); n >= 3 {
+			log.Log.Info("wal: background flush recovered", zap.Int64("failed_attempts", n))
+		}
+		return lastWarn
+	}
+	n := c.flushFailures.Add(1)
+	if n < 3 || now.Sub(lastWarn) < flushStallWarnEvery {
+		return lastWarn
+	}
+	st := c.Stats()
+	fields := []zap.Field{
+		zap.Int64("failed_attempts", n), zap.Int64("pending_ops", st.PendingOps),
+		zap.Int64("pending_bytes", st.PendingBytes), zap.Error(err),
+	}
+	if !st.PendingSince.IsZero() {
+		fields = append(fields, zap.Duration("pending_for", now.Sub(st.PendingSince).Round(time.Second)))
+	}
+	log.Log.Warn("wal: cached writes are not reaching the server (they are safe in the local write log and keep retrying)", fields...)
+	return now
 }
 
 // stopFlusher is called by Close to stop the interval goroutine and, if

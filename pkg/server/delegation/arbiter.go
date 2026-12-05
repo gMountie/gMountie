@@ -20,10 +20,24 @@ import (
 // delegation package stays free of a metrics import; the adapter at the
 // wiring site satisfies it structurally.
 type Metrics interface {
-	GrantsActiveSet(n int) // current count of held delegations
-	RecallInc()            // a successful recall RTT
-	CooldownTripInc()      // a root entered cooldown
+	GrantsActiveSet(n int)  // current count of held delegations
+	RecallInc()             // a successful recall RTT
+	CooldownTripInc()       // a root entered cooldown
+	FenceInc(reason string) // a gen was revoked (its holder fenced), by reason
+	RecallFailureInc()      // a recall failed; the contender retries (EAGAIN)
+	GrantsDormantSet(n int) // grants whose holder is gone and has not reclaimed
 }
+
+// Fence reasons (the reason label of FenceInc).
+const (
+	FenceHandoff        = "handoff"            // a recall handed the region to a contender
+	FenceUnreachable    = "unreachable_holder" // contended holder without a recall stream
+	FenceReclaimTimeout = "reclaim_timeout"    // dormant holder did not come back in reclaim_wait
+	FenceDormantTTL     = "dormant_ttl"        // uncontended dormant grant aged out
+	FenceReleased       = "released"           // the holder released its grants (clean unmount)
+	FenceUntagged       = "untagged"           // grant without a WAL identity lost its session
+	FenceAbsorbed       = "absorbed_identity"  // absorbed grant of another WAL identity
+)
 
 type Config struct {
 	Cooldown cooldownConfig
@@ -184,6 +198,7 @@ func NewArbiter(r Recaller, cfg Config, now func() time.Time, store watermark.St
 			zap.Duration("reclaim_wait", a.reclaimWait))
 	}
 	a.grantCount.Store(int64(a.table.size()))
+	a.mDormant()
 	return a
 }
 
@@ -214,13 +229,16 @@ func (a *Arbiter) FenceEpoch() uint64 { return a.fenceEpoch.Load() }
 // revokeGens durably revokes every gen of e (its own and the absorbed ones).
 // It stops at the first failure (the caller then keeps the entry: fail
 // closed); gens revoked before it stay revoked, which is safe.
-func (a *Arbiter) revokeGens(e entry) error {
+func (a *Arbiter) revokeGens(e entry, reason string) error {
 	key := watermark.Key{Identity: e.principal, Volume: e.volume, Epoch: e.epoch}
 	for _, g := range e.gens() {
 		if err := a.store.RevokeGen(key, g); err != nil {
 			return err
 		}
 		a.fenceEpoch.Add(1)
+		if a.metrics != nil {
+			a.metrics.FenceInc(reason)
+		}
 	}
 	return nil
 }
@@ -238,8 +256,8 @@ func (a *Arbiter) persistLocked(volume string) error {
 // fenceLocked revokes e's gen (durable) and drops it from the table and the
 // persisted table — the holder's later replay is fenced (ESTALE). Caller holds
 // a.mu. Returns the RevokeGen error (the entry is then kept: fail closed).
-func (a *Arbiter) fenceLocked(e entry, why string) error {
-	if err := a.revokeGens(e); err != nil {
+func (a *Arbiter) fenceLocked(e entry, reason, why string) error {
+	if err := a.revokeGens(e, reason); err != nil {
 		return err
 	}
 	a.table.release(e.volume, e.root)
@@ -288,7 +306,7 @@ func (a *Arbiter) ReleaseIdentity(principal, volume, epoch string) int {
 	}
 	n := 0
 	for _, e := range mine {
-		if err := a.revokeGens(e); err != nil {
+		if err := a.revokeGens(e, FenceReleased); err != nil {
 			log.Log.Error("delegation: revoking a released grant's gen failed; keeping it", zap.Error(err))
 			continue
 		}
@@ -315,7 +333,7 @@ func (a *Arbiter) sweepExpiredLocked(now time.Time) {
 	a.lastSweep = now
 	for _, e := range a.table.expiredDormant(now, a.dormantTTL) {
 		a.table.entries = append(a.table.entries, e) // fenceLocked releases it
-		if err := a.fenceLocked(e, "dormant TTL expired"); err != nil {
+		if err := a.fenceLocked(e, FenceDormantTTL, "dormant TTL expired"); err != nil {
 			log.Log.Error("delegation: fencing an expired dormant grant failed; keeping it", zap.Error(err))
 		}
 	}
@@ -336,6 +354,7 @@ func (a *Arbiter) Reclaim(owner, principal, volume, epoch string) int {
 	delete(a.firstSeen, owner)
 	n := a.table.rebind(principal, volume, epoch, owner)
 	if n > 0 {
+		a.mDormant()
 		log.Log.Info("delegation: grants reclaimed by their WAL identity",
 			zap.String("volume", volume), zap.String("principal", principal), zap.Int("grants", n))
 	}
@@ -347,6 +366,21 @@ func (a *Arbiter) mGrantsActive() {
 	if a.metrics != nil {
 		a.metrics.GrantsActiveSet(a.table.size())
 	}
+	a.mDormant()
+}
+
+// mDormant emits the dormant-grant count; nil-guarded. Caller holds a.mu.
+func (a *Arbiter) mDormant() {
+	if a.metrics == nil {
+		return
+	}
+	dormant := 0
+	for _, e := range a.table.entries {
+		if e.dormant() {
+			dormant++
+		}
+	}
+	a.metrics.GrantsDormantSet(dormant)
 }
 
 // mRecall emits a successful recall; nil-guarded.
@@ -442,7 +476,7 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 	// An absorbed grant of another WAL identity cannot ride along under this
 	// one's gen: fence it, or deny (restoring the table) if that fails.
 	for _, o := range orphans {
-		if err := a.revokeGens(o); err != nil {
+		if err := a.revokeGens(o, FenceAbsorbed); err != nil {
 			log.Log.Error("delegation: fencing an absorbed grant of another identity failed; denying the grant", zap.Error(err))
 			a.table.entries = before
 			a.grantCount.Store(int64(a.table.size()))
@@ -534,7 +568,7 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 				return a.OnMutationCtx(ctx, contender, volume, path) // re-arbitrate
 			}
 		}
-		err := a.fenceLocked(cov, "holder did not reclaim within reclaim_wait")
+		err := a.fenceLocked(cov, FenceReclaimTimeout, "holder did not reclaim within reclaim_wait")
 		a.mu.Unlock()
 		return err
 	}
@@ -606,6 +640,7 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 	if errors.Is(err, ErrNoStream) && hasEntry && revokedEntry.epoch != "" {
 		a.mu.Lock()
 		a.table.markDormant(volume, root, revokedEntry.gen, a.now())
+		a.mDormant()
 		delete(a.regions, rk)
 		close(rs.done)
 		a.mu.Unlock()
@@ -613,7 +648,8 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 			zap.String("volume", volume), zap.String("root", root), zap.Duration("reclaim_wait", a.reclaimWait))
 		return a.OnMutationCtx(ctx, contender, volume, path)
 	}
-	handoff := err == nil || errors.Is(err, ErrNoStream)
+	unreachable := errors.Is(err, ErrNoStream)
+	handoff := err == nil || unreachable
 	if errors.Is(err, ErrNoStream) {
 		log.Log.Warn("delegation: holder unreachable on contention; fencing its gen and handing off (its un-flushed WAL is discarded on replay)",
 			zap.String("owner", owner),
@@ -630,13 +666,20 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 		// contenders now unblocked) can never proceed before the fence is
 		// durable. If RevokeGen fails, fail the handoff closed: keep the entry,
 		// return the error.
-		if rErr := a.revokeGens(revokedEntry); rErr != nil {
+		reason := FenceHandoff
+		if unreachable {
+			reason = FenceUnreachable
+		}
+		if rErr := a.revokeGens(revokedEntry, reason); rErr != nil {
 			err = rErr
 			handoff = false
 		}
 	}
 
 	a.mu.Lock()
+	if !handoff && err != nil && a.metrics != nil {
+		a.metrics.RecallFailureInc()
+	}
 	if handoff {
 		a.table.release(volume, root)
 		if pErr := a.persistLocked(volume); pErr != nil {
@@ -675,13 +718,14 @@ func (a *Arbiter) ReleaseSession(sessionID string) {
 	delete(a.introduced, sessionID)
 	delete(a.firstSeen, sessionID)
 	detached := a.table.detachOwner(sessionID, a.now())
+	defer a.mDormant()
 	dormant := 0
 	for _, e := range detached {
 		if e.epoch != "" {
 			dormant++
 			continue
 		}
-		if err := a.fenceLocked(e, "untagged holder's session gone (no WAL identity to reclaim)"); err != nil {
+		if err := a.fenceLocked(e, FenceUntagged, "untagged holder's session gone (no WAL identity to reclaim)"); err != nil {
 			log.Log.Error("delegation: fencing an untagged grant failed; keeping it dormant", zap.Error(err))
 		}
 	}
