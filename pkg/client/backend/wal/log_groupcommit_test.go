@@ -1,0 +1,106 @@
+package wal
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/suite"
+	bolt "go.etcd.io/bbolt"
+)
+
+// GroupCommitSuite covers BboltLog's group commit: ops are seq-numbered and
+// visible at once, but reach the disk in batches.
+type GroupCommitSuite struct {
+	suite.Suite
+	path string
+}
+
+func TestGroupCommitSuite(t *testing.T) { suite.Run(t, new(GroupCommitSuite)) }
+
+func (s *GroupCommitSuite) SetupTest() { s.path = filepath.Join(s.T().TempDir(), "wal.db") }
+
+func (s *GroupCommitSuite) open() *BboltLog {
+	l, err := Open(s.path)
+	s.Require().NoError(err)
+	return l
+}
+
+// onDisk counts the ops committed to the bbolt file.
+func onDisk(l *BboltLog) int {
+	n := 0
+	_ = l.db.View(func(tx *bolt.Tx) error {
+		n = tx.Bucket(bucketOps).Stats().KeyN
+		return nil
+	})
+	return n
+}
+
+func (s *GroupCommitSuite) TestBufferedUntilBatchFills() {
+	l := s.open()
+	defer l.Close()
+	l.SetGroupCommit(time.Hour, 3, 1<<20)
+
+	for i := range 2 {
+		seq, err := l.Append(Op{Kind: OpMkdir, Path: "d" + string(rune('a'+i))})
+		s.Require().NoError(err)
+		s.Equal(uint64(i+1), seq, "seqs are assigned at Append")
+	}
+	s.Zero(onDisk(l), "two ops wait for the batch")
+	s.Equal(int64(2), l.PendingOps(), "but are pending already")
+
+	_, err := l.Append(Op{Kind: OpMkdir, Path: "dc"})
+	s.Require().NoError(err)
+	s.Equal(3, onDisk(l), "a full batch is committed in one transaction")
+}
+
+func (s *GroupCommitSuite) TestCommittedAfterDelay() {
+	l := s.open()
+	defer l.Close()
+	l.SetGroupCommit(20*time.Millisecond, 1000, 1<<20)
+	_, err := l.Append(Op{Kind: OpMkdir, Path: "a"})
+	s.Require().NoError(err)
+	s.Eventually(func() bool { return onDisk(l) == 1 }, time.Second, 5*time.Millisecond)
+}
+
+func (s *GroupCommitSuite) TestReadsSeeBufferedOps() {
+	l := s.open()
+	defer l.Close()
+	l.SetGroupCommit(time.Hour, 1000, 1<<20)
+	for _, p := range []string{"a", "b"} {
+		_, err := l.Append(Op{Kind: OpMkdir, Path: p})
+		s.Require().NoError(err)
+	}
+	ops, err := l.Replay(0)
+	s.Require().NoError(err)
+	s.Len(ops, 2, "a flush reads every op (Replay commits the batch first)")
+	s.Len(l.Prefix(2), 2)
+	s.Require().NoError(l.Truncate(1))
+	s.Equal(int64(1), l.PendingOps())
+}
+
+func (s *GroupCommitSuite) TestCloseCommitsAndSeqContinues() {
+	l := s.open()
+	l.SetGroupCommit(time.Hour, 1000, 1<<20)
+	for _, p := range []string{"a", "b", "c"} {
+		_, err := l.Append(Op{Kind: OpMkdir, Path: p})
+		s.Require().NoError(err)
+	}
+	s.Require().NoError(l.Truncate(3))
+	s.Require().NoError(l.Close())
+
+	l = s.open()
+	defer l.Close()
+	l.SetGroupCommit(time.Hour, 1000, 1<<20)
+	seq, err := l.Append(Op{Kind: OpMkdir, Path: "d"})
+	s.Require().NoError(err)
+	s.Equal(uint64(4), seq, "the seq space continues above a full truncate")
+	s.Require().NoError(l.Close())
+
+	l2 := s.open()
+	defer l2.Close()
+	ops, err := l2.Replay(0)
+	s.Require().NoError(err)
+	s.Require().Len(ops, 1, "Close committed the buffered op")
+	s.Equal("d", ops[0].Path)
+}

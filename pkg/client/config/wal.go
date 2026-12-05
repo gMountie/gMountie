@@ -22,6 +22,8 @@ const (
 	// DefaultWALFlushTimeout bounds a background flush and how long a write
 	// waits for room at the cap before failing (EIO).
 	DefaultWALFlushTimeout = 60 * time.Second
+	// DefaultWALCommitDelay is the WAL group-commit window.
+	DefaultWALCommitDelay = 50 * time.Millisecond
 )
 
 // WALConfig governs the client-side write-ahead-log / delegation feature.
@@ -40,6 +42,12 @@ type WALConfig struct {
 	// FlushTimeout bounds a background flush; a write that cannot get room
 	// under the caps within it fails with EIO (the server is not draining).
 	FlushTimeout time.Duration `mapstructure:"flush_timeout" validate:"gt=0"`
+	// CommitDelay is the WAL's group-commit window: deferred ops are written
+	// to the local log together (one fsync) at most this long after the first
+	// one, and always before an fsync, a flush to the server or an unmount.
+	// A client crash can lose up to this much of un-fsynced writes. 0 = one
+	// durable commit per op.
+	CommitDelay time.Duration `mapstructure:"commit_delay" validate:"gte=0"`
 }
 
 // defaultWALConfig returns a WALConfig seeded from the DefaultWAL* constants.
@@ -51,6 +59,7 @@ func defaultWALConfig() *WALConfig {
 		MaxPendingOps:   DefaultWALMaxPendingOps,
 		MaxPendingBytes: DefaultWALMaxPendingBytes,
 		FlushTimeout:    DefaultWALFlushTimeout,
+		CommitDelay:     DefaultWALCommitDelay,
 	}
 }
 
@@ -65,6 +74,7 @@ func NewWALConfig(v *viper.Viper) (*WALConfig, error) {
 	v.SetDefault("max_pending_ops", DefaultWALMaxPendingOps)
 	v.SetDefault("max_pending_bytes", DefaultWALMaxPendingBytes)
 	v.SetDefault("flush_timeout", DefaultWALFlushTimeout)
+	v.SetDefault("commit_delay", DefaultWALCommitDelay)
 	if err := v.UnmarshalExact(cfg); err != nil {
 		return nil, err
 	}
