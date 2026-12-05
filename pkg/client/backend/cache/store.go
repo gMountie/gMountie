@@ -63,6 +63,70 @@ type store struct {
 	// stale entry — with its persisted trust epoch — would be served as
 	// trusted indefinitely.
 	inval *invalGen
+
+	// groupOf, when set (the data store: key → file path), maintains groups:
+	// group → its keys in the memory tier, so removeGroup drops one file's
+	// chunks without scanning every cached entry (invalidatePath ran a full
+	// scan under the store lock on every unlink / truncate / push event).
+	groupOf func(key string) string
+	groups  map[string]map[string]struct{}
+}
+
+// setLocked stores e under key (caller holds s.mu for writing).
+func (s *store) setLocked(key string, e *entry) {
+	s.entries[key] = e
+	if s.groupOf == nil {
+		return
+	}
+	g := s.groupOf(key)
+	if s.groups == nil {
+		s.groups = map[string]map[string]struct{}{}
+	}
+	set := s.groups[g]
+	if set == nil {
+		set = map[string]struct{}{}
+		s.groups[g] = set
+	}
+	set[key] = struct{}{}
+}
+
+// delLocked deletes key (caller holds s.mu for writing).
+func (s *store) delLocked(key string) {
+	delete(s.entries, key)
+	if s.groupOf == nil {
+		return
+	}
+	g := s.groupOf(key)
+	if set := s.groups[g]; set != nil {
+		delete(set, key)
+		if len(set) == 0 {
+			delete(s.groups, g)
+		}
+	}
+}
+
+// removeGroup removes every memory-tier entry of group (see groupOf) and
+// forwards each to the Remover — removeMatching for one group, without the
+// scan. Falls back to nothing when the store has no grouping.
+func (s *store) removeGroup(group string) {
+	s.mu.Lock()
+	set := s.groups[group]
+	matched := make([]*entry, 0, len(set))
+	for k := range set {
+		if e, ok := s.entries[k]; ok {
+			matched = append(matched, e)
+		}
+	}
+	for _, e := range matched {
+		s.delLocked(e.key)
+	}
+	s.mu.Unlock()
+	for _, e := range matched {
+		s.acct.remove(e)
+		if s.remover != nil {
+			s.remover(e.key)
+		}
+	}
 }
 
 // persistJob is one deferred write-through enqueued by put when async
@@ -257,7 +321,7 @@ func (s *store) insertMem(key string, value any, size int) *entry {
 	e := &entry{key: key, value: value, size: size, remove: s.removeKey}
 	s.mu.Lock()
 	prior, hadPrior := s.entries[key]
-	s.entries[key] = e
+	s.setLocked(key, e)
 	s.mu.Unlock()
 	if hadPrior {
 		s.acct.remove(prior)
@@ -272,7 +336,7 @@ func (s *store) removeIfSame(key string, e *entry) {
 	s.mu.Lock()
 	cur, ok := s.entries[key]
 	if ok && cur == e {
-		delete(s.entries, key)
+		s.delLocked(key)
 	}
 	s.mu.Unlock()
 	if ok && cur == e {
@@ -350,7 +414,7 @@ func (s *store) remove(key string) {
 	s.mu.Lock()
 	e, ok := s.entries[key]
 	if ok {
-		delete(s.entries, key)
+		s.delLocked(key)
 	}
 	s.mu.Unlock()
 	if ok {
@@ -379,7 +443,7 @@ func (s *store) invalidateKey(key string, bump func()) {
 	s.mu.Lock()
 	e, ok := s.entries[key]
 	if ok {
-		delete(s.entries, key)
+		s.delLocked(key)
 	}
 	s.mu.Unlock()
 	if ok {
@@ -412,7 +476,7 @@ func (s *store) invalidateMatching(pred func(key string) bool, diskPrefix func()
 	for k, e := range s.entries {
 		if pred(k) {
 			matched = append(matched, e)
-			delete(s.entries, k)
+			s.delLocked(k)
 		}
 	}
 	s.mu.Unlock()
@@ -427,7 +491,7 @@ func (s *store) invalidateMatching(pred func(key string) bool, diskPrefix func()
 // contract from Sub-spec C).
 func (s *store) removeKey(key string) {
 	s.mu.Lock()
-	delete(s.entries, key)
+	s.delLocked(key)
 	s.mu.Unlock()
 }
 
@@ -440,7 +504,7 @@ func (s *store) removeMatching(pred func(key string) bool) {
 	for k, e := range s.entries {
 		if pred(k) {
 			matched = append(matched, e)
-			delete(s.entries, k)
+			s.delLocked(k)
 		}
 	}
 	s.mu.Unlock()

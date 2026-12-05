@@ -65,6 +65,7 @@ type chunkVal struct {
 func newDataCache(acct *accountant, chunkSizeBytes int, rec metrics.Recorder) *dataCache {
 	c := &dataCache{st: newStore(acct, "data", rec), chunkSizeBytes: chunkSizeBytes, rec: rec}
 	c.st.genOf = c.genOfKey
+	c.st.groupOf = chunkPathOf
 	return c
 }
 
@@ -194,10 +195,7 @@ func (c *dataCache) invalidatePath(path string) {
 	c.bumpGen(path)
 	clean := c.persistCleaner == nil || c.persistCleaner(path)
 	c.bumpGen(path)
-	prefix := path + "\x00"
-	c.st.removeMatching(func(k string) bool {
-		return strings.HasPrefix(k, prefix)
-	})
+	c.st.removeGroup(path) // the path's chunks via the per-path index, no scan
 	if clean {
 		// Prune the path's generation entry now that every tier is cleared:
 		// bounds the map under write/delete churn (the #118 shape). Sound
@@ -350,6 +348,7 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 	// the per-path generation.
 	c.st = newStoreWithPersist(acct, loader, nil, func(string) {}, "data", rec)
 	c.st.genOf = c.genOfKey
+	c.st.groupOf = chunkPathOf
 	c.st.onPersist = onPersist
 	// Chunk persist does a per-chunk fsync (persist.WriteChunk); run it on a
 	// background worker so the read path never blocks on disk. cachedBackend.Close
@@ -391,6 +390,14 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 		poisoned.Delete(path)
 	}
 	return c
+}
+
+// chunkPathOf is the data store's group key: a chunk key's file path.
+func chunkPathOf(key string) string {
+	if i := strings.IndexByte(key, 0); i >= 0 {
+		return key[:i]
+	}
+	return key
 }
 
 // parseChunkKey is the inverse of chunkKey: splits "path\x00idx" back

@@ -276,3 +276,29 @@ func (s *DataCacheTestSuite) TestInvalidateRangeDropsReaderOfStaleDisk() {
 	c.invalidateRange("/f", 0, 1)
 	s.Assert().Nil(c.get("/f", 0), "stale disk bytes read during the invalidation must not be served afterwards")
 }
+
+// TestInvalidatePathUsesPerPathIndex: invalidating one file drops exactly its
+// chunks via the per-path index (no scan), and the index never holds keys
+// the memory tier no longer has (eviction and removal keep it in step).
+func (s *DataCacheTestSuite) TestInvalidatePathUsesPerPathIndex() {
+	c := newDataCache(newAccountant(3*1024, 0), 1024, metrics.NopRecorder{})
+	c.put("/a", 0, make([]byte, 1024))
+	c.put("/a", 1, make([]byte, 1024))
+	c.put("/ab", 0, make([]byte, 1024)) // a prefix-sharing sibling
+	s.Len(c.st.groups["/a"], 2)
+
+	c.put("/b", 0, make([]byte, 1024)) // over the 3 KiB budget: evicts the LRU (/a#0)
+	c.st.mu.RLock()
+	for g, set := range c.st.groups {
+		for k := range set {
+			_, ok := c.st.entries[k]
+			s.True(ok, "index entry %q of %q must be in the memory tier", k, g)
+		}
+	}
+	c.st.mu.RUnlock()
+
+	c.invalidatePath("/a")
+	s.Nil(c.get("/a", 1))
+	s.NotNil(c.get("/ab", 0), "a sibling sharing the name prefix is untouched")
+	s.NotContains(c.st.groups, "/a", "an emptied group is dropped (no leak under churn)")
+}

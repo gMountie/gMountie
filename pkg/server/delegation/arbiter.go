@@ -435,21 +435,33 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 	if a.gate != nil && !a.gate(owner, volume) {
 		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
 	}
+	// Allocate a durable per-(identity,volume,epoch) gen BEFORE taking a.mu:
+	// NextGen is an fsync, and holding the arbiter lock across it stalled
+	// every arbitration (each mutating RPC of every client) behind the disk.
+	// A gen allocated for a request that is then denied is simply skipped —
+	// gens only need to be unique and increasing, never dense. On NextGen
+	// failure we deny (return RetryAfterMs) — never grant with gen=0, which is
+	// the "untagged / never fenced" sentinel and would reopen the false-fence
+	// hole.
+	// A cooling root is denied without allocating (cheap check first: a
+	// recall storm must not cost an fsync per denied request); the check is
+	// repeated under the lock below, where it is authoritative.
+	a.mu.Lock()
+	cooling := a.cooldown.cooling(volume, root, a.now())
+	a.mu.Unlock()
+	if cooling {
+		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
+	}
+	fenceKey := watermark.Key{Identity: principal, Volume: volume, Epoch: epoch}
+	gen, genErr := a.store.NextGen(fenceKey)
+	if genErr != nil {
+		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
 	a.cooldown.sweep(now)
 	if a.cooldown.cooling(volume, root, now) {
-		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
-	}
-	// Allocate a durable per-(identity,volume) gen BEFORE inserting into the
-	// table.  NextGen is a durable fsync under the lock, which is acceptable
-	// because grants already serialize on a.mu.  On NextGen failure we deny
-	// (return RetryAfterMs) — never grant with gen=0, which is the "untagged /
-	// never fenced" sentinel and would reopen the false-fence hole.
-	fenceKey := watermark.Key{Identity: principal, Volume: volume, Epoch: epoch}
-	gen, genErr := a.store.NextGen(fenceKey)
-	if genErr != nil {
 		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
 	}
 	// Pessimistic floor: publish "a grant may exist" BEFORE the table insert.
