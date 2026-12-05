@@ -39,6 +39,12 @@ const mappingModeSquash = "squash"
 // when no explicit Fsync or recall-flush has triggered an earlier flush.
 const walFlushInterval = 30 * time.Second
 
+// Group-commit batch bounds (see wal.BboltLog.SetGroupCommit).
+const (
+	walGroupCommitOps   = 256
+	walGroupCommitBytes = 4 << 20
+)
+
 // SingleVolumeMounter is the interface for the mounter that supports a single volume
 type SingleVolumeMounter interface {
 	Mount(volumeName, path string) error
@@ -228,6 +234,10 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 			if werr != nil {
 				return errors.Wrap(werr, "open wal log")
 			}
+			// Group commit: deferred ops reach wal.db in batches (one fsync per
+			// batch, always before a flush/fsync/unmount) instead of one durable
+			// transaction each.
+			walLog.SetGroupCommit(m.wal.CommitDelay, walGroupCommitOps, walGroupCommitBytes)
 			// Hand the wal.db's stable epoch to the delegation Manager so every
 			// piggybacked DelegationRequest carries it — the server keys the
 			// delegation gen + dedup watermark per (identity, volume, wal-epoch),

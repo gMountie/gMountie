@@ -425,6 +425,7 @@ cache:
 | max_pending_ops | int | 10000 | Cap on deferred operations not yet flushed to the server (`0` = unbounded). At the cap a write waits for a flush. |
 | max_pending_bytes | int | 67108864 | Cap on the write payload held by deferred operations (64 MiB; `0` = unbounded). |
 | flush_timeout | duration | 60s | Bounds every background flush. A write that cannot get room under the caps within it fails with `EIO` — the server is not draining the log — rather than growing memory without bound. |
+| commit_delay | duration | 50ms | Group-commit window of the local write log: deferred operations are written to `wal.db` together (one fsync) at most this long after the first, and always before an `fsync`, a flush to the server or an unmount. A client crash can lose up to this much of writes nobody fsynced. `0` = one durable commit per operation (a 3000-file `tar x` at 40 ms RTT: 83 s with `0`, 4.5 s with the default). |
 
 **Experimental — leave it off.** Known issues remain around long
 disconnects, server restarts and multiple writers (see the

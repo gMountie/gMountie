@@ -681,7 +681,7 @@ the same fail-closed barrier).
 |---|---|---|
 | `fsync`/`fdatasync` | Durable before return, always | Durable before return, always — genuinely true now for transport-backed handles with a pending WAL tail too, not only synthetic handles (§7.5) |
 | Remote contention | Recall flushes → coherent, no loss | Recall flushes WAL prefix → coherent, no loss |
-| Client process dies, machine lives | No deferred data; close already durable | The next mount replays wal.db (bounded batches) and reclaims its grants (same gen); server-side dedup skips what already landed → zero loss |
+| Client process dies, machine lives | No deferred data; close already durable | The next mount replays wal.db (bounded batches) and reclaims its grants (same gen); server-side dedup skips what already landed. wal.db is group-committed (`wal.commit_delay`, default 50 ms; always before an fsync, a flush or an unmount), so at most the last window of un-fsynced writes is lost — a suffix, never a hole |
 | Client cut off / asleep, nobody else writes | No deferred data; no loss | Grant stays dormant (up to `dormant_ttl`, 7 d); on return the client reclaims it and flushes → zero loss |
 | Client cut off, another client writes the region | No deferred data; no loss | The newcomer waits `reclaim_wait` (30 s) for a reclaim, then fences the absent holder: the holder's un-flushed ops are not applied — they are quarantined (`gmountie wal status`), never a silent overwrite of the newer data |
 | Server restart (graceful or crash) | No deferred data; no loss | Grant table persisted; holders reclaim on reconnect (hello) → zero loss |

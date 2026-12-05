@@ -129,6 +129,107 @@ type BboltLog struct {
 	sizes   map[uint64]int // seq → write payload bytes, for ops still in the log
 	bytes   int64
 	lastSeq uint64 // highest seq ever appended
+
+	// Group commit (SetGroupCommit). Appended ops wait in buf — already
+	// seq-numbered — and are committed together in one bbolt transaction (one
+	// fsync) when the batch fills or commitDelay after its first op, and
+	// always before any read of the log (Replay/Prefix/Truncate/Delete/Close),
+	// i.e. before every flush, fsync, recall and unmount. A per-op durable
+	// commit cost ~12 fsyncs per small file (a tar extract spent most of its
+	// time in fdatasync). Trade-off: a client crash loses the last
+	// commitDelay of un-fsynced writes (a suffix — never a hole).
+	bufMu       sync.Mutex
+	buf         []Op
+	bufBytes    int
+	nextSeq     uint64 // next seq to assign (buffered mode)
+	commitDelay time.Duration
+	commitOps   int
+	commitBytes int
+	timer       *time.Timer
+	commitErr   error // sticky: a failed commit (ops stay buffered)
+}
+
+// SetGroupCommit enables group commit: appends are committed together when
+// maxOps ops or maxBytes payload bytes are buffered, or delay after the first
+// buffered op. delay <= 0 restores one durable commit per Append.
+func (l *BboltLog) SetGroupCommit(delay time.Duration, maxOps, maxBytes int) {
+	l.bufMu.Lock()
+	defer l.bufMu.Unlock()
+	l.commitDelay, l.commitOps, l.commitBytes = delay, maxOps, maxBytes
+}
+
+// Sync commits every buffered op durably. A no-op without group commit.
+func (l *BboltLog) Sync() error {
+	l.bufMu.Lock()
+	defer l.bufMu.Unlock()
+	return l.commitLocked()
+}
+
+// commitLocked writes the buffered ops in one transaction (caller holds
+// bufMu). On failure the ops stay buffered and the error is sticky.
+func (l *BboltLog) commitLocked() error {
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+	if len(l.buf) == 0 {
+		return l.commitErr
+	}
+	err := l.db.Update(func(tx *bolt.Tx) error {
+		ob := tx.Bucket(bucketOps)
+		for _, op := range l.buf {
+			v, err := json.Marshal(op)
+			if err != nil {
+				return errors.Wrap(err, "marshal op")
+			}
+			if err := ob.Put(seqKey(op.Seq), v); err != nil {
+				return err
+			}
+		}
+		return storeHiSeq(tx.Bucket(bucketMeta), l.buf[len(l.buf)-1].Seq)
+	})
+	if err != nil {
+		l.commitErr = errors.Wrap(err, "wal group commit")
+		log.Log.Error("wal: committing buffered ops failed; they stay buffered and new writes fail",
+			zap.Int("ops", len(l.buf)), zap.Error(err))
+		return l.commitErr
+	}
+	l.commitErr = nil
+	l.buf = l.buf[:0]
+	l.bufBytes = 0
+	return nil
+}
+
+// appendBuffered is Append under group commit.
+func (l *BboltLog) appendBuffered(op Op) (uint64, error) {
+	l.bufMu.Lock()
+	defer l.bufMu.Unlock()
+	if l.commitErr != nil {
+		// The log cannot reach its disk: refuse new writes (EIO to the app)
+		// rather than buffering without bound; retry the commit first.
+		if err := l.commitLocked(); err != nil {
+			return 0, err
+		}
+	}
+	op.Seq = l.nextSeq
+	l.nextSeq++
+	l.buf = append(l.buf, op)
+	l.bufBytes += len(op.Data)
+	l.statMu.Lock()
+	l.sizes[op.Seq] = len(op.Data)
+	l.bytes += int64(len(op.Data))
+	l.lastSeq = max(l.lastSeq, op.Seq)
+	l.statMu.Unlock()
+	if (l.commitOps > 0 && len(l.buf) >= l.commitOps) || (l.commitBytes > 0 && l.bufBytes >= l.commitBytes) {
+		// A failed commit is sticky and surfaces on the next Append/Sync;
+		// this op is assigned and buffered either way.
+		_ = l.commitLocked()
+		return op.Seq, nil
+	}
+	if l.timer == nil {
+		l.timer = time.AfterFunc(l.commitDelay, func() { _ = l.Sync() })
+	}
+	return op.Seq, nil
 }
 
 // PendingOps is the number of ops in the log.
@@ -199,6 +300,15 @@ func Open(path string) (*BboltLog, error) {
 		l.bytes += int64(len(op.Data))
 		l.lastSeq = max(l.lastSeq, op.Seq)
 	}
+	// The next seq continues above both the last op and the persisted
+	// high-water (a full truncate must not restart the seq space).
+	if err := db.View(func(tx *bolt.Tx) error {
+		l.nextSeq = max(l.lastSeq, loadHiSeq(tx.Bucket(bucketMeta))) + 1
+		return nil
+	}); err != nil {
+		_ = db.Close()
+		return nil, errors.Wrap(err, "wal read hi_seq")
+	}
 	return l, nil
 }
 
@@ -208,6 +318,12 @@ func Open(path string) (*BboltLog, error) {
 // so bbolt's single-writer serialization guarantees gap-free monotone seqs
 // under concurrent callers without an additional mutex.
 func (l *BboltLog) Append(op Op) (uint64, error) {
+	l.bufMu.Lock()
+	grouped := l.commitDelay > 0
+	l.bufMu.Unlock()
+	if grouped {
+		return l.appendBuffered(op)
+	}
 	var assigned uint64
 	err := l.db.Update(func(tx *bolt.Tx) error {
 		ob := tx.Bucket(bucketOps)
@@ -247,6 +363,9 @@ func (l *BboltLog) Append(op Op) (uint64, error) {
 	l.bytes += int64(len(op.Data))
 	l.lastSeq = max(l.lastSeq, assigned)
 	l.statMu.Unlock()
+	l.bufMu.Lock()
+	l.nextSeq = max(l.nextSeq, assigned+1)
+	l.bufMu.Unlock()
 	return assigned, nil
 }
 
@@ -256,6 +375,9 @@ func (l *BboltLog) Append(op Op) (uint64, error) {
 // their payload is unrecoverable, and downstream ordered-halt will surface
 // any knock-on failure.
 func (l *BboltLog) Replay(fromSeq uint64) ([]Op, error) {
+	if err := l.Sync(); err != nil {
+		return nil, err
+	}
 	var out []Op
 	err := l.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bucketOps).Cursor()
@@ -295,6 +417,9 @@ func (l *BboltLog) Replay(fromSeq uint64) ([]Op, error) {
 // It does NOT reset the high-water seq, so reopening after a full truncate
 // continues the seq above the previous maximum.
 func (l *BboltLog) Truncate(throughSeq uint64) error {
+	if err := l.Sync(); err != nil {
+		return err
+	}
 	var deleted []uint64
 	err := l.db.Update(func(tx *bolt.Tx) error {
 		ob := tx.Bucket(bucketOps)
@@ -328,6 +453,9 @@ func (l *BboltLog) Delete(seqs []uint64) error {
 	if len(seqs) == 0 {
 		return nil
 	}
+	if err := l.Sync(); err != nil {
+		return err
+	}
 	err := l.db.Update(func(tx *bolt.Tx) error {
 		ob := tx.Bucket(bucketOps)
 		for _, seq := range seqs {
@@ -354,6 +482,7 @@ func (l *BboltLog) Delete(seqs []uint64) error {
 // Prefix returns all persisted ops with seq ≤ throughSeq, in ascending order.
 // Corrupt entries are skipped with a loud ERROR log; their payload is unrecoverable.
 func (l *BboltLog) Prefix(throughSeq uint64) []Op {
+	_ = l.Sync() // a failure is sticky and surfaces on the next Append/Replay
 	var out []Op
 	_ = l.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bucketOps).Cursor()
@@ -377,7 +506,11 @@ func (l *BboltLog) Prefix(throughSeq uint64) []Op {
 
 // Close closes the underlying bbolt database.
 func (l *BboltLog) Close() error {
-	return errors.Wrap(l.db.Close(), "close wal bbolt")
+	syncErr := l.Sync()
+	if err := l.db.Close(); err != nil {
+		return errors.Wrap(err, "close wal bbolt")
+	}
+	return syncErr
 }
 
 // seqKey encodes seq as a big-endian 8-byte key so bbolt iterates in seq order.
