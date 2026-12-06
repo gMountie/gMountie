@@ -2,6 +2,19 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.34.0-alpha.4] — 2026-12-07
+
+**Upgrade if you use write caching (`wal.enabled`) or run anything that fsyncs directories** (Postgres, SQLite, editors' atomic saves). No config or on-disk changes; one new RPC (`FsyncPath`), so the client and server must both be at this version for directory fsync and the write-caching fsync barrier.
+
+### Fixed
+
+- **With write caching, `fsync` now means "on the server's disk".** It flushed the write log and returned once the server had *applied* it, but the server never fsynced those writes, so a server crash right after a successful `fsync()` could lose the data. The server now fsyncs the file before `fsync` returns — also when a background flush had already sent the data.
+- **`fsync(2)` on a directory works.** It failed with "operation not supported" on Linux and silently did nothing on macOS. It now makes the directory durable on the server (after flushing any write-cached creates, renames and deletes inside it).
+
+### Releases
+
+- The docs site is now published as part of each release instead of a separate manual deploy.
+
 ## [v0.34.0-alpha.3] — 2026-12-06
 
 Docs site only — the binaries, server image and chart are functionally unchanged from v0.34.0-alpha.2.
