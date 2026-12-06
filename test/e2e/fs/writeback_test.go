@@ -32,11 +32,7 @@ func (s *WritebackSuite) SetupSuite() {
 	testAppCtx, err := utils.NewAppTestingContext(
 		utils.WithBasicAuth("test", "test"),
 		utils.WithRandomTestVolume(false),
-		utils.WithFUSEConfig(clientConfig.FUSEConfig{
-			MaxWriteBytes:  clientConfig.DefaultFUSEMaxWriteBytes,
-			MaxBackground:  64,
-			WritebackCache: true,
-		}),
+		utils.WithFUSE(func(c *clientConfig.FUSEConfig) { c.WritebackCache = true }),
 	)
 	if err != nil {
 		s.T().Fatal(err)
