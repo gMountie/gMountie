@@ -36,4 +36,16 @@ hasnt "$out" 'min_version: ' "no gateway: TLS floor untouched"
 out=$(render -f "$C/ci/identity-shared-claim-gateway-values.yaml" --set config.server.tls.min_version=1.3 --set podSecurityContext.fsGroup=2000)
 has "$out" 'min_version: "?1.3' "an explicit min_version wins"
 has "$out" 'fsGroup: 2000' "an explicit fsGroup wins"
+
+# Artifact Hub stamping (release.yml): the stamped chart must still lint and
+# carry the newest CHANGELOG section as structured changes.
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cp -r "$C" "$tmp/chart"
+latest=$(grep -m1 -oE '^## \[v[^]]+\]' CHANGELOG.md | sed -E 's/^## \[(.*)\]/\1/')
+scripts/chart-release-metadata.sh "$latest" "$tmp/chart"
+helm lint "$tmp/chart" >/dev/null
+meta=$(helm show chart "$tmp/chart")
+has "$meta" "image: ghcr.io/gmountie/gmountie-server:$latest" "artifacthub: release image annotated"
+has "$meta" 'artifacthub.io/changes: \|' "artifacthub: changes from the CHANGELOG section"
+has "$meta" '- kind: (added|changed|fixed|removed|deprecated|security)' "artifacthub: structured change kinds"
 echo "chart OK"

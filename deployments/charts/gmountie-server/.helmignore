@@ -22,3 +22,5 @@
 *.tmproj
 .vscode/
 ci/
+# Artifact Hub metadata, pushed separately (release.yml)
+artifacthub-repo.yml
