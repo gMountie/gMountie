@@ -96,7 +96,7 @@ type AppTestingContext struct {
 	walEnabled bool
 	// fuseCfg is the FUSE kernel-side tuning configuration. Defaulted
 	// to the package-level defaults in NewAppTestingContext;
-	// WithFUSEConfig overrides this before NewAppContext sees it.
+	// Production defaults; WithFUSE adjusts them before NewAppContext sees them.
 	fuseCfg *clientConfig.FUSEConfig
 	// serverAppCtxOpts holds extra AppContextOption values to forward to
 	// server.NewServerAppContext. Used by WAL e2e tests to inject an
