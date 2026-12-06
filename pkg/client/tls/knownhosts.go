@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/adrg/xdg"
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 )
 
 // KnownHosts is a simple "endpoint fingerprint" line-oriented file
@@ -25,7 +25,7 @@ type KnownHosts struct {
 func openKnownHosts(override string) (*KnownHosts, error) {
 	p := override
 	if p == "" {
-		p = filepath.Join(xdg.StateHome, "gmountie", "known_hosts")
+		p = filepath.Join(commonconfig.XDG().StateHome, "gmountie", "known_hosts")
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, fmt.Errorf("ensure known_hosts dir: %w", err)

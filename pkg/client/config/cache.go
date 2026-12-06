@@ -4,9 +4,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/adrg/xdg"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 )
 
 const (
@@ -57,7 +57,7 @@ const (
 
 // defaultCachePath returns the XDG-default cache directory.
 func defaultCachePath() string {
-	return filepath.Join(xdg.CacheHome, "gmountie")
+	return filepath.Join(commonconfig.XDG().CacheHome, "gmountie")
 }
 
 // CacheConfig governs the client-side cache. Sub-spec B introduced the

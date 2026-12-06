@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/adrg/xdg"
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 )
 
 // mountState is the on-disk record of one active gMountie mount. One JSON file
@@ -95,11 +95,10 @@ var processAlive = func(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// mountStateDir is $XDG_STATE_HOME/gmountie/mounts. Reload picks up an
-// $XDG_STATE_HOME set after package init (mirrors defaultVolumeDir / tests).
+// mountStateDir is $XDG_STATE_HOME/gmountie/mounts, re-read on each call
+// (an $XDG_STATE_HOME set after package init is picked up; see config.XDG).
 func mountStateDir() string {
-	xdg.Reload()
-	return filepath.Join(xdg.StateHome, "gmountie", "mounts")
+	return filepath.Join(commonconfig.XDG().StateHome, "gmountie", "mounts")
 }
 
 // stateFilePath maps a mountpoint to its state file. The abs path is hashed so
