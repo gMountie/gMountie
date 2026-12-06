@@ -83,11 +83,7 @@ func setupBenchEnv(b *testing.B) *benchEnv {
 func setupBenchEnvOpt(b *testing.B) *benchEnv {
 	b.Helper()
 	return setupBenchEnvWith(b,
-		utils.WithFUSEConfig(clientconfig.FUSEConfig{
-			MaxWriteBytes:  clientconfig.DefaultFUSEMaxWriteBytes,
-			MaxBackground:  clientconfig.DefaultFUSEMaxBackground,
-			WritebackCache: true,
-		}),
+		utils.WithFUSE(func(c *clientconfig.FUSEConfig) { c.WritebackCache = true }),
 		// The Opt suite is an aggressive WAN variant, tracked as its own Bencher
 		// series distinct from the default-config baseline: a 256 KiB chunk with
 		// a deep window of 16 (the partial-consume Serve no longer needs

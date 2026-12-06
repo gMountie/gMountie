@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	clientConfig "go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 
 	"github.com/stretchr/testify/suite"
@@ -27,11 +26,6 @@ func (s *UtimensSuite) SetupSuite() {
 	testAppCtx, err := utils.NewAppTestingContext(
 		utils.WithBasicAuth("test", "test"),
 		utils.WithRandomTestVolume(false),
-		utils.WithFUSEConfig(clientConfig.FUSEConfig{
-			MaxWriteBytes:  clientConfig.DefaultFUSEMaxWriteBytes,
-			MaxBackground:  64,
-			WritebackCache: false,
-		}),
 	)
 	if err != nil {
 		s.T().Fatal(err)

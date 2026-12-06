@@ -13,7 +13,6 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
 	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
-	"go.gmountie.dev/gmountie/test/e2e/utils"
 )
 
 // TestGitWorkloadWAL runs git on a write-caching mount: clone, commits, gc
@@ -100,9 +99,7 @@ func (s *TortureSuite) TestGitWorkloadWAL() {
 // that then handed the kernel the server's inode made it drop the dentry,
 // and getcwd failed ("Unable to read current working directory" in git gc).
 func (s *TortureSuite) TestCwdSurvivesFlushWAL() {
-	fuseCfg, err := clientconfig.NewFUSEConfig(nil) // production timeouts: the kernel caches the dentry
-	s.Require().NoError(err)
-	e := s.newEnv(serverconfig.DelegationPolicyExclusive, utils.WithFUSEConfig(*fuseCfg))
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive) // production FUSE timeouts: the kernel caches the dentry
 	dir := s.deferredDir(e)
 
 	// The child sits in dir across the flush, then asks for its cwd.
@@ -121,7 +118,7 @@ func (s *TortureSuite) TestCwdSurvivesFlushWAL() {
 	s.Require().NoError(f.Close())
 	// Past the kernel's entry timeout a path walk revalidates the dentry
 	// with a fresh lookup — the step that dropped it.
-	time.Sleep(fuseCfg.EntryTimeout + 500*time.Millisecond)
+	time.Sleep(clientconfig.DefaultFUSEEntryTimeout + 500*time.Millisecond)
 	_, err = os.Stat(filepath.Join(dir, "f"))
 	s.Require().NoError(err)
 
