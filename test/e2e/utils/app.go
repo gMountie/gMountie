@@ -94,9 +94,9 @@ type AppTestingContext struct {
 	cacheCfg *clientConfig.CacheConfig
 	// walEnabled turns on the client WAL for the harness-mounted client.
 	walEnabled bool
-	// fuseCfg is the FUSE kernel-side tuning configuration. Defaulted
-	// to the package-level defaults in NewAppTestingContext;
-	// Production defaults; WithFUSE adjusts them before NewAppContext sees them.
+	// fuseCfg is the FUSE kernel-side tuning configuration: the client's
+	// production defaults (NewFUSEConfig(nil)), adjusted by WithFUSE before
+	// NewAppContext sees it.
 	fuseCfg *clientConfig.FUSEConfig
 	// serverAppCtxOpts holds extra AppContextOption values to forward to
 	// server.NewServerAppContext. Used by WAL e2e tests to inject an
