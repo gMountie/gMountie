@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	grpcstatus "google.golang.org/grpc/status"
+
 	"github.com/stretchr/testify/suite"
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/delegation"
@@ -109,6 +111,9 @@ func (s *FlushSuite) SetupTest() {
 	s.stream = &fakeApplyStream{ack: &proto.ApplyAck{}}
 	s.coord = NewCoordinator(s.mgr, s.log, s.overlay,
 		WithApplyFactory(func(ctx context.Context) (proto.RpcFs_ApplyClient, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, grpcstatus.FromContextError(err).Err() // like grpc-go
+			}
 			return s.stream, nil
 		}),
 		WithVolume("vol1"),
@@ -1054,4 +1059,19 @@ func (s *FlushSuite) TestNoteFlushResultWarnsOnStallOnly() {
 	s.Equal(int64(4), s.coord.Stats().FlushFailures)
 	s.coord.noteFlushResult(nil, last, now)
 	s.Zero(s.coord.Stats().FlushFailures, "success resets")
+}
+
+// TestFsyncIgnoresCancelledRequestCtx: the caller's ctx is a FUSE request's,
+// cancelled by a kernel interrupt (Go's async-preemption signal triggers
+// one). Fsync must still flush — it used to fail with EIO ("context
+// canceled" opening the Apply stream), failing a rename's flush-first.
+func (s *FlushSuite) TestFsyncIgnoresCancelledRequestCtx() {
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "dir"})
+	s.Require().NoError(s.coord.RecordOp(Op{Kind: OpCreate, Path: "dir/a", Mode: 0o644}))
+	s.stream.ack = &proto.ApplyAck{Watermark: s.log.LastSeq()}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.Equal(proto.FsError_FS_OK, s.coord.Fsync(ctx))
+	s.Zero(s.log.PendingOps())
 }

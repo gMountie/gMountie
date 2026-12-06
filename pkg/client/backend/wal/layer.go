@@ -255,7 +255,17 @@ func (l *Layer) ListDir(ctx context.Context, path string) ([]backend.DirEntryPlu
 		}
 		return l.coord.ListMerge(path, base), proto.FsError_FS_OK
 	}
-	return l.Inner.ListDir(ctx, path)
+	base, ferr := l.Inner.ListDir(ctx, path)
+	if ferr != proto.FsError_FS_OK || !l.coord.HasSubtree(path) {
+		return base, ferr
+	}
+	// The directory itself is not delegated, but a grant rooted BELOW it — at
+	// one of its children — can hold pending state for that child (a deferred
+	// unlink/create of the grant root itself). Lookup of the child sees the
+	// overlay; the listing must agree, or the child is listed and then
+	// ENOENTs on open (torture harness: a grant rooted at "e", the root
+	// listing served by the server while "e"'s unlink was still pending).
+	return l.coord.ListMerge(path, base), proto.FsError_FS_OK
 }
 
 // Read serves the overlay-merged byte view for delegated files.

@@ -1295,3 +1295,21 @@ func (s *LayerSuite) TestUnlinkMkdirRmdirKeepsBaseFileHidden() {
 		s.NotEqual("e", e.Name, "the unlinked base file must stay hidden in the listing")
 	}
 }
+
+// TestListDirOfUndelegatedParentShowsPendingChildState: a grant rooted at a
+// CHILD ("e") of an undelegated directory (the volume root) holds a pending
+// unlink of that child. The parent's listing comes from the server, which
+// still has the file — it must still hide it, as Lookup does.
+func (s *LayerSuite) TestListDirOfUndelegatedParentShowsPendingChildState() {
+	s.writeInner("e", []byte("base"))
+	s.grant("e")
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "e"))
+
+	_, st := s.layer.Stat(s.ctx, "e")
+	s.Equal(proto.FsError_FS_ENOENT, st)
+	ents, st := s.layer.ListDir(s.ctx, "")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	for _, e := range ents {
+		s.NotEqual("e", e.Name, "the pending unlink must hide e in the root listing too")
+	}
+}

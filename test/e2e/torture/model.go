@@ -135,16 +135,6 @@ func (o op) touched() []string {
 	return out
 }
 
-// genOpKinds bounds the generated op kinds. The fd-holding ops (rename-open,
-// punch) are opt-in via GMOUNTIE_TORTURE_FDOPS=1 until the write-caching
-// restart scenarios run clean with them over long runs (see the roadmap).
-var genOpKinds = func() opKind {
-	if os.Getenv("GMOUNTIE_TORTURE_FDOPS") != "" {
-		return numOpKinds
-	}
-	return opRenameOpen
-}()
-
 // names is a deliberately small namespace so operations collide (overwrite,
 // rename-over, recreate-after-delete) often.
 var names = []string{"a", "b", "c", "d", "e", "f"}
@@ -178,7 +168,7 @@ func gen(r *rand.Rand, m *model) op {
 		return randBytes(n)
 	}
 	for {
-		switch k := opKind(r.IntN(int(genOpKinds))); k {
+		switch k := opKind(r.IntN(int(numOpKinds))); k {
 		case opMkdir:
 			d := dirs[r.IntN(len(dirs))]
 			if strings.Count(d, "/") >= 2 { // keep the tree shallow
