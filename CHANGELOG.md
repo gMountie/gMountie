@@ -9,6 +9,7 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 ### Fixed
 
 - **With write caching, `fsync` now means "on the server's disk".** It flushed the write log and returned once the server had *applied* it, but the server never fsynced those writes, so a server crash right after a successful `fsync()` could lose the data. The server now fsyncs the file before `fsync` returns — also when a background flush had already sent the data.
+- **Write caching: a fresh mount could drop its own delegation and read back an empty file.** When a mount's first write raced the server's answer to its reconnect handshake, the client mistook its brand-new delegation for one revoked while it was away and dropped it; until the next flush, files it had just written read back empty. The handshake now only judges the delegations it asked about.
 - **`fsync(2)` on a directory works.** It failed with "operation not supported" on Linux and silently did nothing on macOS. It now makes the directory durable on the server (after flushing any write-cached creates, renames and deletes inside it).
 
 ### Releases

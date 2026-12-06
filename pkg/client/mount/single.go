@@ -498,7 +498,12 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 			// Hello: name the WAL identity behind this session, so the server
 			// re-binds this client's grants (dormant after a reconnect or a
 			// server restart) to the current session — grant reclaim.
+			// asked: the grants this hello asks about. The reply only judges
+			// those; a grant received after the hello is not in the reply's
+			// snapshot and must not be dropped as fenced (see Confirm).
+			var asked []uint64
 			if ep := mgr.WalEpoch(); ep != "" {
+				asked = mgr.HeldGens()
 				_ = stream.Send(&proto.RecallAck{RecallId: 0, Volume: volume, WalEpoch: ep})
 			}
 			for {
@@ -522,7 +527,7 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 					// The server's answer to our hello: drop any grant it fenced
 					// while we were away (else our cache trusts it and new ops are
 					// deferred under a dead gen until a flush fails).
-					mgr.Confirm(msg.GetHeldGens())
+					mgr.Confirm(asked, msg.GetHeldGens())
 					continue
 				}
 				if err := mgr.OnRecall(ctx, msg.GetRoot()); err != nil {
