@@ -1,0 +1,11 @@
+{
+  "name": "gMountie docs",
+  "short_name": "gMountie",
+  "icons": [
+    {"src": "/img/mark-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/img/mark-512.png", "sizes": "512x512", "type": "image/png"}
+  ],
+  "theme_color": "#15120D",
+  "background_color": "#FBF8F2",
+  "display": "standalone"
+}

@@ -178,7 +178,7 @@ without needing a Mac.
 
 The cgofuse adapter also builds on Linux (`-tags cgofuse`, cgo + libfuse) so it
 can be benchmarked head-to-head against go-fuse. The verdict (see
-[benchmarks/cgofuse-vs-gofuse.md](benchmarks/cgofuse-vs-gofuse.md)): go-fuse wins
+[go-fuse vs cgofuse benchmark](benchmarks/cgofuse-vs-gofuse.md)): go-fuse wins
 — cgofuse on FUSE2 is ~14% slower (the residual is inherent cgo per-op latency,
 not allocations), and FUSE3 is far worse (~3×, reads collapse because its read
 size is init-only and cgofuse's high-level API can't set it). cgofuse on darwin
@@ -214,7 +214,7 @@ The split:
   job builds both arches, arm64 native and amd64 via `clang -arch x86_64`).
   goreleaser on Linux folds the Mac-built archives into the single signed
   `checksums.txt` and the release via `checksum.extra_files`/`release.extra_files`
-  — see [operations-and-packaging.md](operations-and-packaging.md). Gatekeeper
+  — see [Operations & packaging](operations-and-packaging.md). Gatekeeper
   signing/notarisation is a follow-on.
 
 ## Not done here

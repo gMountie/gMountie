@@ -472,6 +472,12 @@ hr {
 .markdown li {
   max-width: none;
 }
+/* Readable measure for running prose (~72 characters); code blocks, tables
+   and diagrams keep the full 760px column above. */
+.markdown > p,
+.markdown > ul,
+.markdown > ol,
+.markdown > blockquote { max-width: 72ch; }
 .markdown li { margin-bottom: 0.25rem; }
 .markdown ul li::marker,
 .markdown ol li::marker { color: var(--fg-meta); }
@@ -965,6 +971,31 @@ table code { font-size: 12.5px; }
 .navbar__brand:hover,
 .navbar__title { text-decoration: none; }
 
+/* Header wordmark (src/theme/Navbar/Logo) — the brand .wordmark class from
+   org/brand/design-system/colors_and_type.css: ember `g`, ink `Mountie`,
+   and the short mount-point underline beneath the `g` only. */
+.navbar__title.wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  position: relative;
+  white-space: nowrap;
+  font-weight: 380;
+  letter-spacing: -0.030em;
+  overflow: visible;
+}
+.wordmark .g { color: var(--ember); position: relative; }
+.wordmark .g::after {
+  content: "";
+  position: absolute;
+  left: 8%;
+  right: 12%;
+  bottom: -0.18em;
+  height: 0.08em;
+  background: var(--ember);
+  border-radius: 2px;
+}
+.wordmark .rest { color: var(--fg); }
+
 /* No external-link "open in new tab" icon on navbar links (Releases / GitHub) */
 .navbar [class*="iconExternalLink"] { display: none; }
 
@@ -1417,4 +1448,11 @@ pre.mermaid,
 @media (max-width: 640px) {
   .not-found { flex-direction: column; align-items: flex-start; }
   .not-found__pose { width: 112px; }
+}
+
+/* Mobile "On this page" bar: neutral paper, not the ember-mist active-menu
+   fill it inherits from Infima. */
+.theme-doc-toc-mobile {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
 }

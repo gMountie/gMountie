@@ -21,6 +21,13 @@ const config = {
   title: 'gMountie',
   tagline: 'Mount remote storage anywhere over the internet. No VPN.',
   favicon: 'img/mark.svg',
+  // Raster fallbacks for browsers/platforms that skip SVG favicons (Safari
+  // pinned tabs, iOS home screen, Android); all from org/brand raster/.
+  headTags: [
+    {tagName: 'link', attributes: {rel: 'icon', href: '/favicon.ico', sizes: '32x32'}},
+    {tagName: 'link', attributes: {rel: 'apple-touch-icon', href: '/apple-touch-icon.png'}},
+    {tagName: 'link', attributes: {rel: 'manifest', href: '/site.webmanifest'}},
+  ],
 
   future: {v4: true},
 
@@ -44,6 +51,8 @@ const config = {
 
   i18n: {defaultLocale: 'en', locales: ['en']},
 
+  clientModules: [require.resolve('./src/clientModules/drawerEscape.js')],
+
   presets: [
     [
       'classic',
@@ -63,10 +72,6 @@ const config = {
         blog: false,
         theme: {
           customCss: './src/css/custom.css',
-        },
-        gtag: {
-          trackingID: 'G-FGPD9XB1H5',
-          anonymizeIP: true,
         },
       }),
     ],

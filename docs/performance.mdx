@@ -112,7 +112,7 @@ The plot set is declared in [`scripts/perf/plots.yaml`](https://github.com/gMoun
 
 - **Shared runners.** The benchmarks run on GitHub-hosted runners, whose hardware can change between runs. Read the throughput and latency charts as a *trend*, not as an absolute for your hardware; a ±10–20% step can be the runner. History before December 2026 comes from a former dedicated machine and is on the dashboard under the `gmountie-perf-pod` testbed.
 - **What gates, what doesn't.** The workload round-trip counts are machine-independent, so they gate every pull request: more than 5% more round trips fails CI. Throughput and latency raise alerts on the dashboard but don't fail a build.
-- **Cadence.** Workloads are measured on every change to `master`; the benchmark suite runs weekly and on releases. See [`design/performance.md`](./design/performance.md) for both flows.
+- **Cadence.** Workloads are measured on every change to `master`; the benchmark suite runs weekly and on releases. See [Performance design](./design/performance.md) for both flows.
 
 ## See also
 

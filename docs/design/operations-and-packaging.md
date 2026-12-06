@@ -67,7 +67,7 @@ gated on green CI).
   `checksums.txt` (`checksum.extra_files`) and the release
   (`release.extra_files`). This keeps one unified, signed checksum set without
   goreleaser Pro's split/prebuilt builders. See
-  [macos-mount.md](macos-mount.md) for why darwin needs cgo.
+  [macOS mount](macos-mount.md) for why darwin needs cgo.
 - **Keyless signing (cosign + Sigstore/Fulcio).** Signed via the GitHub Actions
   OIDC identity and recorded in Rekor — no private key to manage. goreleaser
   signs both the container image/manifest list (`docker_signs`, `artifacts:
@@ -141,7 +141,7 @@ The server is **Linux-only**; the client (`gmountie mount`) builds and runs on
   are needed. The tag is `linux` rather than `!darwin` because the server has
   always been Linux-only.
 - **Runtime requirement.** macOS mounts through a **cgofuse adapter** (not
-  go-fuse — see [macos-mount.md](macos-mount.md)), against a FUSE provider:
+  go-fuse — see [macOS mount](macos-mount.md)), against a FUSE provider:
   either [macFUSE](https://macfuse.io) (kext) or [FUSE-T](https://www.fuse-t.org/)
   (userspace, no kext). The mounter auto-detects the installed provider
   (preferring macFUSE), so the binary doesn't tie itself to one.

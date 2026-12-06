@@ -23,7 +23,7 @@ If you're evaluating gMountie against another tool, this page is the property ma
 | **Setup**                      | one binary, two commands                         | install VPN + NFS server + auth             | sshd + sshfs                           | install Tailscale on every endpoint   | bucket + creds + mount tool      |
 | **Client OS**                  | Linux + macOS (macFUSE / FUSE-T)                 | yes                                         | yes                                    | yes                                   | yes                              |
 
-<small>*fcntl locks tracked in [design/architecture.md](./design/architecture.md); the full POSIX-coverage table lives there.</small>
+<small>*fcntl locks tracked in [Architecture & protocol](./design/architecture.md); the full POSIX-coverage table lives there.</small>
 
 ## When each makes sense
 
