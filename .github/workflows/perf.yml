@@ -59,7 +59,7 @@ jobs:
     env:
       # The runner's disk (not tmpfs: fio direct=1 needs a block-backed fs).
       # run.sh writes all outputs here and the artifact step reads them back.
-      WORKDIR: ${{ github.workspace }}/../perf-out
+      WORKDIR: /home/runner/perf-out
     steps:
       - name: Checkout
         uses: actions/checkout@v7
