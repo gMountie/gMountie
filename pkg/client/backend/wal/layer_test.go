@@ -1352,3 +1352,30 @@ func (s *LayerSuite) TestListXAttrAndAccessOfDeferredFile() {
 	s.Equal(proto.FsError_FS_EACCES, s.layer.Access(s.ctx, "dir/f", 1), "no owner x")
 	s.Equal(proto.FsError_FS_OK, s.layer.Access(s.ctx, "dir/f", 0), "F_OK")
 }
+
+// TestRmdirOfNonEmptyDirIsRefusedLocally: a deferred rmdir must answer like
+// the filesystem would. git probes "rmdir if empty" on ref directories and
+// expects ENOTEMPTY; deferring it blindly reported success, the server then
+// refused it and quarantined it with every later op beneath it.
+func (s *LayerSuite) TestRmdirOfNonEmptyDirIsRefusedLocally() {
+	_, err := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	_, err = s.fs.Mkdir(s.ctx, "dir/sub", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	s.writeInner("dir/sub/x", []byte("on the server"))
+	s.grant("dir")
+
+	s.Equal(proto.FsError_FS_ENOTEMPTY, s.layer.Rmdir(s.ctx, "dir/sub"), "server child")
+	s.Equal(proto.FsError_FS_ENOENT, s.layer.Rmdir(s.ctx, "dir/none"))
+	_, _, st := s.layer.Create(s.ctx, "dir", "new", 0, 0o100644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal(proto.FsError_FS_ENOTDIR, s.layer.Rmdir(s.ctx, "dir/new"))
+	ops, rerr := s.log.Replay(0)
+	s.Require().NoError(rerr)
+	for _, op := range ops {
+		s.NotEqual(wal.OpRmdir, op.Kind, "a refused rmdir is not recorded")
+	}
+
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "dir/sub/x"))
+	s.Equal(proto.FsError_FS_OK, s.layer.Rmdir(s.ctx, "dir/sub"), "empty once the pending unlink is merged")
+}
