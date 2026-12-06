@@ -63,7 +63,7 @@ services:
   # One-shot: give the data + state volumes to uid/gid 1000 (least privilege)
   # instead of the old `chmod 777` sidecar. Runs as root, chowns, exits.
   init-permissions:
-    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     command: chown 1000:1000 /data /state
     # Runs as root to chown the root-owned volume, then exits. Keep only the
     # one capability it needs (CHOWN) and forbid privilege escalation; the
