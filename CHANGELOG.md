@@ -2,6 +2,16 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.34.0-alpha.3] — 2026-12-06
+
+Docs site only — the binaries, server image and chart are functionally unchanged from v0.34.0-alpha.2.
+
+### Docs site
+
+- **Brand & design review fixes** ([docs.gmountie.dev](https://docs.gmountie.dev)). The colour-mode toggle labels the mode actually shown (it read "Light" on a dark page under the OS preference); diagrams follow dark mode; the performance page's chart description matches what the charts draw, and the charts no longer trap the scroll wheel. Wide tables scroll inside themselves on phones, small text and the search hint meet WCAG AA contrast in both themes, and a real 404 page points back into the docs.
+- **The header carries the brand wordmark**, the design docs get short sidebar labels and readable link text, and link previews show the social card (PNG).
+- **No analytics, no third-party requests.** Google Analytics is removed and the brand webfonts are self-hosted, so the docs set no cookies and load nothing from Google.
+
 ## [v0.34.0-alpha.2] — 2026-12-06
 
 No config, wire or on-disk changes.
