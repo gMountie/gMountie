@@ -2,6 +2,41 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.32.0-alpha.0] — 2026-12-06
+
+### ⚠ Breaking changes
+
+- **Client TLS default is now `auto`** (was `verify`). With a `ca_file`/`ca_pem` it is strict verification as before. Otherwise a certificate that chains to the system roots is accepted (never pinned), and anything else — a self-signed server, e.g. the quickstart — is trusted on first use and pinned in `known_hosts`; the pinned fingerprint is logged once and printed in the server's first-run banner. Set `server.tls.verify: verify` to keep strict verification without a CA file.
+- **`gmountie fingerprint --verbose` is now `--details`** (the local flag shadowed the global `-v`).
+- **Helm chart defaults:** `statePersistence.enabled`, `statePersistence.retain` and `persistence.retain` are now `true` (the self-signed certificate survives restarts; `helm uninstall` no longer deletes data). The readiness probe is an exec of `/readyz` on the ops loopback (TCP when ops auth is set).
+- **Compose:** a `state-volume` holds the TLS certificate and write-caching state (the read-only root made the quickstart server exit at start).
+- `gmountie unmount <path>` fails for a path that does not exist (it printed "Unmounted", rc 0).
+
+### Performance
+
+- **Write caching: the local write log is group-committed** (`wal.commit_delay`, default 50 ms; always committed before an fsync, a flush to the server or an unmount). 3000-file `tar x` at 40 ms RTT: **83 s → 4.5 s**. A client *crash* can lose at most the last window of writes nobody fsynced (a suffix). `0` restores one durable commit per operation.
+- Client cache: invalidating a file no longer scans the whole data cache; the getxattr/access side caches are bounded. Server: the delegation gen fsync no longer holds the arbiter lock.
+
+### Fixes — data integrity
+
+- **Server (write caching):** a gen fenced while its Apply stream was running no longer lets the rest of the batch land; grants absorbed into a wider one keep their gens (fenced with it, reported in `held_gens`); a broken Apply stream records the ops it applied (and checkpoints every 256) so they are not replayed; each WAL op runs as its own caller; a restart no longer restores already-fenced grants; a recall to a holder that stopped reading no longer blocks forever.
+- **Client:** open file handles follow renames (log rotation): writes, cache invalidations and an fd reopen after a server restart use the file's current name; a handle on an unlinked/replaced file is detached instead of touching whatever now has the name.
+- **Client (write caching):** a rewritten file (`O_TRUNC` + large write) could be stored with its first MiB zeroed — direct wire writes overtook the deferred truncate; `fallocate`/`lseek`/`copy_file_range` on a file created under write caching failed with `EBADF`; a buffered write could land after a punched hole; `fsync` right after a server restart failed with `EIO` instead of retrying.
+- **Client:** `fallocate` keep-size/punch-hole no longer inflates the cached size; a write racing `fsync` is no longer skipped by the close-time flush; a failed non-contiguous write is no longer sent later; a stale disk chunk read during an invalidation can no longer be re-cached.
+- **Server:** graceful shutdown ends the mount-lifetime streams (it always ran into the deadline and hard-stopped); directory listings stat entries relative to the directory, not the server's working directory.
+
+### UX
+
+- CLI errors print once, without the usage text, as one actionable line — TLS failures get their own explanation (they read "unreachable — check the firewall"); client per-call log lines are debug-level.
+- `mount` checks the mountpoint before prompting for a password; `ls -s host:port`; `config show --effective` resolves like the CLI and shows `<unset>` for empty secrets; `mount.type` may be omitted.
+- Docs: TLS and macOS troubleshooting; the error catalog lists real strings.
+
+### Observability
+
+- Server metrics: `gmountie_server_fs_errors_total{volume,op,errno}` (filesystem errors returned in-band — a full or failing disk was invisible; ENOSPC/EIO/EROFS/… are also logged, rate-limited), `gmountie_delegation_fences_total{reason}`, `gmountie_delegation_recall_failures_total`, `gmountie_delegation_grants_dormant`, `gmountie_wal_applies_fenced_total`.
+- `gmountie status` shows the cache, the write cache (pending ops/bytes and age, failing flush, quarantined writes) and each daemon's log; `--json`.
+- Warnings when cached writes keep failing to reach the server, and when an operation retries for more than 10 s. `--daemon` mounts log to a per-mountpoint file, rotated at 10 MiB.
+
 ## [v0.31.0-alpha.0] — 2026-12-05
 
 ### Fixes — write caching (found dogfooding v0.30.0-alpha.0 over a 40 ms link)
