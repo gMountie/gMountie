@@ -8,6 +8,16 @@ on:
   release:
     types: [published]
 
+  # Called by release.yml after each alpha/production release (a release made
+  # with GITHUB_TOKEN doesn't trigger `release: published` above). Runs under
+  # the caller's ref (master); `tag` picks the commit to publish.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to publish'
+        type: string
+        required: true
+
   # Allows you to run this workflow manually from the Actions tab (deploys the
   # default branch). Kept as its own workflow precisely so it stays
   # independently dispatchable.
@@ -37,10 +47,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # On a release event, check out the tagged commit so the published
-          # docs match the release. Empty on workflow_dispatch, which makes
-          # checkout fall back to the default branch.
-          ref: ${{ github.event.release.tag_name }}
+          # On a release event or a call from release.yml, check out the
+          # tagged commit so the published docs match the release. Empty on
+          # workflow_dispatch, which makes checkout fall back to the default
+          # branch.
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
           # Full history so Docusaurus can derive "last updated" times from git.
           fetch-depth: 0
       - name: Setup Node
