@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,13 +25,43 @@ import (
 type FileEntry struct {
 	File   nodefs.File
 	Volume string
-	Path   string
 	Fd     uint64
+	// path is the file's current volume-relative path. It follows renames of
+	// the file (or of a directory above it) made through the server
+	// (SessionManager.RenameOpenFiles): fd-based ops key their cache-
+	// invalidation events and delegation arbitration on it, and an fd write
+	// after a rename must invalidate peers' view of the NEW name — keyed on the
+	// open-time name, the event hit a path that no longer existed and peers
+	// kept serving stale content for the renamed file.
+	path atomic.Pointer[string]
 	// refs guards File against the reap-vs-in-flight race: the fd table holds
 	// one ref; every in-flight fd-op holds one more. File.Release() runs only
 	// when the last ref drops, so a grace-expiry reap (or revocation ReapIf)
 	// can no longer close the fd under a concurrent pread/pwrite.
 	refs atomic.Int64
+}
+
+// Path returns the file's current volume-relative path.
+func (e *FileEntry) Path() string { return *e.path.Load() }
+
+// rename re-points the entry when oldPath — the entry's own path or a
+// directory above it — moved to newPath.
+func (e *FileEntry) rename(oldPath, newPath string) {
+	for {
+		cur := e.path.Load()
+		var next string
+		switch {
+		case *cur == oldPath:
+			next = newPath
+		case strings.HasPrefix(*cur, oldPath+"/"):
+			next = newPath + (*cur)[len(oldPath):]
+		default:
+			return
+		}
+		if e.path.CompareAndSwap(cur, &next) {
+			return
+		}
+	}
 }
 
 // Acquire takes a ref for the duration of an fd-op. It fails once the entry
@@ -113,6 +144,10 @@ type SessionManager interface {
 	// evict revoked principals/serials without a restart. pred receives the
 	// session's principal and cert SerialKey.
 	ReapIf(pred func(principal, serial string) bool) int
+	// RenameOpenFiles re-points every open fd (of any session) on volume
+	// whose path is oldPath or lies beneath it, after a successful rename of
+	// oldPath to newPath.
+	RenameOpenFiles(volume, oldPath, newPath string)
 	// BeginShutdown marks the server as shutting down: from now on a reaped
 	// session (a grace reaper firing because a client detached during the
 	// drain) is released WITHOUT the OnReap client-gone hook. Call it before
@@ -242,7 +277,8 @@ func (s *sessionImpl) RegisterFile(volume, path string, file nodefs.File) uint64
 		return 0
 	}
 	fd := s.fdNum.Add(1)
-	entry := &FileEntry{File: file, Volume: volume, Path: path, Fd: fd}
+	entry := &FileEntry{File: file, Volume: volume, Fd: fd}
+	entry.path.Store(&path)
 	entry.refs.Store(1) // the fd table's own ref
 	s.files.Store(fd, entry)
 	s.metrics.OpenFilesInc(volume) // balanced below: the LoadAndDelete winner Decs
@@ -538,6 +574,18 @@ func (m *sessionManagerImpl) reap(sess *sessionImpl, reason string) {
 	if m.onReap != nil && !m.shuttingDown.Load() {
 		m.onReap(sess.id)
 	}
+}
+
+func (m *sessionManagerImpl) RenameOpenFiles(volume, oldPath, newPath string) {
+	m.sessions.Range(func(_ string, sess *sessionImpl) bool {
+		sess.files.Range(func(_ uint64, e *FileEntry) bool {
+			if e.Volume == volume {
+				e.rename(oldPath, newPath)
+			}
+			return true
+		})
+		return true
+	})
 }
 
 func (m *sessionManagerImpl) BeginShutdown() { m.shuttingDown.Store(true) }

@@ -544,6 +544,81 @@ func (l *Layer) GetXAttr(ctx context.Context, path, attr string) ([]byte, proto.
 	return l.Inner.GetXAttr(ctx, path, attr)
 }
 
+// Readlink, ListXAttr and Access read a path's pending state like Stat does:
+// an entry the overlay created exists only here (passing it to the server got
+// ENOENT — which the FUSE adapter reports as ESTALE for an existing inode:
+// `git add` of a freshly checked-out symlink failed with "readlink: Stale
+// file handle"), and a pending delete hides the server's copy.
+
+func (l *Layer) Readlink(ctx context.Context, path string) (string, proto.FsError) {
+	if l.mgr.IsDelegated(path) {
+		target, ok, gone := l.coord.Readlink(path)
+		switch {
+		case ok:
+			return target, proto.FsError_FS_OK
+		case gone || l.coord.Masked(path):
+			return "", proto.FsError_FS_ENOENT
+		}
+		if _, full := l.coord.FullMode(path); full {
+			return "", proto.FsError_FS_EINVAL // an overlay-created non-symlink
+		}
+	}
+	return l.Inner.Readlink(ctx, path)
+}
+
+func (l *Layer) ListXAttr(ctx context.Context, path string) ([]string, proto.FsError) {
+	if !l.mgr.IsDelegated(path) || !l.coord.Has(path) {
+		if l.mgr.IsDelegated(path) && l.coord.Masked(path) {
+			return nil, proto.FsError_FS_ENOENT
+		}
+		return l.Inner.ListXAttr(ctx, path)
+	}
+	set, removed, full, gone := l.coord.XattrNames(path)
+	if gone {
+		return nil, proto.FsError_FS_ENOENT
+	}
+	if full {
+		return set, proto.FsError_FS_OK
+	}
+	base, st := l.Inner.ListXAttr(ctx, path)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	drop := make(map[string]bool, len(removed)+len(set))
+	for _, n := range removed {
+		drop[n] = true
+	}
+	for _, n := range set {
+		drop[n] = true // re-added below once
+	}
+	out := make([]string, 0, len(base)+len(set))
+	for _, n := range base {
+		if !drop[n] {
+			out = append(out, n)
+		}
+	}
+	return append(out, set...), proto.FsError_FS_OK
+}
+
+// Access on an entry the overlay created checks its OWNER permission bits:
+// this client created it, so the caller is its owner (the node's uid/gid are
+// the server-side identity, not comparable with the local caller's).
+func (l *Layer) Access(ctx context.Context, path string, mode uint32) proto.FsError {
+	if l.mgr.IsDelegated(path) {
+		if m, full := l.coord.FullMode(path); full {
+			want := (mode & 7) << 6 // R_OK/W_OK/X_OK as owner bits
+			if m&want != want {
+				return proto.FsError_FS_EACCES
+			}
+			return proto.FsError_FS_OK
+		}
+		if _, _, gone := l.coord.Readlink(path); gone || l.coord.Masked(path) {
+			return proto.FsError_FS_ENOENT
+		}
+	}
+	return l.Inner.Access(ctx, path, mode)
+}
+
 // ── Write ops ─────────────────────────────────────────────────────────────────
 
 // recordDeferred records op via the Coordinator, handling recall races. Every

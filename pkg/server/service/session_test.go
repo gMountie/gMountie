@@ -60,7 +60,36 @@ func (s *SessionManagerTestSuite) TestSessionFdTableRegisterAndLookup() {
 
 	entry, ok := sess.GetFile(fd)
 	s.Assert().True(ok)
-	s.Assert().Equal("/some/path", entry.Path)
+	s.Assert().Equal("/some/path", entry.Path())
+}
+
+// An fd follows renames of its file and of directories above it, on its own
+// volume only, across sessions — fd-op events must name the current path.
+func (s *SessionManagerTestSuite) TestRenameOpenFilesFollowsRenames() {
+	idA, err := s.mgr.Create("a", "")
+	s.Require().NoError(err)
+	idB, err := s.mgr.Create("b", "")
+	s.Require().NoError(err)
+	sessA, _ := s.mgr.Get(idA)
+	sessB, _ := s.mgr.Get(idB)
+	file := sessA.RegisterFile("vol", "d/f", nodefs.NewDefaultFile())
+	nested := sessB.RegisterFile("vol", "d/sub/g", nodefs.NewDefaultFile())
+	sibling := sessB.RegisterFile("vol", "dd/f", nodefs.NewDefaultFile())
+	other := sessA.RegisterFile("other", "d/f", nodefs.NewDefaultFile())
+	pathOf := func(sess Session, fd uint64) string {
+		e, ok := sess.GetFile(fd)
+		s.Require().True(ok)
+		return e.Path()
+	}
+
+	s.mgr.RenameOpenFiles("vol", "d/f", "e")
+	s.Equal("e", pathOf(sessA, file))
+	s.Equal("d/sub/g", pathOf(sessB, nested))
+
+	s.mgr.RenameOpenFiles("vol", "d", "x")
+	s.Equal("x/sub/g", pathOf(sessB, nested))
+	s.Equal("dd/f", pathOf(sessB, sibling), "a name sharing the prefix is not beneath the renamed dir")
+	s.Equal("d/f", pathOf(sessA, other), "fds of another volume are untouched")
 }
 
 func (s *SessionManagerTestSuite) TestSessionReleaseFile() {
@@ -178,7 +207,7 @@ func (s *SessionManagerTestSuite) TestResumeBeforeGraceCancelsReap() {
 	s.Require().NoError(err)
 	entry, ok := sess2.GetFile(fd)
 	s.Require().True(ok)
-	s.Assert().Equal("/p", entry.Path)
+	s.Assert().Equal("/p", entry.Path())
 }
 
 func (s *SessionManagerTestSuite) TestResumeUnknownSessionReturnsFalse() {

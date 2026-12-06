@@ -219,7 +219,7 @@ func (r *RpcFileServerImpl) Read(request *proto.ReadRequest, stream proto.RpcFil
 	// hold deferred (WAL) state this reader would otherwise miss. Recall it —
 	// the handoff barrier guarantees the holder's flush is durable before we
 	// proceed. Self-access is a no-op inside OnMutation.
-	if st := arbitrateContention(stream.Context(), r.arbiter, request.SessionId, request.Volume, entry.Path); st != proto.FsError_FS_OK {
+	if st := arbitrateContention(stream.Context(), r.arbiter, request.SessionId, request.Volume, entry.Path()); st != proto.FsError_FS_OK {
 		return stream.Send(&proto.ReadFrame{Status: st})
 	}
 
@@ -292,7 +292,7 @@ func (r *RpcFileServerImpl) Write(stream proto.RpcFile_WriteServer) error {
 		}
 		// Held for the whole apply loop — released when the closure returns.
 		defer entry.ReleaseRef()
-		entryPath = entry.Path
+		entryPath = entry.Path()
 
 		// Arbitrate before writing: a foreign delegation on this path requires a
 		// recall; if it fails the contender gets FS_EAGAIN and must retry with a
@@ -533,10 +533,10 @@ func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteA
 		}
 		// Held for the whole write+flush+stat — released when the closure returns.
 		defer entry.ReleaseRef()
-		// Arbitrate before writing: a foreign delegation covering entry.Path requires a
+		// Arbitrate before writing: a foreign delegation covering entry.Path() requires a
 		// recall; if it fails the contender gets FS_EAGAIN and must retry with a fresh
 		// request_id. Same pattern as Write/Allocate.
-		if st := arbitrateContention(ctx, r.arbiter, req.SessionId, req.Volume, entry.Path); st != proto.FsError_FS_OK {
+		if st := arbitrateContention(ctx, r.arbiter, req.SessionId, req.Volume, entry.Path()); st != proto.FsError_FS_OK {
 			return &proto.WriteAndFlushReply{Status: st}, nil
 		}
 		// Resolved after the fd↔volume check so a foreign volume can't be probed
@@ -561,13 +561,13 @@ func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteA
 		// returns no attrs to the kernel). The stat uses a nil caller — fine while
 		// it only feeds the bus version. A future client that consumes final_attr
 		// for a caller-scoped view would need a Caller field on WriteAndFlushRequest.
-		if attr, gst := fs.GetAttr(entry.Path, createContext(ctx, nil)); gst.Ok() {
+		if attr, gst := fs.GetAttr(entry.Path(), createContext(ctx, nil)); gst.Ok() {
 			reply.FinalAttr = toProtoAttr(attr, nil)
 			if st == fuse.OK {
-				r.emitMutatedAttr(ctx, req.Volume, entry.Path, attr)
+				r.emitMutatedAttr(ctx, req.Volume, entry.Path(), attr)
 			}
 		} else if st == fuse.OK {
-			r.emitMutatedAttr(ctx, req.Volume, entry.Path, nil)
+			r.emitMutatedAttr(ctx, req.Volume, entry.Path(), nil)
 		}
 		return reply, nil
 	})
@@ -583,7 +583,7 @@ func (r *RpcFileServerImpl) Allocate(ctx context.Context, request *proto.Allocat
 		return nil, status.Errorf(codes.NotFound, "fd %d not found in session", request.Fd)
 	}
 	defer entry.ReleaseRef()
-	path := entry.Path
+	path := entry.Path()
 	if path == "" {
 		path = request.Path
 	}
@@ -639,14 +639,14 @@ func (r *RpcFileServerImpl) CopyFileRange(ctx context.Context, request *proto.Co
 		// covering it may hold deferred WAL state, and copying without a recall
 		// would propagate stale source bytes into the destination. Short-circuit
 		// on recall failure either way.
-		srcPath := srcEntry.Path
+		srcPath := srcEntry.Path()
 		if srcPath == "" {
 			srcPath = request.PathIn
 		}
 		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, srcPath); st != proto.FsError_FS_OK {
 			return &proto.CopyFileRangeReply{Status: st}, nil
 		}
-		dstPath := dstEntry.Path
+		dstPath := dstEntry.Path()
 		if dstPath == "" {
 			dstPath = request.PathOut
 		}
@@ -655,7 +655,7 @@ func (r *RpcFileServerImpl) CopyFileRange(ctx context.Context, request *proto.Co
 		}
 		copied, st := serverio.CopyFileRange(srcEntry.File, dstEntry.File, request.OffIn, request.OffOut, request.Length)
 		if st == fuse.OK && copied > 0 {
-			path := dstEntry.Path
+			path := dstEntry.Path()
 			if path == "" {
 				path = request.PathOut
 			}
@@ -683,7 +683,7 @@ func (r *RpcFileServerImpl) Lseek(ctx context.Context, request *proto.LseekReque
 		return &proto.LseekReply{Status: proto.FsError_FS_EBADF}, nil
 	}
 	defer entry.ReleaseRef()
-	if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, entry.Path); st != proto.FsError_FS_OK {
+	if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, entry.Path()); st != proto.FsError_FS_OK {
 		return &proto.LseekReply{Status: st}, nil
 	}
 	off, st := serverio.Lseek(entry.File, request.Offset, uint32(fsconv.WhenceFromProto(request.Whence)))

@@ -2,7 +2,6 @@ package controller
 
 import (
 	"path"
-	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
@@ -72,15 +71,13 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 // happened between two paths the subscriber can't see, or expose a
 // partially-visible rename whose semantics they couldn't reconstruct.
 //
-// A path that still exists is checked with F_OK (existence): the kernel
-// checks search (X) on every component, which matches "could this
-// principal have observed this path through a normal stat". A path that
-// is already GONE when the event is filtered — a delete, or the old side
-// of a rename — can no longer be resolved (ENOENT), so it is checked as
-// "could the principal look up names in its parent directory" (X_OK on
-// the parent). Checking the vanished leaf itself dropped every delete and
-// rename event, so peers never got push-invalidated for unlink/rmdir/
-// rename and served the removed entries until their TTL expired.
+// Every path is checked as "could the principal look up names in its parent
+// directory" (X_OK on the parent, which the kernel checks on every component
+// down to it) — exactly what an lstat of the name needs. Checking the leaf
+// itself failed whenever it could not be resolved: a delete or the old side
+// of a rename (gone), and a dangling symlink (access() follows links) — those
+// events were dropped, so peers kept serving the removed entry, or a stale
+// negative one for a new symlink, until their TTL expired.
 func accessibleToPrincipal(boundFS pathfs.FileSystem, ev serverio.Event, fctx *fuse.Context) bool {
 	switch ev.Kind {
 	case serverio.KindHeartbeat:
@@ -91,12 +88,12 @@ func accessibleToPrincipal(boundFS pathfs.FileSystem, ev serverio.Event, fctx *f
 		if !canLookupIn(boundFS, parentDir(ev.Path), fctx) {
 			return false
 		}
-		if ev.NewPath != "" && !boundFS.Access(ev.NewPath, syscall.F_OK, fctx).Ok() {
+		if ev.NewPath != "" && !canLookupIn(boundFS, parentDir(ev.NewPath), fctx) {
 			return false
 		}
 		return true
 	default:
-		return boundFS.Access(ev.Path, syscall.F_OK, fctx).Ok()
+		return canLookupIn(boundFS, parentDir(ev.Path), fctx)
 	}
 }
 

@@ -447,6 +447,16 @@ func (c *Coordinator) Xattr(path, name string) (val []byte, set bool, removed bo
 	return c.overlay.Xattr(path, name)
 }
 
+// Readlink, XattrNames and FullMode expose the overlay's pending symlink
+// target, xattr names and created-node mode (see Overlay).
+func (c *Coordinator) Readlink(path string) (string, bool, bool) { return c.overlay.Readlink(path) }
+
+func (c *Coordinator) XattrNames(path string) (set, removed []string, full, gone bool) {
+	return c.overlay.XattrNames(path)
+}
+
+func (c *Coordinator) FullMode(path string) (uint32, bool) { return c.overlay.FullMode(path) }
+
 // RebuildOverlay replays all ops from the durable log (fromSeq=0) and applies
 // each to the in-memory overlay. It is called at mount time when an existing
 // wal.db is found after a dead-process crash, so RYOW is correct immediately

@@ -609,6 +609,57 @@ func (ov *Overlay) Xattr(path, name string) (val []byte, set bool, removed bool)
 	return nil, false, false
 }
 
+// Readlink returns the pending symlink target of path when the overlay
+// created it (ok), and whether path is pending deletion (gone).
+func (ov *Overlay) Readlink(path string) (target string, ok, gone bool) {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	n, has := ov.nodes[path]
+	switch {
+	case !has:
+		return "", false, false
+	case n.tomb:
+		return "", false, true
+	case !n.baseDelta && n.mode&syscall.S_IFMT == syscall.S_IFLNK:
+		return n.target, true, false
+	}
+	return "", false, false
+}
+
+// XattrNames returns path's pending xattr state: the names set, the names
+// removed, whether the overlay created path (its xattrs are exactly the set
+// ones), and whether path is pending deletion (gone).
+func (ov *Overlay) XattrNames(path string) (set, removed []string, full, gone bool) {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	n, has := ov.nodes[path]
+	if !has {
+		return nil, nil, false, false
+	}
+	if n.tomb {
+		return nil, nil, false, true
+	}
+	for k := range n.xattrs {
+		set = append(set, k)
+	}
+	for k := range n.xattrRemoved {
+		removed = append(removed, k)
+	}
+	sort.Strings(set)
+	return set, removed, !n.baseDelta, false
+}
+
+// FullMode returns the mode of path when the overlay created it.
+func (ov *Overlay) FullMode(path string) (mode uint32, ok bool) {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	n, has := ov.nodes[path]
+	if !has || n.tomb || n.baseDelta {
+		return 0, false
+	}
+	return n.mode, true
+}
+
 // OwnsFull reports whether path is a full overlay-create node: it exists, is
 // not a tombstone, and is not a base-delta. Only such a source can be re-homed
 // by a deferred rename (applyRename). Consulted by RecordOp under recordMu so
