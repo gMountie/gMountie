@@ -94,7 +94,9 @@ const config = {
   themeConfig:
     /** @type {import('@docusaurus/preset-classic').ThemeConfig} */
     ({
-      image: 'img/og-card.svg',
+      // Social platforms (X, Facebook, LinkedIn, Slack) don't render SVG og:image;
+      // og-card.png is the 1200x630 export of the og-card.svg brand master.
+      image: 'img/og-card.png',
       colorMode: {
         defaultMode: 'light',
         respectPrefersColorScheme: true,

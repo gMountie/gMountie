@@ -24,14 +24,14 @@ description: A network filesystem that mounts remote storage anywhere over the i
 flowchart LR
   subgraph LOCAL["Your machine"]
     direction TB
-    M["<b>gmountie mount</b><br/><span style='font-family:var(--font-mono);font-size:11px;color:#6B6151'>FUSE bridge + local cache</span>"]
+    M["<b>gmountie mount</b><br/><span style='font-family:var(--font-mono);font-size:11px;color:var(--fg-meta)'>FUSE bridge + local cache</span>"]
   end
   subgraph REMOTE["Remote server"]
     direction TB
-    S["<b>gmountie serve</b><br/><span style='font-family:var(--font-mono);font-size:11px;color:#6B6151'>real folders → named volumes</span>"]
+    S["<b>gmountie serve</b><br/><span style='font-family:var(--font-mono);font-size:11px;color:var(--fg-meta)'>real folders → named volumes</span>"]
   end
   M <-->|"gRPC over HTTP/2 · metadata · data · events"| S
-  classDef primary fill:#FBE4CC,stroke:#D9641C,color:#6E2D08
+  classDef primary stroke-width:1.5px
   class S primary
 ```
 

@@ -27,12 +27,12 @@ For the *why* behind the design — readahead window, write coalescing, the dire
 
 ## How to read these charts
 
-- **Each line is a benchmark.** Sequential plots show 3 file sizes × 2 I/O paths (plain and optimized) = 6 lines. Random/metadata plots show 4 KiB read + 4 KiB write side by side.
-- **X axis is wall-clock time** (one point per release).
+- **Each benchmark draws three lines:** the measured `value` plus its `lower_value` and `upper_value` bounds. Sequential plots cover 3 file sizes × 2 I/O paths (plain and optimized) = 6 benchmarks, 18 lines; the legend shows the first six until you expand it. Random/metadata plots show 4 KiB read + 4 KiB write side by side.
+- **X axis is wall-clock time** (one point per run).
 - **Y axis is what the harness measured** — MB/s for throughput, nanoseconds for latency. The unit is in the chart title.
 - **Two link profiles.** `lan` = full-rate loopback. `wan` = `tc netem` shaping the loopback with realistic internet RTT and bandwidth. The split matters: gMountie's whole reason to exist is the WAN side.
 
-The testbed is a GitHub-hosted runner (`github-ubuntu-latest`; history before December 2026 is from the former dedicated `gmountie-perf-pod`) — it gives you trend, not absolute headroom on your hardware. Run the [perf suite](https://github.com/gMountie/gMountie/tree/master/test/e2e/perf) on your own host if you want to compare against your own ceiling.
+The testbed is a GitHub-hosted runner (`github-ubuntu-latest`; history before December 2026 is from the former dedicated `gmountie-perf-pod` and lives under that testbed on the dashboard, so the charts below start in December 2026 and fill in as runs accrue) — it gives you trend, not absolute headroom on your hardware. Run the [perf suite](https://github.com/gMountie/gMountie/tree/master/test/e2e/perf) on your own host if you want to compare against your own ceiling.
 
 ## Sequential read throughput (LAN)
 
