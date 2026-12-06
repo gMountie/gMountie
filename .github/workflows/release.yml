@@ -13,7 +13,7 @@ on:
         required: true
         default: 'snapshot'
       run_perf:
-        description: 'Run the perf suite on the self-hosted gmountie-perf runner after release (needs that runner online)'
+        description: 'Run the throughput perf suite (~40 min, GitHub-hosted) after release'
         type: boolean
         required: false
         default: false
@@ -293,11 +293,10 @@ jobs:
           artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml
 
   # Optional per-release perf run (opt-in via run_perf). The definition lives
-  # once in perf.yml (also dispatchable on demand); this calls it with
-  # release-cadence settings and records the trend on the `master` Bencher
-  # branch. Opt-in because it needs the self-hosted gmountie-perf runner: when
-  # that runner is offline the job would queue for up to 24h and turn the
-  # release run red even though the artifacts were already published.
+  # once in perf.yml (also dispatchable on demand, and run weekly); this calls
+  # it with release-cadence settings and records the trend on the `master`
+  # Bencher branch. Opt-in because it adds ~40 min after the artifacts are
+  # already published; the weekly run keeps the trend without it.
   perf:
     needs: [release]
     if: ${{ github.event.inputs.type != 'snapshot' && inputs.run_perf }}

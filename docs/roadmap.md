@@ -157,7 +157,7 @@ See [Caching & Consistency](design/caching-and-consistency.md) for the design, c
 - **`WriteAndFlush` fused writes** — coalesces write + flush into a single RPC to reduce WAN round-trips on write-heavy workloads.
 - **WAN writeback-cache opt-in** — opt-in kernel writeback (`fuse.writeback_cache`) for single-writer workloads over high-latency links, with documented consistency limitations.
 - **`Utimens` RPC** — added to support accurate mtime preservation on writeback paths. *(Later folded into the single-RPC `SetAttr` in protocol v-next.)*
-- **Continuous perf tracking via Bencher** — opt-in per release (`run_perf`) on the self-hosted runner; LAN and WAN (netem) profiles; alert-only. See [Performance § Bencher](design/performance.md).
+- **Continuous perf tracking via Bencher** — on GitHub-hosted runners: real-world workloads (tar, git, rm -rf; write caching off/on) on every PR, gated on RPC counts; throughput (LAN/WAN netem) weekly and opt-in per release, trend only. See [Performance § Bencher](design/performance.md).
 
 **Out of scope (still deferred):**
 - General multi-writer write-back caching. A client WAL with subtree delegation exists but is **experimental and off by default** (`wal.enabled`); the plan is a supported single-writer mode first — see "In progress" below.

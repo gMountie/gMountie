@@ -424,25 +424,32 @@ means the delta is noise.
 
 ### 4.4 Continuous tracking with Bencher
 
-When an **alpha or production release** is dispatched with `run_perf=true`
-(opt-in, default off), a `perf` job in `.github/workflows/release.yml` runs on
-the self-hosted `[gmountie-perf]` runner (a single node-pinned Pod) and uploads
-results to **Bencher Cloud**. It is opt-in because the runner is not always
-online; without it the job would queue for a day and turn the release run red.
-`perf.yml` can also be dispatched on its own at any time.
+Everything runs on **GitHub-hosted runners** and uploads to **Bencher Cloud**.
+Hosted runners are shared VMs whose CPU and disk vary between runs, so the two
+suites are split by how much that noise matters:
 
-**Why release-gated:** performance signal is consumed per-release ("what
-changed between v0.5 and v0.6?"), not per-commit. Release cadence keeps the
-series sparse but meaningful. The runner Pod is fixed to one node with
-dedicated CPUs, local storage, and a node taint so the hardware floor never
-silently rotates between runs.
+- **Workloads — every PR and master push (`workload.yml`, ~2-3 min).**
+  `test/e2e/workload` runs real workloads through a mount — `tar -x` of a
+  300-file tree, a git clone plus commits, `rm -rf` — each with write caching
+  off and on. Every RPC and stream open pays an injected RTT (client
+  interceptor; no netem or root), so the results are dominated by round trips
+  rather than the runner. Measures: `rpcs` (near-deterministic), `app_ms`
+  (until the workload returns) and `durable_ms` (until unmount has flushed
+  everything). Only `rpcs` has a threshold (+5%): a PR that adds round trips
+  fails; the times are a trend. Locally: `task test:workload`.
+- **Throughput — weekly, on dispatch, and opt-in per release
+  (`perf.yml`, ~30-40 min).** The `go test -bench` suite below over the LAN and
+  netem-WAN profiles. Trend only: on a shared VM a ±10-20% swing is noise.
+
+The dedicated self-hosted runner (`gmountie-perf-pod`) was retired in
+December 2026; its history stays in Bencher under that testbed.
 
 **Bencher data model:**
 
 - **Project:** `gmountie-tfkojd8g`
-- **Testbed:** `gmountie-perf-pod` — the fixed runner Pod. If the substrate is
-  replaced (e.g. Pod → kubevirt VM), a **new testbed** is registered so the
-  substrate change is an explicit series break, not a silent step in the data.
+- **Testbed:** `github-ubuntu-latest` (before December 2026: `gmountie-perf-pod`,
+  the retired self-hosted runner). A substrate change gets a **new testbed** so
+  it is an explicit series break, not a silent step in the data.
 - **Branch:** `master` — passed explicitly to `bencher run` (`--branch master`)
   so the over-time series accumulates on one Branch. The current release tag
   annotates each datapoint via `--hash $GITHUB_SHA`.
@@ -515,7 +522,7 @@ task perf:bmf:build
 task perf:ci
 
 # Upload to Bencher instead of writing report.bmf.json locally:
-BENCHER=1 BENCHER_PROJECT=gmountie BENCHER_TESTBED=gmountie-perf-pod \
+BENCHER=1 BENCHER_PROJECT=gmountie-tfkojd8g BENCHER_TESTBED=<your-testbed> \
   BENCHER_API_TOKEN=<token> task perf:ci
 ```
 
@@ -528,14 +535,13 @@ filesystems produce wrong numbers.
 The dashboard jumped — what to check:
 
 1. **Look at `_substrate/*` first.** If those series moved, the change is
-   environmental: disk filling up, a node kernel upgrade, or the runner Pod
-   accidentally rescheduled onto a different node. The gMountie code is not
-   at fault.
+   environmental: GitHub rotated the runner image or hardware. The gMountie
+   code is not at fault.
 2. **If `_substrate/*` is flat but `throughput` or `latency` moved,** the
    change is in gMountie code. Check the release diff.
-3. **If substrate variance is consistently too broad to trust** (the series
-   won't settle despite node pinning), replace the Pod runner with a kubevirt
-   VM and register it as a new Bencher testbed (`gmountie-perf-vm`).
+3. **If substrate variance is consistently too broad to trust**, lean on the
+   workload suite's `rpcs` measure (machine-independent) and treat throughput
+   as indicative only.
 
 ## 5. Deferred / future work
 

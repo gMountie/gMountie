@@ -1,0 +1,104 @@
+name: Workload
+
+# Real-world workloads (tar extract, git clone + commits, rm -rf) through a
+# FUSE mount over a simulated WAN, with write caching off and on
+# (test/e2e/workload). Runs on GitHub-hosted runners: every RPC pays an
+# injected RTT, so the measures are dominated by round trips rather than the
+# runner's CPU. ~2-3 min.
+#
+# Bencher (project gmountie-tfkojd8g, testbed github-ubuntu-latest):
+#  - master pushes record the baseline.
+#  - PRs compare against their base branch and FAIL on an alert. Only the
+#    `rpcs` measure has a threshold (it is near-deterministic: +5% upper
+#    bound); the app_ms / durable_ms times are tracked as a trend only.
+#  - PRs from forks get no secrets: the suite still runs and prints its
+#    table, but nothing is uploaded or gated.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Bencher posts its comparison as a PR comment.
+      pull-requests: write
+    env:
+      BENCHER_PROJECT: gmountie-tfkojd8g
+      BENCHER_TESTBED: github-ubuntu-latest
+      BENCHER_API_TOKEN: ${{ secrets.BENCHER_API_TOKEN }}
+      REPORT: ${{ github.workspace }}/workload.bmf.json
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache-dependency-path: 'go.sum'
+
+      - name: Run workloads
+        env:
+          GMOUNTIE_WORKLOAD: "1"
+          GMOUNTIE_WORKLOAD_OUT: ${{ env.REPORT }}
+        # `shell: bash` adds pipefail: a failing test must fail the step
+        # despite the log filter.
+        shell: bash
+        run: go test -count=1 -timeout 12m -v ./test/e2e/workload/ 2>&1 | grep -vE '^\{"level"'
+
+      - name: Install bencher
+        if: env.BENCHER_API_TOKEN != ''
+        uses: bencherdev/bencher@c1af422ce465c0caec8070ec00e1966ba24c0ef1 # v0.6.19
+
+      - name: Track baseline (master)
+        if: env.BENCHER_API_TOKEN != '' && github.event_name != 'pull_request'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          bencher run \
+            --branch "$REF_NAME" \
+            --testbed "$BENCHER_TESTBED" \
+            --hash "$GITHUB_SHA" \
+            --threshold-measure rpcs \
+            --threshold-test percentage \
+            --threshold-max-sample-size 32 \
+            --threshold-upper-boundary 0.05 \
+            --thresholds-reset \
+            --err \
+            --adapter json \
+            --file "$REPORT"
+
+      - name: Compare against base (PR)
+        if: env.BENCHER_API_TOKEN != '' && github.event_name == 'pull_request'
+        env:
+          # Branch names are attacker-controlled text: never inline them.
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bencher run \
+            --branch "$HEAD_REF" \
+            --start-point "$BASE_REF" \
+            --start-point-hash "$BASE_SHA" \
+            --start-point-clone-thresholds \
+            --start-point-reset \
+            --testbed "$BENCHER_TESTBED" \
+            --hash "$HEAD_SHA" \
+            --err \
+            --github-actions "$GH_TOKEN" \
+            --adapter json \
+            --file "$REPORT"

@@ -21,7 +21,7 @@
 
 defaults:
   branch: master
-  testbed: gmountie-perf-pod
+  testbed: github-ubuntu-latest
   window: 315360000 # ~10y in seconds: keep the full history on every plot
   x_axis: date_time
 
