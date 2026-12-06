@@ -104,3 +104,24 @@ func (s *GroupCommitSuite) TestCloseCommitsAndSeqContinues() {
 	s.Require().Len(ops, 1, "Close committed the buffered op")
 	s.Equal("d", ops[0].Path)
 }
+
+// A buffered op must own its payload: the caller's buffer (go-fuse reuses
+// its request buffers for the next write) can change before the batch
+// commits. Aliasing it persisted the NEXT write's bytes — a git clone's
+// .git/config came back holding the start of a PNG checked out after it.
+func (s *GroupCommitSuite) TestBufferedOpOwnsItsData() {
+	l := s.open()
+	defer l.Close()
+	l.SetGroupCommit(time.Hour, 1000, 1<<20)
+
+	buf := []byte("[core]\n")
+	_, err := l.Append(Op{Kind: OpWrite, Path: "config", Data: buf})
+	s.Require().NoError(err)
+	copy(buf, "\x89PNG\r\n\x1a") // the caller reuses its buffer
+	s.Require().NoError(l.Sync())
+
+	ops, err := l.Replay(0)
+	s.Require().NoError(err)
+	s.Require().Len(ops, 1)
+	s.Equal("[core]\n", string(ops[0].Data))
+}

@@ -11,6 +11,7 @@
 package wal
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -213,6 +214,10 @@ func (l *BboltLog) appendBuffered(op Op) (uint64, error) {
 	}
 	op.Seq = l.nextSeq
 	l.nextSeq++
+	// The op outlives this call (it is marshalled at commit), but Data is the
+	// caller's buffer — go-fuse reuses it for the next request. Own a copy, or
+	// the batch persists whatever was written into the buffer next.
+	op.Data = bytes.Clone(op.Data)
 	l.buf = append(l.buf, op)
 	l.bufBytes += len(op.Data)
 	l.statMu.Lock()
