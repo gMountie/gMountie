@@ -517,6 +517,24 @@ func (c *ConfinedLoopbackFileSystem) Create(name string, flags, mode uint32, _ *
 // Fstatat) can do so. Callers that only need the entry list (OpenDir) close
 // the file immediately after the call returns. Status is fuse.OK on success;
 // the file and entries are nil on any error.
+// openConfinedDirFile opens name as a confined directory (no listing).
+func (c *ConfinedLoopbackFileSystem) openConfinedDirFile(name string) (*os.File, fuse.Status) {
+	parentFd, leaf, err := c.confinedResolve(name)
+	if err != nil {
+		return nil, errnoToStatus(err)
+	}
+	defer func() { _ = unix.Close(parentFd) }()
+	fd, err := unix.Openat2(parentFd, leaf, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: resolveHow,
+	})
+	if err != nil {
+		return nil, errnoToStatus(err)
+	}
+	// os.NewFile takes ownership of the fd.
+	return os.NewFile(uintptr(fd), leaf), fuse.OK
+}
+
 func (c *ConfinedLoopbackFileSystem) openConfinedDir(name string) (*os.File, []os.DirEntry, fuse.Status) {
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {

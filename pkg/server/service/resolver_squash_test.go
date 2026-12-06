@@ -2,10 +2,15 @@ package service
 
 import (
 	"context"
+	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/utils/log"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type SquashResolverSuite struct{ suite.Suite }
@@ -38,4 +43,27 @@ func (s *SquashResolverSuite) TestPopulatesNamesFromRunner() {
 	s.Require().NoError(err)
 	s.Equal("appuser", id.UserName)
 	s.Equal(map[uint32]string{1000: "appgroup"}, id.GroupNames)
+}
+
+// TestNameMissIsDebugButFailureWarns: a squash id with no name entry (getent
+// exit status 2 — e.g. a uid that exists only as a number in a container) is
+// normal: no warning every start. A broken lookup still warns.
+func (s *SquashResolverSuite) TestNameMissIsDebugButFailureWarns() {
+	core, logs := observer.New(zap.DebugLevel)
+	saved := log.Log
+	log.Log = zap.New(core)
+	defer func() { log.Log = saved }()
+
+	notFound := func(ctx context.Context, _ string, _ ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, "sh", "-c", "exit 2").Output()
+	}
+	newSquashResolverWithRunner(5001, 5001, notFound, time.Second)
+	s.Zero(logs.FilterLevelExact(zap.WarnLevel).Len(), "a missing name is not a warning")
+	s.Equal(2, logs.FilterLevelExact(zap.DebugLevel).Len())
+
+	broken := func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("getent: not installed")
+	}
+	newSquashResolverWithRunner(5001, 5001, broken, time.Second)
+	s.Equal(2, logs.FilterLevelExact(zap.WarnLevel).Len(), "a failed lookup still warns")
 }

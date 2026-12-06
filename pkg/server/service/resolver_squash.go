@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pkg/errors"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"go.uber.org/zap"
@@ -36,14 +38,12 @@ func newSquashResolverWithRunner(uid, gid uint32, run commandRunner, timeout tim
 	if name, ok := lookupGetentField(ctx, run, "passwd", uid); ok {
 		userName = name
 	} else {
-		log.Log.Warn("squash resolver: getent passwd lookup failed; user_name will be empty",
-			zap.Uint32("uid", uid))
+		logGetentMiss(ctx, run, "passwd", uid)
 	}
 	if name, ok := lookupGetentField(ctx, run, "group", gid); ok {
 		groupNames[gid] = name
 	} else {
-		log.Log.Warn("squash resolver: getent group lookup failed; group_name will be empty",
-			zap.Uint32("gid", gid))
+		logGetentMiss(ctx, run, "group", gid)
 	}
 
 	// Precompute once. Gids and GroupNames are immutable after this point;
@@ -56,6 +56,22 @@ func newSquashResolverWithRunner(uid, gid uint32, run commandRunner, timeout tim
 		GroupNames: groupNames,
 	}
 	return r
+}
+
+// logGetentMiss reports a squash id without a name. An id the system simply
+// has no entry for (getent exit status 2 — the usual case: a squash uid that
+// exists only as a number, e.g. inside a container) is normal and logged at
+// debug; anything else (getent missing, a timeout) is a warning.
+func logGetentMiss(ctx context.Context, run commandRunner, db string, id uint32) {
+	_, err := run(ctx, "getent", db, strconv.FormatUint(uint64(id), 10))
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 2 {
+		log.Log.Debug("squash resolver: id has no name entry; names stay empty (numeric ids are enforced as usual)",
+			zap.String("db", db), zap.Uint32("id", id))
+		return
+	}
+	log.Log.Warn("squash resolver: getent lookup failed; the name stays empty (numeric ids are enforced as usual)",
+		zap.String("db", db), zap.Uint32("id", id), zap.Error(err))
 }
 
 // lookupGetentField runs `getent <db> <id>` and returns the first colon-delimited

@@ -290,10 +290,9 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
 
 - **Write caching: supported single-writer mode** — DONE: server `delegation.policy: off | exclusive | subtree` (#212), model-checked torture harness (#213–#215), grant lifetime tied to the client WAL (dormant/reclaim, persisted grant table). bounded WAL resources (caps, chunked replay, flush deadlines). quarantine of permanently refused writes (`gmountie wal status`). The single-writer design is complete; `wal.enabled` stays off by default pending real-world (WAN) validation.
 - **Known follow-ups from the 2026-12 review** (tracked, not scheduled):
-  - Delete/rename push events each run an O(cache) subtree scan on the subscriber goroutine (a peer's large `rm -rf` is deletes × cache size).
   - Locally written files keep their pre-write attr version, so their cached chunks drop at the first server refresh; `WriteAndFlush.FinalAttr` could re-prime instead.
   - The transport readahead ring (cache **off** only) is not invalidated by local writes.
-  - Server: `ReadDir` materializes the whole directory before streaming; Subscribe runs one identity-bound `Access` per event per subscriber; per-IP login rate limit (the global verification bound exists).
+  - Server: Subscribe runs one identity-bound `Access` per event per subscriber; per-IP login rate limit (the global verification bound exists).
   - Go 1.27. (The go-fuse 2.12 bump is done — v2.12.1.)
   - **go-fuse v3** — see [D2](#d2--go-fuse-v3-migration) (waiting for the v3.0.0 final; rc1 out).
 

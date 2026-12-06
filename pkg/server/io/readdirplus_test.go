@@ -1,6 +1,7 @@
 package io
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
 )
@@ -315,4 +317,45 @@ func (s *ReadDirPlusSuite) TestReadDirPlusWithoutXattrSkipsListing() {
 		s.False(entries[i].XattrListed, "xattr must not be listed when withXattr=false")
 		s.Nil(entries[i].XattrNames)
 	}
+}
+
+// TestReadDirStreamEmitsChunks: a directory is handed out in chunks of at most
+// batch entries as it is read, never as one slice.
+func (s *ReadDirPlusSuite) TestReadDirStreamEmitsChunks() {
+	dir := s.T().TempDir()
+	for i := range 1100 {
+		s.Require().NoError(os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%04d", i)), nil, 0o644))
+	}
+	fs, err := NewConfinedLoopbackFileSystem(dir)
+	s.Require().NoError(err)
+	var sizes []int
+	st, err := fs.ReadDirStream("", true, false, 500, nil, func(chunk []DirEntryPlus) error {
+		sizes = append(sizes, len(chunk))
+		for _, e := range chunk {
+			s.Require().NotNil(e.Attr)
+		}
+		return nil
+	})
+	s.Require().NoError(err)
+	s.Require().Equal(fuse.OK, st)
+	s.Equal([]int{500, 500, 100}, sizes)
+}
+
+// TestReadDirStreamStopsOnEmitError: a failed send (the client went away)
+// stops the listing and is returned.
+func (s *ReadDirPlusSuite) TestReadDirStreamStopsOnEmitError() {
+	dir := s.T().TempDir()
+	for i := range 30 {
+		s.Require().NoError(os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%02d", i)), nil, 0o644))
+	}
+	fs, err := NewConfinedLoopbackFileSystem(dir)
+	s.Require().NoError(err)
+	calls := 0
+	gone := errors.New("client gone")
+	_, err = fs.ReadDirStream("", false, false, 10, nil, func([]DirEntryPlus) error {
+		calls++
+		return gone
+	})
+	s.Require().ErrorIs(err, gone)
+	s.Equal(1, calls)
 }

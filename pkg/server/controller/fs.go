@@ -238,33 +238,9 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 		return stream.Send(&proto.ReadDirBatch{Status: st})
 	}
 	fctx := createContext(stream.Context(), req.Caller)
-	var entries []serverio.DirEntryPlus
-	var st fuse.Status
-	// ReadDirPlus is a project-owned extension interface — pathfs.FileSystem
-	// is go-fuse's, so the capability is type-asserted with a graceful
-	// fallback to plain OpenDir + nil attrs.
-	if rdp, ok := fs.(serverio.ReadDirPlusser); ok && req.Plus {
-		entries, st = rdp.ReadDirPlus(req.Path, req.WithXattr, fctx)
-	} else {
-		var dirs []fuse.DirEntry
-		dirs, st = fs.OpenDir(req.Path, fctx)
-		if st.Ok() {
-			entries = make([]serverio.DirEntryPlus, len(dirs))
-			for i, d := range dirs {
-				entries[i] = serverio.DirEntryPlus{Entry: d}
-			}
-		}
-	}
-	if !st.Ok() {
-		return stream.Send(&proto.ReadDirBatch{Status: fserr.FromErrno(syscall.Errno(st))})
-	}
-	// Stream batches. An EMPTY directory still sends one empty OK batch so
-	// the client can distinguish success-empty from a stream that produced
-	// nothing.
-	for first := true; first || len(entries) > 0; first = false {
-		n := min(len(entries), readDirBatchSize)
-		batch := &proto.ReadDirBatch{Entries: make([]*proto.DirEntryPlus, n)}
-		for i, e := range entries[:n] {
+	send := func(entries []serverio.DirEntryPlus) error {
+		batch := &proto.ReadDirBatch{Entries: make([]*proto.DirEntryPlus, len(entries))}
+		for i, e := range entries {
 			batch.Entries[i] = &proto.DirEntryPlus{
 				Entry: &proto.DirEntry{
 					Mode: e.Entry.Mode,
@@ -277,10 +253,49 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 				XattrNames:  e.XattrNames,
 			}
 		}
-		if err := stream.Send(batch); err != nil {
-			return err
+		return stream.Send(batch)
+	}
+	// Stream the listing as it is read: a large directory is never held in
+	// memory whole, and the first batch leaves before the last entry is read.
+	sent := 0
+	emit := func(chunk []serverio.DirEntryPlus) error {
+		sent++
+		return send(chunk)
+	}
+	var st fuse.Status
+	var sendErr error
+	if rds, ok := fs.(serverio.ReadDirStreamer); ok {
+		st, sendErr = rds.ReadDirStream(req.Path, req.Plus, req.Plus && req.WithXattr, readDirBatchSize, fctx, emit)
+	} else {
+		// No streaming capability: list in one go, send in batches.
+		var all []serverio.DirEntryPlus
+		if rdp, ok := fs.(serverio.ReadDirPlusser); ok && req.Plus {
+			all, st = rdp.ReadDirPlus(req.Path, req.WithXattr, fctx)
+		} else {
+			var dirs []fuse.DirEntry
+			dirs, st = fs.OpenDir(req.Path, fctx)
+			for _, d := range dirs {
+				all = append(all, serverio.DirEntryPlus{Entry: d})
+			}
 		}
-		entries = entries[n:]
+		for st.Ok() && len(all) > 0 && sendErr == nil {
+			n := min(len(all), readDirBatchSize)
+			sendErr = emit(all[:n])
+			all = all[n:]
+		}
+	}
+	if sendErr != nil {
+		return sendErr
+	}
+	if !st.Ok() {
+		// In-band status; after earlier batches it ends the listing (the
+		// client checks every batch's status).
+		return stream.Send(&proto.ReadDirBatch{Status: fserr.FromErrno(syscall.Errno(st))})
+	}
+	if sent == 0 {
+		// An EMPTY directory still sends one empty OK batch so the client can
+		// distinguish success-empty from a stream that produced nothing.
+		return send(nil)
 	}
 	return nil
 }
