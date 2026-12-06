@@ -166,6 +166,8 @@ func snapshotSent(stream *stubSubscribeStream) []*proto.SubscribeEvent {
 func (s *SubscribeStreamSuite) TestDeniedPathIsFiltered() {
 	bus, waitRegistered := s.newSignallingBus()
 	defer bus.Close()
+	// Visibility is "may look up names in the parent": /public is searchable,
+	// /secret is not.
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/public": true})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -177,12 +179,12 @@ func (s *SubscribeStreamSuite) TestDeniedPathIsFiltered() {
 	// /secret first, /public second: per-subscriber channel ordering means
 	// that once /public is observed, /secret has definitely been processed
 	// (and filtered) — no fixed drain needed.
-	bus.Emit("vol-test", "/secret", 1, serverio.KindMutated, "")
-	bus.Emit("vol-test", "/public", 2, serverio.KindMutated, "")
+	bus.Emit("vol-test", "/secret/x", 1, serverio.KindMutated, "")
+	bus.Emit("vol-test", "/public/x", 2, serverio.KindMutated, "")
 
 	s.Require().Eventually(func() bool {
 		for _, ev := range snapshotSent(stream) {
-			if ev.Path == "/public" {
+			if ev.Path == "/public/x" {
 				return true
 			}
 		}
@@ -190,7 +192,7 @@ func (s *SubscribeStreamSuite) TestDeniedPathIsFiltered() {
 	}, 2*time.Second, 5*time.Millisecond, "allowed-path event must reach subscriber")
 
 	for _, ev := range snapshotSent(stream) {
-		s.NotEqual("/secret", ev.Path, "denied-path event must not reach subscriber")
+		s.NotEqual("/secret/x", ev.Path, "denied-path event must not reach subscriber")
 	}
 	s.joinSubscribe(cancel, done)
 }
@@ -227,6 +229,7 @@ func (s *SubscribeStreamSuite) TestRenameRequiresBothPathsAccessible() {
 	bus, waitRegistered := s.newSignallingBus()
 	defer bus.Close()
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/visible": true})
+	// /hidden (old side's parent) is not searchable, /visible is.
 
 	ctx, cancel := context.WithCancel(context.Background())
 	stream := newStubSubscribeStream(ctx)
@@ -238,7 +241,7 @@ func (s *SubscribeStreamSuite) TestRenameRequiresBothPathsAccessible() {
 	// heartbeat is a sentinel — heartbeats always pass the filter and the
 	// per-subscriber channel preserves order, so once it arrives the rename
 	// has definitely been processed (and filtered).
-	bus.EmitRename("vol-test", "/hidden", "/visible", 1, "")
+	bus.EmitRename("vol-test", "/hidden/a", "/visible/b", 1, "")
 	bus.Emit("vol-test", "", 0, serverio.KindHeartbeat, "")
 
 	s.Require().Eventually(func() bool {
@@ -319,3 +322,30 @@ func (s *SubscribeStreamSuite) TestDeleteInHiddenDirIsFiltered() {
 }
 
 func TestSubscribeStreamSuite(t *testing.T) { suite.Run(t, new(SubscribeStreamSuite)) }
+
+// TestDanglingSymlinkEventReachesSubscriber: an event for a name whose own
+// access() fails (a dangling symlink — access follows links; here the leaf is
+// simply not allowed) is delivered when its parent is searchable. It used to
+// be dropped, so peers kept a stale negative entry for a new symlink.
+func (s *SubscribeStreamSuite) TestDanglingSymlinkEventReachesSubscriber() {
+	bus, waitRegistered := s.newSignallingBus()
+	defer bus.Close()
+	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/dir": true})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := newStubSubscribeStream(ctx)
+	done := make(chan error, 1)
+	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
+	waitRegistered()
+
+	bus.Emit("vol-test", "/dir/link", 1, serverio.KindMutated, "")
+	s.Require().Eventually(func() bool {
+		for _, ev := range snapshotSent(stream) {
+			if ev.Path == "/dir/link" {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 5*time.Millisecond, "the dangling symlink's event must be delivered")
+	s.joinSubscribe(cancel, done)
+}

@@ -46,6 +46,12 @@ type FileLock struct {
 // decoupling: the interface still uses proto.FsError as its errno/error type
 // throughout — the generated wire error enum doubles as the client-side domain
 // errno (a full errno-type split is out of scope).
+// SyntheticInoBase starts the range of inode numbers a backend layer invents
+// for entries that do not exist on the server yet (the WAL overlay's deferred
+// creates): top bit set, a range no real filesystem hands out. Once the entry
+// is flushed the backend reports the server's real number instead.
+const SyntheticInoBase = uint64(1) << 63
+
 type Attr struct {
 	Ino       uint64
 	Size      uint64

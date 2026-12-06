@@ -383,6 +383,37 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmitsMutationEventOnSuccess() 
 	}
 }
 
+// An fd write after its file was renamed must emit under the NEW name: keyed
+// on the open-time name, the event invalidated a path that no longer existed
+// and peers kept serving the renamed file's stale content.
+func (s *RpcFileServerTestSuite) TestWriteAfterRenameEmitsForNewPath() {
+	events, _, cancel := s.bus.Subscribe("testVolume", "")
+	defer cancel()
+	mockFs := new(pathfs2.MockFileSystem)
+	mockFile := new(nodefs2.MockFile)
+	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
+	sess, _ := s.sessionMgr.Get(s.sessionID)
+	fd := sess.RegisterFile("testVolume", "old.txt", mockFile)
+	s.sessionMgr.RenameOpenFiles("testVolume", "old.txt", "new.txt")
+
+	mockFile.EXPECT().Write([]byte("hi"), int64(0)).Return(uint32(2), fuse.OK)
+	mockFile.EXPECT().Flush().Return(fuse.OK)
+	mockFs.EXPECT().GetAttr("new.txt", mock.Anything).Return(&fuse.Attr{Size: 2}, fuse.OK).Once()
+	mockFile.EXPECT().Release().Return().Maybe()
+
+	reply, err := s.server.WriteAndFlush(testAuthedCtx("test-user"), &proto.WriteAndFlushRequest{
+		Volume: "testVolume", Fd: fd, Data: []byte("hi"), SessionId: s.sessionID,
+	})
+	s.Require().NoError(err)
+	s.Equal(proto.FsError_FS_OK, reply.Status)
+	select {
+	case ev := <-events:
+		s.Equal("new.txt", ev.Path)
+	case <-time.After(time.Second):
+		s.FailNow("timed out waiting for mutation event")
+	}
+}
+
 // TestWriteAndFlush_ReplaySameRequestIDExecutesOnce: a retried RPC with the
 // same request_id must replay the cached reply, not re-apply the write. The
 // .Once() pins on Write/Flush/GetAttr are the executed-exactly-once proof.

@@ -1313,3 +1313,42 @@ func (s *LayerSuite) TestListDirOfUndelegatedParentShowsPendingChildState() {
 		s.NotEqual("e", e.Name, "the pending unlink must hide e in the root listing too")
 	}
 }
+
+// TestReadlinkOfDeferredSymlink: a symlink created under write caching exists
+// only in the overlay; readlink must answer from it (it went to the server and
+// failed — `git add` of a checked-out symlink: "readlink: Stale file handle").
+func (s *LayerSuite) TestReadlinkOfDeferredSymlink() {
+	s.grant("dir")
+	_, err := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	_, st := s.layer.Symlink(s.ctx, "../target", "dir/link")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	got, st := s.layer.Readlink(s.ctx, "dir/link")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal("../target", got)
+
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "dir/link"))
+	_, st = s.layer.Readlink(s.ctx, "dir/link")
+	s.Equal(proto.FsError_FS_ENOENT, st)
+}
+
+// TestListXAttrAndAccessOfDeferredFile: listxattr and access on a file that
+// exists only in the overlay answer from it; a pending xattr change of a
+// server file is merged over the server's list.
+func (s *LayerSuite) TestListXAttrAndAccessOfDeferredFile() {
+	s.grant("dir")
+	_, err := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	_, _, st := s.layer.Create(s.ctx, "dir", "f", 0, 0o100640)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.SetXAttr(s.ctx, "dir/f", "user.a", []byte("1"), 0))
+
+	names, st := s.layer.ListXAttr(s.ctx, "dir/f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal([]string{"user.a"}, names)
+
+	s.Equal(proto.FsError_FS_OK, s.layer.Access(s.ctx, "dir/f", 6), "owner rw-")
+	s.Equal(proto.FsError_FS_EACCES, s.layer.Access(s.ctx, "dir/f", 1), "no owner x")
+	s.Equal(proto.FsError_FS_OK, s.layer.Access(s.ctx, "dir/f", 0), "F_OK")
+}

@@ -15,6 +15,7 @@ import (
 	pathfs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/pathfs"
 
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"
@@ -133,6 +134,37 @@ func (s *RpcServerTestSuite) TestRename() {
 	s.Require().NoError(err)
 	s.Assert().NotNil(reply)
 	s.Assert().Equal(proto.FsError_FS_OK, reply.Status)
+}
+
+// A rename re-points fds open under the old name (the file itself, or one
+// beneath a renamed directory): their later fd-op events and arbitration
+// must name the new path. A failed rename leaves them alone.
+func (s *RpcServerTestSuite) TestRenameRepointsOpenFds() {
+	mockFs := new(pathfs2.MockFileSystem)
+	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
+	mockFs.EXPECT().Rename("d", "e", mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().Rename("e/f", "g", mock.Anything).Return(fuse.EACCES).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	sess, err := s.sessionMgr.Get(s.sessionID)
+	s.Require().NoError(err)
+	fd := sess.RegisterFile("testVolume", "d/f", nodefs.NewDefaultFile())
+	path := func() string {
+		e, ok := sess.GetFile(fd)
+		s.Require().True(ok)
+		return e.Path()
+	}
+	rename := func(oldName, newName, reqID string) {
+		_, err := s.server.Rename(testAuthedCtx("test-user"), &proto.RenameRequest{
+			Volume: "testVolume", OldName: oldName, NewName: newName,
+			Caller: CreateCaller(0, 0, 0), SessionId: s.sessionID, RequestId: reqID,
+		})
+		s.Require().NoError(err)
+	}
+
+	rename("d", "e", "rn-1")
+	s.Equal("e/f", path())
+	rename("e/f", "g", "rn-2")
+	s.Equal("e/f", path(), "a failed rename must not move the fd")
 }
 
 func (s *RpcServerTestSuite) TestStatFs() {

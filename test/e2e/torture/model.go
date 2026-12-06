@@ -30,6 +30,7 @@ import (
 type node struct {
 	dir  bool
 	data []byte
+	link string // symlink target ("" = not a symlink)
 }
 
 // model is the expected filesystem state: volume-relative slash paths → node.
@@ -90,12 +91,15 @@ const (
 	// opPunch writes through an fd and then punches a hole through the SAME
 	// fd: the buffered write must reach the server before the hole.
 	opPunch
+	// opSymlink creates a symlink (often dangling): its target must read back
+	// through a deferred create, and it is renamed and unlinked like a file.
+	opSymlink
 	numOpKinds
 )
 
 func (k opKind) String() string {
 	return [...]string{"mkdir", "write", "append", "truncate", "rename-file", "rename-dir", "unlink", "rmdir",
-		"rename-open", "punch"}[k]
+		"rename-open", "punch", "symlink"}[k]
 }
 
 // op is one generated operation.
@@ -112,6 +116,8 @@ func (o op) String() string {
 	switch o.kind {
 	case opRenameFile, opRenameDir:
 		return fmt.Sprintf("%s %s -> %s", o.kind, o.p, o.dst)
+	case opSymlink:
+		return fmt.Sprintf("%s %s (-> %q)", o.kind, o.p, o.dst)
 	case opRenameOpen:
 		return fmt.Sprintf("%s %s -> %s (+%d bytes via the open fd)", o.kind, o.p, o.dst, len(o.data))
 	case opPunch:
@@ -129,6 +135,9 @@ func (o op) String() string {
 // on other clients): the target(s) and their parent directories' listings.
 func (o op) touched() []string {
 	out := []string{o.p}
+	if o.kind == opSymlink {
+		return out // dst is the link's target, not a path of the tree
+	}
 	if o.dst != "" {
 		out = append(out, o.dst)
 	}
@@ -142,7 +151,10 @@ var names = []string{"a", "b", "c", "d", "e", "f"}
 // gen draws the next valid op for the current model state.
 func gen(r *rand.Rand, m *model) op {
 	dirs := append([]string{""}, m.sorted(func(_ string, n *node) bool { return n.dir })...)
-	files := m.sorted(func(_ string, n *node) bool { return !n.dir })
+	files := m.sorted(func(_ string, n *node) bool { return !n.dir && n.link == "" })
+	// entries are the non-directories (files and symlinks): what rename-file
+	// and unlink act on. Data ops only ever target files.
+	entries := m.sorted(func(_ string, n *node) bool { return !n.dir })
 	freeIn := func(dir string) (string, bool) {
 		start := r.IntN(len(names))
 		for i := range names {
@@ -195,12 +207,12 @@ func gen(r *rand.Rand, m *model) op {
 				return op{kind: k, p: f, size: int64(r.IntN(len(m.m[f].data) + 4097))}
 			}
 		case opRenameFile:
-			if len(files) == 0 {
+			if len(entries) == 0 {
 				continue
 			}
-			src := files[r.IntN(len(files))]
-			if r.IntN(2) == 0 && len(files) > 1 { // rename over an existing file
-				if dst := files[r.IntN(len(files))]; dst != src {
+			src := entries[r.IntN(len(entries))]
+			if r.IntN(2) == 0 && len(entries) > 1 { // rename over an existing file/link
+				if dst := entries[r.IntN(len(entries))]; dst != src {
 					return op{kind: k, p: src, dst: dst}
 				}
 				continue
@@ -219,8 +231,13 @@ func gen(r *rand.Rand, m *model) op {
 			}
 			return op{kind: k, p: src, dst: dst}
 		case opUnlink:
-			if len(files) > 0 {
-				return op{kind: k, p: files[r.IntN(len(files))]}
+			if len(entries) > 0 {
+				return op{kind: k, p: entries[r.IntN(len(entries))]}
+			}
+		case opSymlink:
+			if p, ok := freeIn(dirs[r.IntN(len(dirs))]); ok {
+				targets := []string{"../" + names[r.IntN(len(names))], names[r.IntN(len(names))] + "/x", "/abs/" + names[r.IntN(len(names))]}
+				return op{kind: k, p: p, dst: targets[r.IntN(len(targets))]}
 			}
 		case opRenameOpen:
 			if len(files) == 0 {
@@ -278,6 +295,8 @@ func exec(root string, o op) error {
 		return os.Remove(abs(o.p))
 	case opRmdir:
 		return os.Remove(abs(o.p))
+	case opSymlink:
+		return os.Symlink(o.dst, abs(o.p))
 	case opRenameOpen:
 		f, err := os.OpenFile(abs(o.p), os.O_WRONLY|os.O_APPEND, 0)
 		if err != nil {
@@ -343,6 +362,8 @@ func (m *model) apply(o op) {
 		}
 	case opUnlink, opRmdir:
 		delete(m.m, o.p)
+	case opSymlink:
+		m.m[o.p] = &node{link: o.dst}
 	case opRenameOpen:
 		n := m.m[o.p]
 		delete(m.m, o.p)
@@ -376,6 +397,14 @@ func snapshot(root string) (*model, error) {
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			out.m[rel] = &node{dir: true}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			t, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			out.m[rel] = &node{link: t}
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -418,6 +447,8 @@ func diff(want, got *model, limit int) string {
 			add("missing %s", p)
 		case w.dir != g.dir:
 			add("%s: want dir=%v, got dir=%v", p, w.dir, g.dir)
+		case w.link != g.link:
+			add("%s: want symlink %q, got %q", p, w.link, g.link)
 		case !w.dir && !bytes.Equal(w.data, g.data):
 			first, last := firstDiff(w.data, g.data)
 			add("%s: content differs (want %d bytes, got %d bytes; first differing byte %d, last %d)",
@@ -466,8 +497,14 @@ func observe(root string, paths []string) *model {
 	out := newModel()
 	for _, p := range paths {
 		abs := filepath.Join(root, filepath.FromSlash(p))
-		fi, err := os.Stat(abs)
+		fi, err := os.Lstat(abs)
 		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if t, err := os.Readlink(abs); err == nil {
+				out.m[p] = &node{link: t}
+			}
 			continue
 		}
 		if fi.IsDir() {

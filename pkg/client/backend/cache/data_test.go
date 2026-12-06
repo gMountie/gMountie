@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"sync/atomic"
 	"testing"
 
 	"github.com/pkg/errors"
@@ -220,12 +221,12 @@ func (s *DataCacheTestSuite) TestPruneAfterInvalidateDoesNotResurrect() {
 // DURING the invalidation, runs a concurrent reader's load-and-insert (hook).
 type racingReaderPersist struct {
 	stalePersist
-	cleaned bool
+	cleaned atomic.Bool // set on the async persist worker, read by readers
 	hook    func()
 }
 
 func (r *racingReaderPersist) GetChunkRef(path string, idx int) (persist.ChunkRef, bool, error) {
-	if r.cleaned {
+	if r.cleaned.Load() {
 		return persist.ChunkRef{}, false, nil
 	}
 	return r.stalePersist.GetChunkRef(path, idx)
@@ -235,7 +236,7 @@ func (r *racingReaderPersist) InvalidatePathChunks(string) error {
 	if r.hook != nil {
 		r.hook()
 	}
-	r.cleaned = true
+	r.cleaned.Store(true)
 	return nil
 }
 

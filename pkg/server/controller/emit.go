@@ -108,10 +108,15 @@ func (r *RpcServerImpl) statAttrsAndEmit(ctx context.Context, fs pathfs.FileSyst
 	return nil
 }
 
-// renameEmit runs op and, when it returns fuse.OK, emits the rename event
-// for oldName→newName with the new path's fresh version.
+// renameEmit runs op and, when it returns fuse.OK, re-points open fds under
+// oldName (their later fd-op events and arbitration must name the new path)
+// and emits the rename event for oldName→newName with the new path's fresh
+// version.
 func (r *RpcServerImpl) renameEmit(ctx context.Context, fs pathfs.FileSystem, volume, oldName, newName string, caller *proto.Caller, op func() fuse.Status) fuse.Status {
 	s := op()
+	if s == fuse.OK && r.sessions != nil {
+		r.sessions.RenameOpenFiles(volume, oldName, newName)
+	}
 	if s == fuse.OK && r.bus.HasSubscribers(volume) {
 		r.bus.EmitRename(volume, oldName, newName, versionAfter(ctx, fs, newName, caller), sessionIDFromContext(ctx))
 	}
