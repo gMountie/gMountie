@@ -341,6 +341,38 @@ func (s *ApplySuite) TestApply_HappyPath_MkdirBatch() {
 	s.Positive(s.wmStore.advanceCount())
 }
 
+// TestApply_WriteToReadOnlyCreatedFile: git creates objects 0444 and writes
+// them through the create fd. Replaying those writes re-opens the path, which
+// the mode refuses — the owner override must let them land, and the file must
+// keep its 0444 mode. Before, the write ordered-halted with EACCES and the
+// batch was quarantined.
+func (s *ApplySuite) TestApply_WriteToReadOnlyCreatedFile() {
+	const vol = "vol"
+	s.bindVolume(vol)
+	caller := CreateCaller(uint32(os.Getuid()), uint32(os.Getgid()), 0)
+	ops := []*proto.WalOp{
+		{Seq: 1, Op: &proto.WalOp_Create{Create: &proto.CreateRequest{
+			Volume: vol, Caller: caller, Path: "obj", Flags: uint32(os.O_WRONLY), Mode: 0o444,
+			SessionId: s.sessionID, RequestId: "c1",
+		}}},
+		{Seq: 2, Op: &proto.WalOp_Write{Write: &proto.WriteOp{
+			Volume: vol, Caller: caller, Path: "obj", Offset: 0, Data: []byte("blob"),
+		}}},
+	}
+	stream := newStubApplyStream(s.ctxWithSession(), ops...)
+	s.Require().NoError(s.server.Apply(stream))
+	s.Require().NotNil(stream.acked)
+	s.Equal(proto.FsError_FS_OK, stream.acked.Fserr)
+	s.Equal(uint64(2), stream.acked.Watermark)
+
+	data, err := os.ReadFile(filepath.Join(s.dir, "obj"))
+	s.Require().NoError(err)
+	s.Equal("blob", string(data))
+	info, err := os.Stat(filepath.Join(s.dir, "obj"))
+	s.Require().NoError(err)
+	s.Equal(os.FileMode(0o444), info.Mode().Perm(), "the override must restore the mode")
+}
+
 // TestApply_DuplicateMkdir_SkipsEEXIST: a duplicate mkdir of an ALREADY-EXISTING
 // directory (e.g. concurrent npm extraction racing a shared parent) must be
 // SKIPPED as an idempotent no-op, not ordered-halted. A halt would discard the

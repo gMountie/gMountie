@@ -51,6 +51,7 @@ import (
 	"syscall"
 
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
 	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc/codes"
@@ -538,7 +539,7 @@ func (r *RpcServerImpl) applyWrite(
 	req *proto.WriteOp,
 ) fuse.Status {
 	fctx := createContext(ctx, req.Caller)
-	file, st := fs.Open(req.Path, syscall.O_WRONLY, fctx)
+	file, st := openForDeferredWrite(fs, req.Path, fctx)
 	if st != fuse.OK {
 		return st
 	}
@@ -564,6 +565,38 @@ func (r *RpcServerImpl) applyWrite(
 		r.emitMutatedAttr(ctx, volume, req.Path, nil)
 	}
 	return fuse.OK
+}
+
+// openForDeferredWrite opens path O_WRONLY for a deferred write, with an
+// owner override. On the client the write went through an fd opened when the
+// file was created (or before a chmod), and POSIX lets such an fd write
+// whatever the mode bits now say — git creates its object and pack files
+// 0444 and then writes them. Replaying the write re-opens the path, which the
+// mode refuses (EACCES), so the writes were quarantined and the repository
+// corrupted. Like knfsd's owner override, a refused open by the file's owner
+// briefly grants owner write (u+w), opens, and restores the mode. The chmod
+// runs with the caller's credentials, so the kernel allows it only for the
+// owner (or CAP_FOWNER), who could grant themselves write anyway: no new
+// right, and group/other bits never change.
+func openForDeferredWrite(fs pathfs.FileSystem, path string, fctx *fuse.Context) (nodefs.File, fuse.Status) {
+	file, st := fs.Open(path, syscall.O_WRONLY, fctx)
+	if st != fuse.EACCES {
+		return file, st
+	}
+	attr, gst := fs.GetAttr(path, fctx)
+	if !gst.Ok() || attr.Mode&syscall.S_IFMT != syscall.S_IFREG || attr.Mode&syscall.S_IWUSR != 0 {
+		return nil, st // not a mode-bits refusal the owner override can lift
+	}
+	perm := attr.Mode &^ syscall.S_IFMT
+	if fs.Chmod(path, perm|syscall.S_IWUSR, fctx) != fuse.OK {
+		return nil, st // not the owner
+	}
+	file, ost := fs.Open(path, syscall.O_WRONLY, fctx)
+	if cst := fs.Chmod(path, perm, fctx); cst != fuse.OK {
+		log.Log.Warn("wal apply: restoring mode after owner-override open failed",
+			zap.String("path", path), zap.Uint32("mode", perm), zap.String("status", cst.String()))
+	}
+	return file, ost
 }
 
 // walOpVolumeCaller extracts the volume and caller from the first op in a
