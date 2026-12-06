@@ -5,7 +5,7 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
  * <Pacer> — the marmot mascot in a small card.
  * Usable globally in MDX (registered via src/theme/MDXComponents.js).
  *
- *   <Pacer>Stuck? Pacer triages the issue tracker on Tuesdays.</Pacer>
+ *   <Pacer>Stuck? The maintainers triage issues weekly.</Pacer>
  *   <Pacer pose="pointing" action="Open an issue" href="https://github.com/...">
  *     Something looks off?
  *   </Pacer>
@@ -13,13 +13,14 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
  *     If readdir returns EIO, check `gmountie status` first.
  *   </Pacer>
  *
- * pose:   thinking (default) | pointing | confused | sleeping | waving
+ * pose:   thinking (default) | pointing | confused | sleeping
  * inline: renders the card horizontally inside prose
  */
 const POSES = {
   thinking: 'img/mascot-thinking.svg',
   pointing: 'img/mascot-pointing.svg',
   confused: 'img/mascot-confused.svg',
+  sleeping: 'img/mascot-sleeping.svg',
   default:  'img/mascot.svg',
 };
 

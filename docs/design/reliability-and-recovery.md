@@ -1,17 +1,16 @@
 # Reliability and Recovery
 
 **Status:** Shipped (PR #119, 2026-06-14)
-**Last updated:** 2026-06-14
 
 The durable record of gMountie's client-side recovery model: how open file
 handles survive a `gmountie serve` process restart without an external
 database, and without the application ever seeing an error.
 
 Sessions, identity binding, and transport security are covered in
-[security-and-transport.md](security-and-transport.md). The cache layer,
+[Security & transport](security-and-transport.md). The cache layer,
 which survives restarts independently and continues serving from its on-disk
 tier after a reclaim, is covered in
-[caching-and-consistency.md](caching-and-consistency.md).
+[Caching & consistency](caching-and-consistency.md).
 
 ---
 

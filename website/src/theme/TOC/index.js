@@ -15,7 +15,7 @@ export default function TOCWrapper(props) {
       <TOC {...props} />
       <aside className="pacer-card">
         <img src={mascot} alt="" />
-        <p>Stuck on something? Pacer triages the issue tracker on Tuesdays.</p>
+        <p>Stuck on something? The maintainers triage issues weekly.</p>
         <a href="https://github.com/gMountie/gMountie/issues">Open an issue ↗</a>
       </aside>
     </div>

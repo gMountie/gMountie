@@ -272,7 +272,7 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
 - **Session-scoped auth + session ownership binding** (v0.7/v0.8) — verify credentials once per session, authorize by `session_id`; sessions bound to the caller identity; `session_id` redacted in logs.
 - **Cert revocation without restart** (v0.10) — `auth.revoked_serials` + `POST /ops/acl/reload`; mount-time referrals via `VolumeService.Resolve`.
 - **macOS client** (v0.12) and **single-blob `GMOUNTIE_CREDENTIALS` mounts** (v0.14).
-- **Server-side `copy_file_range`, `lseek` (`SEEK_DATA`/`SEEK_HOLE`), xattr writes** (v0.15) — see [server-side-copy-and-fs-ops.md](design/server-side-copy-and-fs-ops.md).
+- **Server-side `copy_file_range`, `lseek` (`SEEK_DATA`/`SEEK_HOLE`), xattr writes** (v0.15) — see [Server-side copy & FS ops](design/server-side-copy-and-fs-ops.md).
 - **Server TLS leaf live-reload** (v0.15) — cert rotation without restart on both listeners; see [Security & Transport](design/security-and-transport.md).
 - **Resilient mount retry** (v0.16) — transient FS-RPC failures retry within `rpc.retry_window` (default 60 s) with fresh per-attempt deadlines and a session-change guard; `server.session.grace_period` configurable (default 60 s, must stay ≥ the client window).
 - **`get.gmountie.dev` install script** (v0.16) — `curl | sh` installer published from `website/static/install.sh`; see [Operations & Packaging](design/operations-and-packaging.md).

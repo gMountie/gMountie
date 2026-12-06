@@ -54,4 +54,6 @@ custom domain into the build output. No manual `npm run deploy` is needed.
 
 The theme re-skins Infima with the "Bonded Courier" design system tokens
 (`src/css/custom.css`): ember accent, paper/ink surfaces, Newsreader + Geist. Logo,
-favicon, and wordmark in `static/img/` come from `gMountie-brand/brand/design-system/`.
+favicons, mascots, og card and webfonts come from `org/brand/design-system/`
+(`assets/`, `assets/raster/`, `fonts/`); the header wordmark is live text styled
+like the brand `.wordmark` class. No analytics.

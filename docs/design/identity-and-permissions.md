@@ -1,7 +1,6 @@
 # Identity, Permissions, and Local Transparency
 
 **Status:** Shipped (Phase 1a → 3, 2026-05-28)
-**Last updated:** 2026-05-28
 
 This is the durable record of gMountie's identity model. The brainstorm
 spec and per-phase implementation plans that drove the design have been

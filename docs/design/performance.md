@@ -1,7 +1,6 @@
 # gMountie Performance Design
 
 **Status:** Living document
-**Last updated:** 2026-05-27
 
 This document covers the throughput and latency optimizations implemented in
 gMountie, the serialization and data-copy model, how performance is measured and
@@ -9,9 +8,9 @@ tracked across releases, and the deferred work that remains when the current
 improvements become the binding constraint.
 
 The wire protocol, sessions, and reliability primitives are documented in
-[architecture.md](architecture.md) and are not repeated here. The client-side
+[Architecture & protocol](architecture.md) and are not repeated here. The client-side
 cache and its consistency model are covered in
-[caching-and-consistency.md](caching-and-consistency.md).
+[Caching & consistency](caching-and-consistency.md).
 
 ## 1. Where performance is won and lost
 

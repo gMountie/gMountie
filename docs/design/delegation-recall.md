@@ -2,7 +2,6 @@
 
 **Status:** **Experimental, off by default** — the server side is gated by `server.delegation.policy` (`off` | `exclusive` | `subtree`, default `off`) and the client side by `wal.enabled` (default `false`). `exclusive` — the single-writer mode, §10 — is the one being made supportable; `subtree` (multi-writer) stays experimental.
 Phase 1 (delegation + recall coherence layer) shipped (2026-06-23). Phase 2 (WAL + deferred writes) shipped (2026-06-24). Handoff-correctness hardening shipped (2026-07-02). Read-path recall, transient-halt retry, and RecallAck abort signalling shipped (2026-07-03). Single-writer mode: policies (#212), torture harness (#213–#215), grant lifetime (#216), bounded resources (#217) shipped (2026-12).
-**Last updated:** 2026-12-04
 
 This document covers gMountie's write-delegation and recall system: how clients
 can hold a write-delegation over a subtree, how the server arbitrates grants and

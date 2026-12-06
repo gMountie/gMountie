@@ -1,13 +1,12 @@
 # Client Architecture — Composable Backend Layer Stack
 
 **Status:** Shipped (2026-06-22, #167); WAL layer added behind `wal.enabled` (experimental, default off)
-**Last updated:** 2026-12-03
 
 This document describes the durable architecture of the gMountie client's
 backend layer stack as built. It covers the package layout, the two composition
 planes, the layering contracts, capability negotiation, the metrics seam, and
 the conformance harness. The write-caching layer (WAL + delegation) that plugs
-into this stack is described in [delegation-recall.md](delegation-recall.md).
+into this stack is described in [Write delegation & recall](delegation-recall.md).
 
 ---
 

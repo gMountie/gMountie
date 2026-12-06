@@ -1,12 +1,11 @@
 # gMountie Client Cache & Consistency Model
 
 **Status:** Living document
-**Last updated:** 2026-05-27
 
 This document covers the client-side cache and the consistency model that
 governs its freshness. It describes the Phase 4 subsystems; the underlying
 wire protocol, sessions, and reliability primitives are documented in
-[architecture.md](architecture.md) and are not repeated here.
+[Architecture & protocol](architecture.md) and are not repeated here.
 
 > **Note on architecture.md §9:** that document deliberately lists
 > "No client-side cache" and "No bidirectional RPCs from server to client"

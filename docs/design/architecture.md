@@ -1,7 +1,6 @@
 # gMountie Architecture & Protocol Overview
 
 **Status:** Living document
-**Last updated:** 2026-06-09
 
 This document describes how gMountie is shaped today: the pieces, the wire
 protocol's surface, and the contracts each side relies on. No code-level
@@ -9,7 +8,7 @@ detail — for that, the package READMEs and source comments are the source
 of truth.
 
 For UID/GID semantics and the identity model see
-[identity-and-permissions.md](identity-and-permissions.md) — the durable
+[Identity & permissions](identity-and-permissions.md) — the durable
 record of the shipped identity feature.
 
 ## 1. What gMountie is
@@ -75,7 +74,7 @@ Cross-cutting concerns — request logging, auth, optional Prometheus
 metrics — are gRPC interceptors. Identity resolution and per-op
 credential binding (UID/GID handling) happen in the service/io layers
 and are the subject of their own design document
-([identity-and-permissions.md](identity-and-permissions.md)).
+([Identity & permissions](identity-and-permissions.md)).
 
 ### 3.2 The client
 
@@ -90,7 +89,7 @@ extracted from this repo for a future separate desktop repository.)
 
 The mount itself is FUSE-bound behind a platform-independent backend seam: Linux
 mounts via `hanwen/go-fuse`, macOS via a cgofuse adapter over the same seam. See
-[macos-mount.md](macos-mount.md).
+[macOS mount](macos-mount.md).
 
 The client also runs a small gRPC client wrapper that:
 - Holds the single connection to the server.
@@ -314,8 +313,8 @@ permissions natively. The UID/GID the client forwards on the wire is
 advisory display data, never an authority. Per-volume ACLs
 (`auth.users[].volumes`, `auth.default_allow`) gate which volumes a
 principal can touch at all. Full model:
-[identity-and-permissions.md](identity-and-permissions.md) and
-[security-and-transport.md](security-and-transport.md).
+[Identity & permissions](identity-and-permissions.md) and
+[Security & transport](security-and-transport.md).
 
 TLS at the transport layer ships as well: the server auto-generates a
 certificate, and the client chooses a verification mode (`verify`,
@@ -337,9 +336,9 @@ measurements behind the default.
 > **Since implemented.** Several items this section originally listed as
 > "not done" have shipped. Streaming `Read`/`Write` (no more 4 MiB
 > ceiling) and frame-size negotiation are documented in
-> [performance.md](performance.md). The client-side cache and the
+> [Performance design](performance.md). The client-side cache and the
 > server-push `Subscribe` invalidation channel are documented in
-> [caching-and-consistency.md](caching-and-consistency.md).
+> [Caching & consistency](caching-and-consistency.md).
 
 The protocol still does not do:
 
