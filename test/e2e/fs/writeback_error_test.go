@@ -45,11 +45,7 @@ func (s *WritebackErrorSuite) SetupSuite() {
 	testAppCtx, err := utils.NewAppTestingContext(
 		utils.WithBasicAuth("test", "test"),
 		utils.WithExistingVolume("wberr", dir),
-		utils.WithFUSEConfig(clientConfig.FUSEConfig{
-			MaxWriteBytes:  clientConfig.DefaultFUSEMaxWriteBytes,
-			MaxBackground:  64,
-			WritebackCache: true,
-		}),
+		utils.WithFUSE(func(c *clientConfig.FUSEConfig) { c.WritebackCache = true }),
 	)
 	if err != nil {
 		_ = exec.Command("sudo", "umount", dir).Run()

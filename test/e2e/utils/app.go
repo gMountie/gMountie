@@ -283,13 +283,19 @@ func WithCache(cfg clientConfig.CacheConfig) TestOptions {
 	}
 }
 
-// WithFUSEConfig overrides the FUSE kernel tuning for the mount built
-// by NewAppTestingContext. The default is the package-level off/default
-// values (WritebackCache: false); pass a FUSEConfig with
-// WritebackCache: true to exercise the kernel writeback path.
-func WithFUSEConfig(cfg clientConfig.FUSEConfig) TestOptions {
+// WithFUSE adjusts the FUSE kernel tuning of the mount built by
+// NewAppTestingContext. The harness starts from the production defaults
+// (NewFUSEConfig(nil): 1 s entry/attr timeouts, handle_kill_priv on, ...);
+// change only the fields the test is about, e.g.
+//
+//	utils.WithFUSE(func(c *clientConfig.FUSEConfig) { c.WritebackCache = true })
+//
+// A hand-built config silently zeroed every field it did not list: the
+// kernel then cached no dentries or attrs, and tests missed bugs that only
+// show with production caching.
+func WithFUSE(adjust func(*clientConfig.FUSEConfig)) TestOptions {
 	return func(c *AppTestingContext) {
-		c.fuseCfg = &cfg
+		adjust(c.fuseCfg)
 	}
 }
 
@@ -570,13 +576,13 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 		DirTTL:         clientConfig.DefaultCacheDirTTL,
 		NegativeTTL:    clientConfig.DefaultCacheNegativeTTL,
 	}
-	// Default to the standard FUSE tuning; WithFUSEConfig may override
-	// before NewAppContext is called below.
-	appCtx.fuseCfg = &clientConfig.FUSEConfig{
-		MaxWriteBytes:  clientConfig.DefaultFUSEMaxWriteBytes,
-		MaxBackground:  clientConfig.DefaultFUSEMaxBackground,
-		WritebackCache: clientConfig.DefaultFUSEWritebackCache,
+	// Production FUSE tuning (the client's own defaults); WithFUSE adjusts
+	// it before NewAppContext is called below.
+	fuseCfg, err := clientConfig.NewFUSEConfig(nil)
+	if err != nil {
+		return nil, err
 	}
+	appCtx.fuseCfg = fuseCfg
 	// Default client TLS to insecure so existing tests keep working.
 	// WithClientTLS overrides this before options are applied.
 	appCtx.clientTLSConfig = clienttls.Config{
