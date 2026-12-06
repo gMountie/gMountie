@@ -2,6 +2,14 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.34.0-alpha.1] — 2026-12-06
+
+Server image only — the binaries and the chart's values are unchanged from v0.34.0-alpha.0.
+
+### Security
+
+- **Server image: 28 base-image vulnerabilities → 0** (trivy; 7 were high). The image moves to Alpine 3.25, applies the base's latest package fixes at build time on every release, and no longer ships what the server never uses: OpenSSL, zlib, the `apk` package manager and busybox's HTTPS client. busybox (`getent`/`id` for identity mapping, `wget` for the health check), musl and the CA bundle stay. The compose demo's init container uses the same Alpine.
+
 ## [v0.34.0-alpha.0] — 2026-12-06
 
 **Upgrade if you use write caching (`wal.enabled`).** No config, wire or on-disk changes.
