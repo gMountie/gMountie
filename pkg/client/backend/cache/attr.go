@@ -217,7 +217,7 @@ func (c *attrCache) invalidatePrefix(path string) {
 	if c.prefixRemover != nil {
 		diskPrefix = func() { c.prefixRemover(path) }
 	}
-	c.st.invalidateMatching(subtreePred(path), diskPrefix, c.gen.bumpPrefix) // see store.invalidateKey
+	c.st.invalidateSubtree(path, diskPrefix, c.gen.bumpPrefix) // see store.invalidateKey
 }
 
 // bumpParentEntryAdded refreshes a cached parent directory's attr after a child

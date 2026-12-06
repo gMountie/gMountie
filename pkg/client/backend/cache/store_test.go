@@ -292,3 +292,39 @@ func (s *AsyncPersistStoreSuite) TestOnPersistReplacesPutter() {
 }
 
 func TestAsyncPersistStoreSuite(t *testing.T) { suite.Run(t, new(AsyncPersistStoreSuite)) }
+
+// TestSubtreeIndexStaysExact: the desc index (entries beneath each directory)
+// follows inserts, overwrites and removals, so a subtree invalidation of a
+// path with nothing cached beneath it can skip the scan safely.
+func (s *StoreTestSuite) TestSubtreeIndexStaysExact() {
+	for _, k := range []string{"a/b/c", "a/x", "ab", "f"} {
+		s.s.put(k, k, 10)
+	}
+	s.s.put("a/x", "again", 10) // overwrite: counted once
+	s.Equal(2, s.s.desc["a"])
+	s.Equal(1, s.s.desc["a/b"])
+	s.Zero(s.s.desc["f"])
+
+	s.s.invalidateSubtree("a", nil, func() {})
+	s.Nil(s.s.get("a/b/c"))
+	s.Nil(s.s.get("a/x"))
+	s.NotNil(s.s.get("ab"), "a sibling sharing the name prefix is untouched")
+	s.Zero(s.s.desc["a"], "emptied counters are dropped")
+
+	s.s.invalidateSubtree("f", nil, func() {}) // a file: no descendants
+	s.Nil(s.s.get("f"))
+	s.NotNil(s.s.get("ab"))
+	s.Equal(map[string]int{"": 1}, s.s.desc, "only ab remains, under the root")
+}
+
+// TestSubtreeIndexFollowsEviction: memory eviction (the accountant's removeKey)
+// keeps the index exact too.
+func (s *StoreTestSuite) TestSubtreeIndexFollowsEviction() {
+	st := newStore(newAccountant(20, 0), "attr", metrics.NopRecorder{})
+	st.put("d/one", 1, 10)
+	st.put("d/two", 2, 10)
+	st.put("d/three", 3, 10) // over budget: evicts the LRU
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	s.Equal(len(st.entries), st.desc["d"], "the index counts exactly the resident entries")
+}

@@ -23,11 +23,8 @@ func subtreePred(path string) func(key string) bool {
 // replaced file's chunks on disk, served after memory eviction.
 func (c *dataCache) invalidatePrefix(path string) {
 	c.bumpGenPrefix(path)
-	ownChunks := path + "\x00"
 	descendants := path + "/"
-	c.st.removeMatching(func(k string) bool {
-		return strings.HasPrefix(k, ownChunks) || strings.HasPrefix(k, descendants)
-	})
+	c.st.removeSubtree(path) // own chunks + descendants', via the indexes
 	if c.persistCleaner != nil {
 		c.persistCleaner(path)
 	}
@@ -39,7 +36,7 @@ func (c *dataCache) invalidatePrefix(path string) {
 // invalidatePrefix drops the xattr-name lists for path and its descendants
 // (memory-only cache — no disk tier).
 func (c *xattrCache) invalidatePrefix(path string) {
-	c.st.removeMatching(subtreePred(path))
+	c.st.removeSubtree(path)
 }
 
 // invalidatePrefix drops cached getxattr values for path and its descendants.
