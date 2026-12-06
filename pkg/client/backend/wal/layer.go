@@ -411,15 +411,30 @@ func (l *Layer) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError 
 	return l.Inner.Flush(ctx, fh)
 }
 
-// Fsync is the hard durability barrier. For a syntheticHandle everything lives
-// in the WAL, so a synchronous WAL flush IS the fsync. For transport-backed
-// handles the inner fsync only covers bytes that already reached the server —
-// if this path ALSO has pending WAL state (a deferred tail from a previous
-// close, a deferred setattr), that state must be flushed too, or fsync returns
-// OK while data exists only in the local wal.db (lost on machine death).
+// Fsync is the hard durability barrier: on return the data is on the
+// server's disk.
+//
+// A syntheticHandle (an overlay-created file) has no server fd: the WAL is
+// flushed, then the file is fsynced on the server by path. A flush alone only
+// puts the ops in the server's page cache (Apply writes and closes; it never
+// fsyncs), so fsync reported success while a server crash could still lose
+// the data. The FsyncPath runs even when the WAL was already empty: a
+// background flush may have applied the file's data moments ago.
+//
+// For transport-backed handles the inner fsync only covers bytes that already
+// reached the server — if this path ALSO has pending WAL state (a deferred
+// tail from a previous close, a deferred setattr), that state is flushed
+// first; the server-side fd fsync then covers it (it syncs the inode,
+// whichever fd wrote the data).
 func (l *Layer) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) proto.FsError {
-	if asSynthetic(fh) != nil {
-		return l.coord.Fsync(ctx)
+	if sh := asSynthetic(fh); sh != nil {
+		if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
+			return st
+		}
+		if sh.path.Detached() {
+			return proto.FsError_FS_OK // unlinked: nothing left to make durable
+		}
+		return l.Inner.FsyncPath(ctx, sh.path.Get(), flags&fuseFsyncFdatasync != 0)
 	}
 	if l.coord.Has(fh.Path()) {
 		if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
@@ -427,6 +442,19 @@ func (l *Layer) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) p
 		}
 	}
 	return l.Inner.Fsync(ctx, fh, flags)
+}
+
+// fuseFsyncFdatasync is FUSE_FSYNC_FDATASYNC in the fsync flags.
+const fuseFsyncFdatasync = 1
+
+// FsyncPath flushes the WAL first: a directory fsync must cover the creates,
+// renames and unlinks deferred beneath it, which only exist in the WAL until
+// flushed. Then the server fsyncs the path.
+func (l *Layer) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
+	if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
+		return st
+	}
+	return l.Inner.FsyncPath(ctx, path, datasync)
 }
 
 // Release for a syntheticHandle is a no-op: there is no inner file descriptor

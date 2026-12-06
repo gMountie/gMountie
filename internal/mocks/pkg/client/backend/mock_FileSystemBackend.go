@@ -531,6 +531,69 @@ func (_c *MockFileSystemBackend_Fsync_Call) RunAndReturn(run func(ctx context.Co
 	return _c
 }
 
+// FsyncPath provides a mock function for the type MockFileSystemBackend
+func (_mock *MockFileSystemBackend) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
+	ret := _mock.Called(ctx, path, datasync)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FsyncPath")
+	}
+
+	var r0 proto.FsError
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, bool) proto.FsError); ok {
+		r0 = returnFunc(ctx, path, datasync)
+	} else {
+		r0 = ret.Get(0).(proto.FsError)
+	}
+	return r0
+}
+
+// MockFileSystemBackend_FsyncPath_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FsyncPath'
+type MockFileSystemBackend_FsyncPath_Call struct {
+	*mock.Call
+}
+
+// FsyncPath is a helper method to define mock.On call
+//   - ctx context.Context
+//   - path string
+//   - datasync bool
+func (_e *MockFileSystemBackend_Expecter) FsyncPath(ctx interface{}, path interface{}, datasync interface{}) *MockFileSystemBackend_FsyncPath_Call {
+	return &MockFileSystemBackend_FsyncPath_Call{Call: _e.mock.On("FsyncPath", ctx, path, datasync)}
+}
+
+func (_c *MockFileSystemBackend_FsyncPath_Call) Run(run func(ctx context.Context, path string, datasync bool)) *MockFileSystemBackend_FsyncPath_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 bool
+		if args[2] != nil {
+			arg2 = args[2].(bool)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystemBackend_FsyncPath_Call) Return(fsError proto.FsError) *MockFileSystemBackend_FsyncPath_Call {
+	_c.Call.Return(fsError)
+	return _c
+}
+
+func (_c *MockFileSystemBackend_FsyncPath_Call) RunAndReturn(run func(ctx context.Context, path string, datasync bool) proto.FsError) *MockFileSystemBackend_FsyncPath_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetAttrIfChanged provides a mock function for the type MockFileSystemBackend
 func (_mock *MockFileSystemBackend) GetAttrIfChanged(ctx context.Context, path string, knownVersion uint64) (*backend.Attr, bool, proto.FsError) {
 	ret := _mock.Called(ctx, path, knownVersion)

@@ -27,6 +27,7 @@ const (
 	RpcFs_Rmdir_FullMethodName              = "/gmountie.RpcFs/Rmdir"
 	RpcFs_Rename_FullMethodName             = "/gmountie.RpcFs/Rename"
 	RpcFs_Readlink_FullMethodName           = "/gmountie.RpcFs/Readlink"
+	RpcFs_FsyncPath_FullMethodName          = "/gmountie.RpcFs/FsyncPath"
 	RpcFs_Symlink_FullMethodName            = "/gmountie.RpcFs/Symlink"
 	RpcFs_GetXAttr_FullMethodName           = "/gmountie.RpcFs/GetXAttr"
 	RpcFs_SetXAttr_FullMethodName           = "/gmountie.RpcFs/SetXAttr"
@@ -58,6 +59,7 @@ type RpcFsClient interface {
 	Rmdir(ctx context.Context, in *RmdirRequest, opts ...grpc.CallOption) (*RmdirReply, error)
 	Rename(ctx context.Context, in *RenameRequest, opts ...grpc.CallOption) (*RenameReply, error)
 	Readlink(ctx context.Context, in *ReadlinkRequest, opts ...grpc.CallOption) (*ReadlinkReply, error)
+	FsyncPath(ctx context.Context, in *FsyncPathRequest, opts ...grpc.CallOption) (*FsyncPathReply, error)
 	Symlink(ctx context.Context, in *SymlinkRequest, opts ...grpc.CallOption) (*SymlinkReply, error)
 	GetXAttr(ctx context.Context, in *GetXAttrRequest, opts ...grpc.CallOption) (*GetXAttrReply, error)
 	SetXAttr(ctx context.Context, in *SetXAttrRequest, opts ...grpc.CallOption) (*SetXAttrReply, error)
@@ -164,6 +166,16 @@ func (c *rpcFsClient) Readlink(ctx context.Context, in *ReadlinkRequest, opts ..
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReadlinkReply)
 	err := c.cc.Invoke(ctx, RpcFs_Readlink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rpcFsClient) FsyncPath(ctx context.Context, in *FsyncPathRequest, opts ...grpc.CallOption) (*FsyncPathReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FsyncPathReply)
+	err := c.cc.Invoke(ctx, RpcFs_FsyncPath_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +343,7 @@ type RpcFsServer interface {
 	Rmdir(context.Context, *RmdirRequest) (*RmdirReply, error)
 	Rename(context.Context, *RenameRequest) (*RenameReply, error)
 	Readlink(context.Context, *ReadlinkRequest) (*ReadlinkReply, error)
+	FsyncPath(context.Context, *FsyncPathRequest) (*FsyncPathReply, error)
 	Symlink(context.Context, *SymlinkRequest) (*SymlinkReply, error)
 	GetXAttr(context.Context, *GetXAttrRequest) (*GetXAttrReply, error)
 	SetXAttr(context.Context, *SetXAttrRequest) (*SetXAttrReply, error)
@@ -386,6 +399,9 @@ func (UnimplementedRpcFsServer) Rename(context.Context, *RenameRequest) (*Rename
 }
 func (UnimplementedRpcFsServer) Readlink(context.Context, *ReadlinkRequest) (*ReadlinkReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Readlink not implemented")
+}
+func (UnimplementedRpcFsServer) FsyncPath(context.Context, *FsyncPathRequest) (*FsyncPathReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method FsyncPath not implemented")
 }
 func (UnimplementedRpcFsServer) Symlink(context.Context, *SymlinkRequest) (*SymlinkReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Symlink not implemented")
@@ -584,6 +600,24 @@ func _RpcFs_Readlink_Handler(srv interface{}, ctx context.Context, dec func(inte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(RpcFsServer).Readlink(ctx, req.(*ReadlinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RpcFs_FsyncPath_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FsyncPathRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RpcFsServer).FsyncPath(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RpcFs_FsyncPath_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RpcFsServer).FsyncPath(ctx, req.(*FsyncPathRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -806,6 +840,10 @@ var RpcFs_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Readlink",
 			Handler:    _RpcFs_Readlink_Handler,
+		},
+		{
+			MethodName: "FsyncPath",
+			Handler:    _RpcFs_FsyncPath_Handler,
 		},
 		{
 			MethodName: "Symlink",

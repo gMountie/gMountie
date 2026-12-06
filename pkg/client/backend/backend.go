@@ -207,6 +207,10 @@ type FileSystemBackend interface {
 	Flush(ctx context.Context, fh FileHandle) proto.FsError
 	// Fsync sync()s the file.
 	Fsync(ctx context.Context, fh FileHandle, flags int64) proto.FsError
+	// FsyncPath makes the file or directory at path durable on the server's
+	// disk: fsync(2) on a directory, and the barrier after a write-cache
+	// flush (a flushed op is only in the server's page cache until then).
+	FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError
 	// Allocate preallocates space at off..off+size for future writes
 	// (fallocate(2)).
 	Allocate(ctx context.Context, fh FileHandle, off, size uint64, mode uint32) proto.FsError

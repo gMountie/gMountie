@@ -506,6 +506,13 @@ func (fs *memFS) Flush(_ context.Context, fh backend.FileHandle) proto.FsError {
 	return st
 }
 
+// FsyncPath checks the path exists; an in-memory tree has nothing to make
+// durable.
+func (fs *memFS) FsyncPath(ctx context.Context, path string, _ bool) proto.FsError {
+	_, st := fs.Stat(ctx, path)
+	return st
+}
+
 func (fs *memFS) Fsync(_ context.Context, fh backend.FileHandle, _ int64) proto.FsError {
 	_, st := resolveHandle(fh)
 	return st

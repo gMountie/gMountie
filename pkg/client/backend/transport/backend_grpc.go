@@ -413,6 +413,23 @@ func (b *BackendClient) Access(ctx context.Context, path string, mode uint32) pr
 	return res.Status
 }
 
+// FsyncPath makes path durable on the server (see backend.FileSystemBackend).
+// Idempotent: a repeated fsync is a no-op, so transient errors retry. Bounded
+// by the I/O timeout, since an fsync waits on the server's disk.
+func (b *BackendClient) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
+	res, err := retryOp(b.client, ctx, "FsyncPath", classIdempotentRead, b.client.IOTimeout(),
+		func(ctx context.Context) (*proto.FsyncPathReply, error) {
+			return b.client.Fs().FsyncPath(ctx, &proto.FsyncPathRequest{
+				Volume: b.volume, Caller: callerFromCtx(ctx), Path: path, Datasync: datasync,
+			}, grpc.WaitForReady(true))
+		})
+	if err != nil || res == nil {
+		log.Log.Error("error in call: FsyncPath", zap.String("path", path), zap.Error(err))
+		return statusFromRPCError(err)
+	}
+	return res.Status
+}
+
 // Readlink returns the target string of a symbolic link. Idempotent.
 func (b *BackendClient) Readlink(ctx context.Context, path string) (string, proto.FsError) {
 	res, err := retryOp(b.client, ctx, "Readlink", classIdempotentRead, b.client.MetaTimeout(),
