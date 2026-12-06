@@ -89,7 +89,7 @@ plots:
   # --- real-world workloads (workload.yml), write caching off vs on ---
   - title: Workload round trips (RPCs)
     measure: rpcs
-    benchmarks: ["workload/*"]
+    benchmarks: ["workload/*/*"]
   - title: Workload time until durable (ms)
     measure: durable_ms
-    benchmarks: ["workload/*"]
+    benchmarks: ["workload/*/*"]
