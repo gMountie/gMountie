@@ -282,6 +282,17 @@ jobs:
   # runner, which also catches any Linux-only syscall leaking into the darwin
   # build.
 
+  chart:
+    # Lint the Helm chart and check what each ci/*-values.yaml renders
+    # (identity preset, fsGroup only when non-root, existing claims, TLS
+    # wiring). helm is preinstalled on ubuntu-latest.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: chart tests
+        run: ./scripts/chart-test.sh
+
   install-script:
     runs-on: ubuntu-latest
     timeout-minutes: 5

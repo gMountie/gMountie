@@ -116,3 +116,55 @@ ships. Installs that expose the server externally must not keep it.
 {{- define "gmountie-server.demoHash" -}}
 $argon2id$v=19$m=65536,t=3,p=4$Zu3uhLZjJNWQzIBQNevo3w$iqBrNtSWBuE6I7dCzQNRHZtPd/zUA8tTG3KnpyQAnew
 {{- end }}
+
+{{/*
+Container securityContext: the identity preset (root + the per-request
+identity capability set) when identity.enforce, else .Values.securityContext.
+*/}}
+{{- define "gmountie-server.containerSecurityContext" -}}
+{{- if .Values.identity.enforce -}}
+runAsNonRoot: false
+runAsUser: 0
+runAsGroup: 0
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: [ALL]
+  add:
+    {{- toYaml .Values.identity.capabilities | nindent 4 }}
+{{- else -}}
+{{- toYaml .Values.securityContext -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Pod securityContext: .Values.podSecurityContext, plus fsGroup 1000 while the
+server runs non-root (so the chart's PVCs are writable) unless one is set.
+Never added under identity.enforce: the server is root, and an fsGroup would
+chgrp every file of a possibly shared volume.
+*/}}
+{{- define "gmountie-server.podSecurityContext" -}}
+{{- $psc := deepCopy (.Values.podSecurityContext | default dict) -}}
+{{- if and (not .Values.identity.enforce) (not (hasKey $psc "fsGroup")) -}}
+{{- $_ := set $psc "fsGroup" 1000 -}}
+{{- $_ := set $psc "fsGroupChangePolicy" "OnRootMismatch" -}}
+{{- end -}}
+{{- toYaml $psc -}}
+{{- end }}
+
+{{/*
+The Secret holding the server's TLS keypair: tls.existingSecret, else the
+gateway.certificate Secret when the chart issues one, else "".
+*/}}
+{{- define "gmountie-server.tlsSecret" -}}
+{{- if .Values.tls.existingSecret -}}
+{{- .Values.tls.existingSecret -}}
+{{- else if and .Values.gateway.enabled .Values.gateway.certificate.enabled -}}
+{{- .Values.gateway.certificate.secretName | default (printf "%s-tls" (include "gmountie-server.fullname" .)) -}}
+{{- end -}}
+{{- end }}
+
+{{/* The data PVC's claim name: persistence.existingClaim or the chart's. */}}
+{{- define "gmountie-server.dataClaim" -}}
+{{- .Values.persistence.existingClaim | default (printf "%s-data" (include "gmountie-server.fullname" .)) -}}
+{{- end }}

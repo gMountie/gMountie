@@ -44,39 +44,38 @@ enableServiceLinks: false
 # the drain deadline and cuts off session persistence on every rollout.
 terminationGracePeriodSeconds: 45
 
-# fsGroup makes the ReadWriteOnce PVC group-writable by the non-root
-# container (runAsUser 1000). Without it the volume is root-owned and the
-# server cannot write its data dir.
-podSecurityContext:
-  fsGroup: 1000
+# Extra pod securityContext. Left empty, the chart adds fsGroup: 1000
+# (fsGroupChangePolicy: OnRootMismatch) while the server runs NON-root, so the
+# chart's PVCs are writable by uid 1000 — and never when identity.enforce runs
+# it as root: an fsGroup would make the kubelet chgrp every file of a volume
+# that may be shared with other workloads. Set fsGroup here to force one.
+podSecurityContext: {}
+
+# Kernel-enforced identity mapping: run the server as root with the minimal
+# capability set (setfsuid/setfsgid/setgroups per request), so files are
+# created and checked as the volume's mapped identity (squash uid/gid,
+# static/system users) instead of the server's own uid — without it a squash
+# volume's files are created as uid 1000 and render as `nobody`. Replaces
+# `securityContext` with the preset below (still read-only root, no privilege
+# escalation, every other capability dropped).
+identity:
+  enforce: false
+  # SETUID/SETGID/CHOWN are the minimum for the mapping modes; the DAC_*/
+  # FOWNER/FSETID caps are exercised only by identities granted the
+  # corresponding admin caps (pkg/server/io/caps.go + bound_fs.go).
+  capabilities:
+    - SETUID          # setfsuid per-request identity switch
+    - SETGID          # setfsgid + setgroups per-request identity switch
+    - CHOWN           # dac_override post-create chown to the principal
+    - DAC_READ_SEARCH # admin cap "dac_read_search" (read-only bypass)
+    - DAC_OVERRIDE    # admin cap "dac_override" (full DAC bypass)
+    - FOWNER          # owner-check bypass retained on the dac_override path
+    - FSETID          # keep setgid bits on privileged chmod/chown
 
 # Hardened default: non-root, all capabilities dropped. NOTE: this disables
 # per-request identity enforcement (the server cannot switch thread
-# credentials) — the system/static/passthrough volume mapping modes need the
-# server to run as root with the capability set below
-# (see docs/design/security-and-transport.md). To enable identity mapping,
-# replace this block with the commented preset:
-#
-# securityContext:
-#   runAsNonRoot: false
-#   runAsUser: 0
-#   runAsGroup: 0
-#   allowPrivilegeEscalation: false
-#   readOnlyRootFilesystem: true
-#   capabilities:
-#     drop: [ALL]
-#     add:
-#       - SETUID            # setfsuid per-request identity switch
-#       - SETGID            # setfsgid + setgroups per-request identity switch
-#       - CHOWN             # dac_override post-create chown to the principal
-#       - DAC_READ_SEARCH   # admin cap "dac_read_search" (read-only bypass)
-#       - DAC_OVERRIDE      # admin cap "dac_override" (full DAC bypass)
-#       - FOWNER            # owner-check bypass retained on the dac_override path
-#       - FSETID            # keep setgid bits on privileged chmod/chown
-#
-# (cap set per pkg/server/io/caps.go + bound_fs.go; SETUID/SETGID/CHOWN are
-# the minimum for the mapping modes, the DAC_*/FOWNER/FSETID caps are only
-# exercised by identities granted the corresponding admin caps.)
+# credentials) — set identity.enforce: true for the mapping modes (see
+# docs/design/security-and-transport.md). Ignored while identity.enforce is on.
 securityContext:
   runAsNonRoot: true
   runAsUser: 1000
@@ -291,8 +290,8 @@ gateway:
       # 0s disables the per-request timeout that would otherwise reset the
       # never-completing server streams every default interval.
       requestTimeout: 0s
-  # Optionally have cert-manager issue the backend re-encrypt cert. Mount the
-  # resulting Secret via config.server.tls.cert_file/key_file + volumes.
+  # Optionally have cert-manager issue the backend re-encrypt cert. The chart
+  # mounts the resulting Secret and points the server at it (see `tls`).
   certificate:
     enabled: false
     secretName: ""       # defaults to <fullname>-tls
@@ -300,6 +299,17 @@ gateway:
     issuerRef:
       name: ""
       kind: ClusterIssuer
+
+# The server's TLS keypair from a Secret (keys tls.crt / tls.key, e.g. a
+# cert-manager Certificate). The chart mounts it at /etc/gmountie-tls and sets
+# config.server.tls.cert_file/key_file unless the config already names them.
+# Defaults to the gateway.certificate Secret when the chart issues one.
+# Without either, the server generates a self-signed certificate (kept on the
+# state PVC). Behind a Gateway that re-encrypts (gateway.backendTLS) the chart
+# also defaults config.server.tls.min_version to "1.2": Envoy's upstream TLS
+# stops at 1.2 while the server's floor is 1.3.
+tls:
+  existingSecret: ""
 
 # Conservative defaults for a single-node demo. A memory limit guards the
 # node against a runaway cache; no CPU limit (CPU limits throttle rather than
@@ -385,6 +395,10 @@ persistence:
   # cluster (e.g. rook-ceph-block, rbd-standard-ssd).
   storageClass: local-path
   annotations: {}
+  # Serve an existing PVC (e.g. a library shared with other workloads) at the
+  # first volume's path instead of creating one. size/storageClass/accessMode/
+  # retain are then ignored; subPath still applies.
+  existingClaim: ""
   # Serve a SUBDIRECTORY of the PVC as the volume root instead of the
   # filesystem root, via the data volumeMount's subPath. Block-backed
   # filesystems (ext4/xfs on rook-ceph-block, RBD, EBS, …) put a `lost+found`
