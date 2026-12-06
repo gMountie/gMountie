@@ -2,6 +2,18 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.33.0-alpha.0] — 2026-12-06
+
+Helm chart only — the server and client are unchanged from v0.32.0-alpha.0.
+
+### Helm chart
+
+- **`identity.enforce: true`** renders the root preset for kernel-enforced identity mapping (read-only root, no privilege escalation, only SETUID/SETGID/CHOWN + the admin DAC caps) instead of a hand-copied `securityContext`.
+- **⚠ `podSecurityContext` now defaults to `{}`.** The chart adds `fsGroup: 1000` (`fsGroupChangePolicy: OnRootMismatch`) only while the server runs non-root; under `identity.enforce` none is set, so the kubelet never chgrps a volume shared with other workloads. An explicit `podSecurityContext.fsGroup` still wins.
+- **`persistence.existingClaim`** serves an existing PVC at the first volume's path (no chart PVC is created).
+- **TLS wiring:** a keypair from `tls.existingSecret` or the chart-issued `gateway.certificate` Secret is mounted at `/etc/gmountie-tls` and becomes `server.tls.cert_file`/`key_file`; behind a re-encrypting Gateway `min_version` defaults to `"1.2"` (Envoy's upstream cap). Explicit config values win.
+- Chart CI: `scripts/chart-test.sh` lints the chart and checks what the `ci/*-values.yaml` sets render.
+
 ## [v0.32.0-alpha.0] — 2026-12-06
 
 ### ⚠ Breaking changes
