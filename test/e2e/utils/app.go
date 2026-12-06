@@ -1257,10 +1257,15 @@ func (c *AppTestingContext) Close() error {
 // testWALConfig is the client WAL config of the harness's mounts: production
 // defaults (caps, flush timeout), enabled per WithClientWAL.
 func testWALConfig(enabled bool) *clientConfig.WALConfig {
-	return &clientConfig.WALConfig{
-		Enabled:         enabled,
-		MaxPendingOps:   clientConfig.DefaultWALMaxPendingOps,
-		MaxPendingBytes: clientConfig.DefaultWALMaxPendingBytes,
-		FlushTimeout:    clientConfig.DefaultWALFlushTimeout,
+	// Start from the production defaults (NewWALConfig(nil)) so the harness
+	// runs what users run. Hand-listing fields left CommitDelay at 0: every
+	// WAL e2e/torture test took the synchronous log path and never the
+	// default group commit — where a write-buffer aliasing bug corrupted
+	// data unnoticed.
+	cfg, err := clientConfig.NewWALConfig(nil)
+	if err != nil {
+		panic(err) // defaults always parse
 	}
+	cfg.Enabled = enabled
+	return cfg
 }
