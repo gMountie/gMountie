@@ -680,12 +680,18 @@ func (ov *Overlay) Has(path string) bool {
 }
 
 // HasSubtree reports whether any pending state (including tombstones) exists
-// at root or under root/. Prefix matching is "/"-bounded.
+// at root or under root/ ("" = the volume root: anything pending). Prefix
+// matching is "/"-bounded.
 func (ov *Overlay) HasSubtree(root string) bool {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()
 	if _, ok := ov.nodes[root]; ok {
 		return true
+	}
+	if root == "" {
+		// The volume root contains every path (overlay paths carry no
+		// leading slash, so the "/"-prefix test below matched nothing).
+		return len(ov.nodes) > 0
 	}
 	prefix := root + "/"
 	for p := range ov.nodes {

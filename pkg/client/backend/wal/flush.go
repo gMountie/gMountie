@@ -491,10 +491,17 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 // Fsync flushes all pending WAL entries synchronously. It is called by the
 // FUSE Fsync handler for delegated files. Returns FS_OK on success; otherwise
 // the FsError that best describes the failure.
-func (c *Coordinator) Fsync(ctx context.Context) proto.FsError {
+func (c *Coordinator) Fsync(_ context.Context) proto.FsError {
 	if c.log.PendingOps() == 0 {
 		return proto.FsError_FS_OK
 	}
+	// The caller's ctx is a FUSE request's: go-fuse cancels it on a kernel
+	// FUSE_INTERRUPT, which a signal to the blocked thread triggers — Go's own
+	// async-preemption signal included. Flushing under it failed a rename's
+	// flush-first (or an fsync) with EIO at random (torture harness: "context
+	// canceled" opening the Apply stream). Each attempt runs under the
+	// coordinator's own bounded flush context instead, like retryOp detaches
+	// transport calls; the retry window below bounds the whole call.
 	// A transient failure (server restarting, session not yet recovered, a
 	// recall in flight) is retried — like Close's final flush — within the
 	// close-flush window and the caller's context: failing an fsync (or the
@@ -507,7 +514,9 @@ func (c *Coordinator) Fsync(ctx context.Context) proto.FsError {
 	deadline := time.Now().Add(window)
 	backoff := 50 * time.Millisecond
 	for {
-		err := c.Flush(ctx, c.log.LastSeq())
+		fctx, cancel := c.flushCtx()
+		err := c.Flush(fctx, c.log.LastSeq())
+		cancel()
 		if err == nil {
 			return proto.FsError_FS_OK
 		}
@@ -515,11 +524,7 @@ func (c *Coordinator) Fsync(ctx context.Context) proto.FsError {
 			return proto.FsError_FS_EIO
 		}
 		log.Log.Warn("wal fsync: flush failed transiently; retrying", zap.Error(err))
-		select {
-		case <-ctx.Done():
-			return proto.FsError_FS_EINTR
-		case <-time.After(backoff):
-		}
+		time.Sleep(backoff)
 		if backoff < time.Second {
 			backoff *= 2
 		}

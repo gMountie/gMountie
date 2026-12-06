@@ -47,6 +47,8 @@ func (s *OverlaySuite) TestHasSubtree() {
 	s.True(ov.HasSubtree("dir/sub/f.txt"))
 	s.False(ov.HasSubtree("dir/subx"), "prefix match must be /-bounded")
 	s.False(ov.HasSubtree("other"))
+	s.True(ov.HasSubtree(""), "the volume root contains every pending path")
+	s.False(s.newOverlay().HasSubtree(""), "an empty overlay has nothing under the root")
 }
 
 // OverlaySuite exercises the Overlay's merge logic exhaustively.
