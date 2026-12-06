@@ -2,6 +2,23 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.34.0-alpha.0] — 2026-12-06
+
+**Upgrade if you use write caching (`wal.enabled`).** No config, wire or on-disk changes.
+
+### Fixed
+
+- **Write caching: removing a non-empty directory reported success.** The removal was deferred without checking the server's entries; the server then refused it at flush and quarantined it together with every later change beneath that directory. `rmdir` now fails right away with `ENOTEMPTY` (or `ENOENT`/`ENOTDIR`), as on a local filesystem. git hits this constantly on its ref directories.
+
+### Helm chart
+
+- Published on [Artifact Hub](https://artifacthub.io/packages/search?repo=gmountie-server) with per-version change notes, the prerelease flag for alpha releases and the server image for security scanning.
+- Release charts are signed with cosign (keyless), like the images. Verify with `cosign verify ghcr.io/gmountie/charts/gmountie-server:<version> --certificate-identity-regexp 'https://github.com/gMountie/gMountie/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+
+### Tests
+
+- End-to-end tests now run write caching with its shipped defaults (the group commit was never exercised before), plus a git clone/commit/gc/fsck workload and a working-directory-across-flush check.
+
 ## [v0.33.0-alpha.1] — 2026-12-06
 
 **Upgrade if you use write caching (`wal.enabled`).** Since v0.32.0-alpha.0 a write could be persisted with the bytes of the write that followed it (silent data corruption). Every fix below was found by running git, rsync and tar on a write-caching mount at 40 ms RTT. No config, wire or on-disk changes.
