@@ -88,10 +88,13 @@ type AppTestingContext struct {
 	mtlsCreds *mtlsCredsConfig
 	// volumes are the test volumes.
 	volumes []*TestVolume
-	// cacheCfg is the client-side cache configuration. Defaulted to
-	// the package-level disabled defaults in NewAppTestingContext;
-	// WithCache overrides this before NewAppContext sees it.
+	// cacheCfg is the client-side cache configuration: the client's
+	// production defaults (cache ON) at a per-context temp path, replaced
+	// by WithCache or turned off by WithoutCache.
 	cacheCfg *clientConfig.CacheConfig
+	// tmpDirs are harness-owned temp dirs (default cache paths) removed on
+	// Close.
+	tmpDirs []string
 	// walEnabled turns on the client WAL for the harness-mounted client.
 	walEnabled bool
 	// fuseCfg is the FUSE kernel-side tuning configuration: the client's
@@ -266,21 +269,46 @@ func WithProxy() TestOptions {
 	}
 }
 
-// WithCache enables and configures the client-side cache decorator for
-// this test harness. Mirrors how the operator-facing CacheConfig is
-// wired through SingleVolumeMounter at mount time; tests opt in by
-// passing this option, otherwise the harness keeps the cache disabled
-// (matching the production default).
 // WithClientWAL enables the client write-ahead log (wal.enabled) on the
 // harness-mounted client. Requires a cache config (WithCache).
 func WithClientWAL() TestOptions {
 	return func(c *AppTestingContext) { c.walEnabled = true }
 }
 
+// WithCache replaces the client-side cache configuration. Without it the
+// harness mounts with the production defaults (cache ON, Subscribe push
+// invalidation, the default TTLs) at a temp path; use WithCache only for a
+// test that needs specific cache settings, and WithoutCache for one that
+// must see every operation reach the server.
 func WithCache(cfg clientConfig.CacheConfig) TestOptions {
 	return func(c *AppTestingContext) {
 		c.cacheCfg = &cfg
 	}
+}
+
+// WithoutCache mounts with the client cache disabled (production enables
+// it), for a test about the uncached path or one counting server RPCs.
+func WithoutCache() TestOptions {
+	return func(c *AppTestingContext) {
+		c.cacheCfg = &clientConfig.CacheConfig{Enabled: false}
+	}
+}
+
+// defaultCacheConfig is the client's production cache config with its
+// path moved to a fresh temp dir (never the user's real cache), which the
+// context removes on Close.
+func (c *AppTestingContext) defaultCacheConfig() (*clientConfig.CacheConfig, error) {
+	cfg, err := clientConfig.NewCacheConfig(nil)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "gmountie-test-cache-*")
+	if err != nil {
+		return nil, errors.Wrap(err, "cache temp dir")
+	}
+	c.tmpDirs = append(c.tmpDirs, dir)
+	cfg.Path = dir
+	return cfg, nil
 }
 
 // WithFUSE adjusts the FUSE kernel tuning of the mount built by
@@ -565,17 +593,14 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 		// WithDelegationPolicy.
 		Delegation: config.DelegationConfig{Policy: config.DelegationPolicyOff},
 	}
-	// Default to the disabled-cache config; WithCache may override
-	// before NewAppContext is called below.
-	appCtx.cacheCfg = &clientConfig.CacheConfig{
-		Enabled:        false, // e2e default: disable cache; WithCache overrides
-		MemoryMaxBytes: clientConfig.DefaultCacheMemoryMaxBytes,
-		DiskMaxBytes:   clientConfig.DefaultCacheDiskMaxBytes,
-		ChunkSizeBytes: clientConfig.DefaultCacheChunkSizeBytes,
-		AttrTTL:        clientConfig.DefaultCacheAttrTTL,
-		DirTTL:         clientConfig.DefaultCacheDirTTL,
-		NegativeTTL:    clientConfig.DefaultCacheNegativeTTL,
+	// Production cache (ON) at a temp path; WithCache/WithoutCache replace
+	// it before NewAppContext is called below. A hand-built default kept the
+	// cache OFF, so most suites never ran the cached stack users run.
+	cacheCfg, err := appCtx.defaultCacheConfig()
+	if err != nil {
+		return nil, err
 	}
+	appCtx.cacheCfg = cacheCfg
 	// Production FUSE tuning (the client's own defaults); WithFUSE adjusts
 	// it before NewAppContext is called below.
 	fuseCfg, err := clientConfig.NewFUSEConfig(nil)
@@ -912,7 +937,11 @@ func (c *AppTestingContext) NewSiblingClientDirect(cacheCfg *clientConfig.CacheC
 
 func (c *AppTestingContext) newSiblingClient(endpoint string, cacheCfg *clientConfig.CacheConfig) (*client.AppContext, error) {
 	if cacheCfg == nil {
-		cacheCfg = &clientConfig.CacheConfig{Enabled: false}
+		// Like the harness's own client: production cache at a temp path.
+		var err error
+		if cacheCfg, err = c.defaultCacheConfig(); err != nil {
+			return nil, err
+		}
 	}
 	// Build sibling opts from user-supplied auth options only; do NOT
 	// copy c.clientOptions because setupTransport already appended the
@@ -1240,6 +1269,10 @@ func (c *AppTestingContext) Close() error {
 					zap.String("dir", c.ownedWMTmpDir), zap.Error(err))
 			}
 		}
+	}
+	// Default cache dirs (defaultCacheConfig): best-effort, like the volumes.
+	for _, d := range c.tmpDirs {
+		_ = os.RemoveAll(d)
 	}
 	// Remove the volume tempdirs, but only after a clean client+server
 	// teardown: if the unmount failed the mountpoint may still back a live
