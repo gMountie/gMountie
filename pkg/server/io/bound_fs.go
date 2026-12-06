@@ -496,6 +496,48 @@ func (r *resolverBoundFS) ReadDirPlus(name string, withXattr bool, context *fuse
 	return out, st
 }
 
+// ReadDirStream forwards under the same credential switch as OpenDir. An
+// inner FS without the capability degrades to ReadDirPlus/OpenDir, emitted in
+// chunks of batch.
+func (r *resolverBoundFS) ReadDirStream(name string, plus, withXattr bool, batch int, context *fuse.Context, emit func([]DirEntryPlus) error) (fuse.Status, error) {
+	var (
+		st      fuse.Status
+		emitErr error
+	)
+	if rs := r.runAs(func(*Identity) {
+		if s, ok := r.FileSystem.(ReadDirStreamer); ok {
+			st, emitErr = s.ReadDirStream(name, plus, withXattr, batch, context, emit)
+			return
+		}
+		var all []DirEntryPlus
+		if rdp, ok := r.FileSystem.(ReadDirPlusser); ok && plus {
+			all, st = rdp.ReadDirPlus(name, withXattr, context)
+		} else {
+			var entries []fuse.DirEntry
+			entries, st = r.FileSystem.OpenDir(name, context)
+			for _, e := range entries {
+				all = append(all, DirEntryPlus{Entry: e})
+			}
+		}
+		if !st.Ok() {
+			return
+		}
+		if batch <= 0 {
+			batch = 512
+		}
+		for len(all) > 0 {
+			n := min(len(all), batch)
+			if emitErr = emit(all[:n]); emitErr != nil {
+				return
+			}
+			all = all[n:]
+		}
+	}); !rs.Ok() {
+		return rs, nil
+	}
+	return st, emitErr
+}
+
 func (r *resolverBoundFS) Symlink(value string, linkName string, context *fuse.Context) fuse.Status {
 	var st fuse.Status
 	if rs := r.runAs(func(id *Identity) {

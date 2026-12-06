@@ -1,6 +1,8 @@
 package io
 
 import (
+	"io"
+	"os"
 	"syscall"
 	"unsafe"
 
@@ -36,6 +38,16 @@ type ReadDirPlusser interface {
 	ReadDirPlus(name string, withXattr bool, context *fuse.Context) ([]DirEntryPlus, fuse.Status)
 }
 
+// ReadDirStreamer lists a directory in chunks of at most batch entries, handing
+// each to emit as it is read (and, with plus, stat'ed / with withXattr,
+// xattr-listed) — a large directory is never held in memory whole, and the
+// first entries reach the client before the last is read. The status is a
+// failure to open or read the directory; emit's error (the client went away)
+// is returned as err and stops the listing.
+type ReadDirStreamer interface {
+	ReadDirStream(name string, plus, withXattr bool, batch int, context *fuse.Context, emit func([]DirEntryPlus) error) (fuse.Status, error)
+}
+
 // ReadDirPlus lists a directory beneath the volume root and stats every
 // entry. Confinement and listing mirror OpenDir exactly (one resolveBeneath +
 // one openat2 for the directory itself); the difference is that the directory
@@ -53,45 +65,82 @@ type ReadDirPlusser interface {
 // listXattrAt; on success XattrListed is set so the client need not issue a
 // separate ListXAttr RPC. A per-entry listxattr failure (entry vanished,
 // ENOTSUP) leaves XattrListed=false — the client falls back gracefully.
-func (c *ConfinedLoopbackFileSystem) ReadDirPlus(name string, withXattr bool, _ *fuse.Context) ([]DirEntryPlus, fuse.Status) {
-	// openConfinedDir keeps the *os.File open so its fd anchors every per-entry
-	// Fstatat below; we close explicitly at the end rather than via defer in
-	// openConfinedDir.
-	f, entries, st := c.openConfinedDir(name)
+func (c *ConfinedLoopbackFileSystem) ReadDirPlus(name string, withXattr bool, ctx *fuse.Context) ([]DirEntryPlus, fuse.Status) {
+	var out []DirEntryPlus
+	st, _ := c.ReadDirStream(name, true, withXattr, 4096, ctx, func(chunk []DirEntryPlus) error {
+		out = append(out, chunk...)
+		return nil
+	})
 	if st != fuse.OK {
 		return nil, st
 	}
+	if out == nil {
+		out = []DirEntryPlus{}
+	}
+	return out, fuse.OK
+}
+
+// ReadDirStream implements ReadDirStreamer; see ReadDirPlus for the
+// confinement and per-entry stat reasoning (the directory fd anchors every
+// fstatat).
+func (c *ConfinedLoopbackFileSystem) ReadDirStream(name string, plus, withXattr bool, batch int, _ *fuse.Context, emit func([]DirEntryPlus) error) (fuse.Status, error) {
+	f, st := c.openConfinedDirFile(name)
+	if st != fuse.OK {
+		return st, nil
+	}
 	defer func() { _ = f.Close() }()
 	dirFd := int(f.Fd())
-	out := make([]DirEntryPlus, 0, len(entries))
-	for _, e := range entries {
-		d := DirEntryPlus{Entry: fuse.DirEntry{Name: e.Name()}}
-		var stat unix.Stat_t
-		if serr := fstatatFn(dirFd, e.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); serr == nil {
-			// Same conversion as GetAttr: fuse.Attr.FromStat over the raw
-			// kernel stat — entry Mode/Ino come from the same struct.
+	if batch <= 0 {
+		batch = 512
+	}
+	for {
+		entries, rerr := f.ReadDir(batch)
+		if len(entries) > 0 {
+			out := make([]DirEntryPlus, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, c.direntPlus(dirFd, e, plus, withXattr))
+			}
+			if err := emit(out); err != nil {
+				return fuse.OK, err
+			}
+		}
+		if rerr == io.EOF {
+			return fuse.OK, nil
+		}
+		if rerr != nil {
+			return errnoToStatus(rerr), nil
+		}
+	}
+}
+
+// direntPlus builds one entry: with plus, attributes from an fd-relative
+// fstatat (an entry that vanished meanwhile keeps its d_type mode and nil
+// attrs); with withXattr, its xattr names (best-effort).
+func (c *ConfinedLoopbackFileSystem) direntPlus(dirFd int, e os.DirEntry, plus, withXattr bool) DirEntryPlus {
+	d := DirEntryPlus{Entry: fuse.DirEntry{Name: e.Name()}}
+	var stat unix.Stat_t
+	if serr := fstatatFn(dirFd, e.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); serr == nil {
+		// Same conversion as GetAttr: fuse.Attr.FromStat over the raw
+		// kernel stat — entry Mode/Ino come from the same struct.
+		if plus {
 			a := &fuse.Attr{}
 			a.FromStat((*syscall.Stat_t)(unsafe.Pointer(&stat)))
 			d.Attr = a
-			d.Entry.Mode = stat.Mode
-			d.Entry.Ino = stat.Ino
-		} else {
-			// Entry vanished (or is unstatable) between getdents and stat.
-			// Keep it with the d_type-derived mode and nil attrs — the client
-			// treats nil as "attrs unknown", same as a plain readdir entry.
-			d.Entry.Mode = direntTypeToMode(e.Type())
 		}
-		if withXattr {
-			// Best-effort: a listxattr failure (entry vanished, ENOTSUP) leaves
-			// XattrListed=false so the client falls back to a direct ListXAttr.
-			if names, ok := listXattrAt(dirFd, e.Name()); ok {
-				d.XattrNames = names
-				d.XattrListed = true
-			}
-		}
-		out = append(out, d)
+		d.Entry.Mode = stat.Mode
+		d.Entry.Ino = stat.Ino
+	} else {
+		d.Entry.Mode = direntTypeToMode(e.Type())
 	}
-	return out, fuse.OK
+	if withXattr {
+		// Best-effort: a listxattr failure (entry vanished, ENOTSUP) leaves
+		// XattrListed=false so the client falls back to a direct ListXAttr.
+		if names, ok := listXattrAt(dirFd, e.Name()); ok {
+			d.XattrNames = names
+			d.XattrListed = true
+		}
+	}
+	return d
 }
 
 // listXattrAt lists the xattr names of an immediate child of dirFd. The entry

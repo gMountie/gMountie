@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"strings"
 	"sync"
 
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
@@ -70,10 +71,72 @@ type store struct {
 	// scan under the store lock on every unlink / truncate / push event).
 	groupOf func(key string) string
 	groups  map[string]map[string]struct{}
+
+	// desc counts, per directory path, the memory-tier entries beneath it
+	// (keyed by the entry's path: groupOf(key), else the key). A subtree
+	// invalidation of a path with none — every push event for a deleted or
+	// renamed FILE — then touches only the path's own entries instead of
+	// scanning the whole store (a peer's `rm -rf` cost events × cache size).
+	desc map[string]int
+}
+
+// pathOfKey is the file path an entry belongs to.
+func (s *store) pathOfKey(key string) string {
+	if s.groupOf != nil {
+		return s.groupOf(key)
+	}
+	return key
+}
+
+// forAncestors calls fn for every proper ancestor directory of p ("" = the
+// root included).
+func forAncestors(p string, fn func(dir string)) {
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] == '/' {
+			fn(p[:i])
+		}
+	}
+	if p != "" {
+		fn("")
+	}
+}
+
+// subtreeCandidatesLocked returns the memory-tier keys of root and its
+// descendants (caller holds s.mu): a full scan only when the index says
+// something lies beneath root, else just root's own entries.
+func (s *store) subtreeCandidatesLocked(root string) []string {
+	slash := root + "/"
+	if s.desc[root] > 0 {
+		var keys []string
+		for k := range s.entries {
+			p := s.pathOfKey(k)
+			if p == root || strings.HasPrefix(p, slash) {
+				keys = append(keys, k)
+			}
+		}
+		return keys
+	}
+	if s.groupOf != nil {
+		keys := make([]string, 0, len(s.groups[root]))
+		for k := range s.groups[root] {
+			keys = append(keys, k)
+		}
+		return keys
+	}
+	if _, ok := s.entries[root]; ok {
+		return []string{root}
+	}
+	return nil
 }
 
 // setLocked stores e under key (caller holds s.mu for writing).
 func (s *store) setLocked(key string, e *entry) {
+	if _, exists := s.entries[key]; !exists {
+		if s.desc == nil {
+			s.desc = map[string]int{}
+		}
+		forAncestors(s.pathOfKey(key), func(d string) { s.desc[d]++ })
+	}
 	s.entries[key] = e
 	if s.groupOf == nil {
 		return
@@ -92,6 +155,13 @@ func (s *store) setLocked(key string, e *entry) {
 
 // delLocked deletes key (caller holds s.mu for writing).
 func (s *store) delLocked(key string) {
+	if _, exists := s.entries[key]; exists {
+		forAncestors(s.pathOfKey(key), func(d string) {
+			if s.desc[d]--; s.desc[d] <= 0 {
+				delete(s.desc, d)
+			}
+		})
+	}
 	delete(s.entries, key)
 	if s.groupOf == nil {
 		return
@@ -451,40 +521,6 @@ func (s *store) invalidateKey(key string, bump func()) {
 	}
 }
 
-// invalidateMatching is invalidateKey for every key satisfying pred. diskPrefix,
-// when set, deletes the whole subtree from disk in one call (it also covers
-// disk-only keys); otherwise the matching memory keys are deleted one by one.
-func (s *store) invalidateMatching(pred func(key string) bool, diskPrefix func(), bump func()) {
-	if diskPrefix != nil {
-		diskPrefix()
-	} else if s.remover != nil {
-		s.mu.RLock()
-		var keys []string
-		for k := range s.entries {
-			if pred(k) {
-				keys = append(keys, k)
-			}
-		}
-		s.mu.RUnlock()
-		for _, k := range keys {
-			s.remover(k)
-		}
-	}
-	bump()
-	s.mu.Lock()
-	matched := make([]*entry, 0)
-	for k, e := range s.entries {
-		if pred(k) {
-			matched = append(matched, e)
-			s.delLocked(k)
-		}
-	}
-	s.mu.Unlock()
-	for _, e := range matched {
-		s.acct.remove(e)
-	}
-}
-
 // removeKey is the eviction callback invoked by the accountant while
 // holding accountant.mu. By design it does NOT call the Remover —
 // memory eviction must leave the on-disk entry intact (the tier
@@ -521,4 +557,54 @@ func (s *store) size() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.entries)
+}
+
+// invalidateSubtree is invalidateMatching for root and its descendants, using
+// the desc index to avoid the scan when nothing is cached beneath root.
+func (s *store) invalidateSubtree(root string, diskPrefix func(), bump func()) {
+	if diskPrefix != nil {
+		diskPrefix()
+	} else if s.remover != nil {
+		s.mu.RLock()
+		keys := s.subtreeCandidatesLocked(root)
+		s.mu.RUnlock()
+		for _, k := range keys {
+			s.remover(k)
+		}
+	}
+	bump()
+	s.mu.Lock()
+	keys := s.subtreeCandidatesLocked(root)
+	matched := make([]*entry, 0, len(keys))
+	for _, k := range keys {
+		if e, ok := s.entries[k]; ok {
+			matched = append(matched, e)
+			s.delLocked(k)
+		}
+	}
+	s.mu.Unlock()
+	for _, e := range matched {
+		s.acct.remove(e)
+	}
+}
+
+// removeSubtree is removeMatching for root and its descendants (see
+// invalidateSubtree).
+func (s *store) removeSubtree(root string) {
+	s.mu.Lock()
+	keys := s.subtreeCandidatesLocked(root)
+	matched := make([]*entry, 0, len(keys))
+	for _, k := range keys {
+		if e, ok := s.entries[k]; ok {
+			matched = append(matched, e)
+			s.delLocked(k)
+		}
+	}
+	s.mu.Unlock()
+	for _, e := range matched {
+		s.acct.remove(e)
+		if s.remover != nil {
+			s.remover(e.key)
+		}
+	}
 }
