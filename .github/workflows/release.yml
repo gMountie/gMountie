@@ -249,12 +249,48 @@ jobs:
         echo "$GH_TOKEN" | helm registry login ghcr.io \
           --username "$GITHUB_ACTOR" --password-stdin
 
+        # Artifact Hub per-version annotations (prerelease flag, image,
+        # this tag's CHANGELOG section); the checkout is throwaway.
+        scripts/chart-release-metadata.sh "$tag"
+
         helm package deployments/charts/gmountie-server \
           --version "$version" --app-version "$tag" \
           --destination /tmp
 
         helm push "/tmp/gmountie-server-${version}.tgz" \
-          oci://ghcr.io/gmountie/charts
+          oci://ghcr.io/gmountie/charts 2>&1 | tee /tmp/helm-push.log
+        digest=$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/helm-push.log | head -1)
+        [ -n "$digest" ] || { echo "no digest in helm push output" >&2; exit 1; }
+        echo "CHART_REF=ghcr.io/gmountie/charts/gmountie-server@$digest" >> "$GITHUB_ENV"
+
+    # Keyless-sign the pushed chart like the images (Artifact Hub shows the
+    # "Signed" badge for a cosign signature in the registry). Verify with:
+    #   cosign verify ghcr.io/gmountie/charts/gmountie-server:<version> \
+    #     --certificate-identity-regexp 'https://github.com/gMountie/gMountie/' \
+    #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+    - name: Sign chart (cosign)
+      if: ${{ github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
+      run: cosign sign --yes "$CHART_REF"
+
+    - name: Set up oras
+      if: ${{ github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
+      uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+    # Artifact Hub reads repository metadata (repositoryID -> "Verified
+    # publisher") from the `artifacthub.io` tag of the chart's OCI repository.
+    # Idempotent; skipped until artifacthub-repo.yml carries the ID.
+    - name: Publish Artifact Hub repository metadata
+      if: ${{ github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
+      working-directory: deployments/charts/gmountie-server
+      run: |
+        set -e
+        if ! grep -qE '^repositoryID: *"?[0-9a-f-]{36}' artifacthub-repo.yml; then
+          echo "artifacthub-repo.yml has no repositoryID yet; skipping"
+          exit 0
+        fi
+        oras push ghcr.io/gmountie/charts/gmountie-server:artifacthub.io \
+          --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
+          artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml
 
   # Optional per-release perf run (opt-in via run_perf). The definition lives
   # once in perf.yml (also dispatchable on demand); this calls it with

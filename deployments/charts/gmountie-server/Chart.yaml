@@ -19,3 +19,32 @@ version: 0.0.0
 # The OCI-published chart gets the real release tag stamped via
 # `helm package --app-version` at release time.
 appVersion: "dev"
+
+home: https://docs.gmountie.dev
+icon: https://docs.gmountie.dev/img/mark.svg
+sources:
+  - https://github.com/gMountie/gMountie
+keywords:
+  - filesystem
+  - fuse
+  - grpc
+  - nfs
+  - storage
+  - remote-mount
+maintainers:
+  - name: gMountie
+    url: https://github.com/gMountie
+
+# Artifact Hub (https://artifacthub.io) listing metadata. The release
+# workflow appends the per-version keys (prerelease, images, changes) via
+# scripts/chart-release-metadata.sh — keep `annotations` the LAST key here.
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: storage
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://docs.gmountie.dev
+    - name: Source
+      url: https://github.com/gMountie/gMountie
+    - name: Changelog
+      url: https://github.com/gMountie/gMountie/blob/master/CHANGELOG.md

@@ -13,6 +13,15 @@ From the OCI registry (appVersion is stamped with the matching release):
 helm install gmountie oci://ghcr.io/gmountie/charts/gmountie-server
 ```
 
+Published charts are signed keylessly with cosign. To verify one before
+installing:
+
+```sh
+cosign verify ghcr.io/gmountie/charts/gmountie-server:<version> \
+  --certificate-identity-regexp 'https://github.com/gMountie/gMountie/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 **From a repo checkout, `--set image.tag` is required.** The in-repo
 `Chart.yaml` carries `appVersion: dev`, which is never published as an
 image tag — without an explicit tag the pod lands in ImagePullBackOff:
