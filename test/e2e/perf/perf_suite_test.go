@@ -59,21 +59,11 @@ type benchEnv struct {
 // that the Phase 3 final-review flagged as a follow-up.
 func setupBenchEnv(b *testing.B) *benchEnv {
 	b.Helper()
-	// The default-config baseline must mirror what production actually runs.
-	// Production enables client readahead from config (see
-	// pkg/client/grpc/factory.go, which wires WithReadahead from cfg.Rpc),
-	// but the e2e harness builds the client from explicit clientOptions and
-	// does NOT read those config defaults — so without this the "baseline"
-	// would run readahead-off and misrepresent production. Wire the same
-	// default knobs (1 MiB chunk, window 16) so the baseline Bencher series
-	// reflects the shipped default and tracks the SP5 readahead win.
-	return setupBenchEnvWith(b,
-		utils.WithReadahead(
-			clientconfig.DefaultReadaheadChunkBytes,
-			clientconfig.DefaultReadaheadThreshold,
-			clientconfig.DefaultReadaheadWindow,
-		),
-	)
+	// The default-config baseline is the harness default, which mirrors
+	// production: rpc.* defaults (readahead, coalescing, pool, windows), the
+	// FUSE defaults and the client cache all come from the client's own config
+	// constructors, so the Bencher baseline tracks the shipped defaults.
+	return setupBenchEnvWith(b)
 }
 
 // setupBenchEnvOpt is setupBenchEnv with the SP4-A WAN tuning layered on:
@@ -93,11 +83,11 @@ func setupBenchEnvOpt(b *testing.B) *benchEnv {
 }
 
 // setupBenchEnvWith is the shared implementation underlying setupBenchEnv and
-// setupBenchEnvOpt. It builds the base opts (auth, volume, env-driven TCP and
-// cache config), appends any caller-supplied extra options, and then
-// constructs, starts, and mounts the in-process server + FUSE mount. Both
-// baseline and optimised variants apply the same GMOUNTIE_BENCH_TCP and
-// GMOUNTIE_BENCH_CACHE env handling so they remain apples-to-apples.
+// setupBenchEnvOpt. It builds the base opts (auth, volume, env-driven TCP),
+// appends any caller-supplied extra options, and then constructs, starts, and
+// mounts the in-process server + FUSE mount. Both baseline and optimised
+// variants apply the same GMOUNTIE_BENCH_TCP handling so they remain
+// apples-to-apples.
 func setupBenchEnvWith(b *testing.B, extra ...utils.TestOptions) *benchEnv {
 	b.Helper()
 
@@ -108,21 +98,11 @@ func setupBenchEnvWith(b *testing.B, extra ...utils.TestOptions) *benchEnv {
 	if os.Getenv("GMOUNTIE_BENCH_TCP") != "" {
 		opts = append(opts, utils.WithTCPTransport())
 	}
-	// GMOUNTIE_BENCH_CACHE=1 turns on the Sub-spec B client-side cache
-	// decorator with a moderate sizing profile (256 MiB cap, 1 MiB chunks,
-	// 5s/5s/2s TTLs). Mirrors the cache-on e2e suite configuration so the
-	// bench/api numbers are reading the same backend chain. The default
-	// (env unset) leaves the cache disabled, matching production.
-	if os.Getenv("GMOUNTIE_BENCH_CACHE") != "" {
-		opts = append(opts, utils.WithCache(clientconfig.CacheConfig{
-			Enabled:        true,
-			MemoryMaxBytes: 1 << 28, // 256 MiB
-			DiskMaxBytes:   1 << 30, // 1 GiB
-			ChunkSizeBytes: 1 << 20, // 1 MiB
-			AttrTTL:        5 * time.Second,
-			DirTTL:         5 * time.Second,
-			NegativeTTL:    2 * time.Second,
-		}))
+	// GMOUNTIE_BENCH_NOCACHE=1 benchmarks without the client cache (production
+	// enables it, and so does the harness by default) — the uncached
+	// comparison point.
+	if os.Getenv("GMOUNTIE_BENCH_NOCACHE") != "" {
+		opts = append(opts, utils.WithoutCache())
 	}
 	opts = append(opts, extra...)
 	ctx, err := utils.NewAppTestingContext(opts...)

@@ -608,6 +608,18 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 		return nil, err
 	}
 	appCtx.fuseCfg = fuseCfg
+	// Production RPC behavior (timeouts, retry window, readahead, write
+	// coalescing, connection pool, keepalive, flow-control windows): the same
+	// rpc.* mapping production clients get. Both option lists start with it,
+	// so test options applied below (WithReadahead, WithConnections, ...)
+	// still override. Before, the harness client ran gRPC-library defaults for
+	// all of these unless a test wired them by hand.
+	rpcCfg, err := clientConfig.NewRpcConfig(nil)
+	if err != nil {
+		return nil, err
+	}
+	appCtx.clientOptions = append(grpcClient.RPCOptions(rpcCfg), appCtx.clientOptions...)
+	appCtx.userClientOptions = append(grpcClient.RPCOptions(rpcCfg), appCtx.userClientOptions...)
 	// Default client TLS to insecure so existing tests keep working.
 	// WithClientTLS overrides this before options are applied.
 	appCtx.clientTLSConfig = clienttls.Config{

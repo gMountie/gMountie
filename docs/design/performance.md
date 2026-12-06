@@ -370,7 +370,7 @@ task perf:diff BEFORE=perf-out/before.txt AFTER=perf-out/after.txt
 |---|---|---|
 | `perf:bench` | in-process bufconn | Fast; no `tc netem` effect; good for relative deltas |
 | `perf:bench:tcp` | loopback TCP (`GMOUNTIE_BENCH_TCP=1`) | Real socket; netem shaping bites here |
-| `perf:bench:cache` | in-process bufconn with cache on | `GMOUNTIE_BENCH_CACHE=1` |
+| `perf:bench:nocache` | in-process bufconn with the client cache off (production and the harness default it on) | `GMOUNTIE_BENCH_NOCACHE=1` |
 
 The harness requires Linux + FUSE3 (`/dev/fuse`) — any Linux host or VM where
 FUSE mounts work (GitHub-hosted runners qualify). Set `GMOUNTIE_BENCH_VERBOSE=1` to
