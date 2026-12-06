@@ -17,7 +17,6 @@ import (
 	serverConfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
-	"github.com/adrg/xdg"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
@@ -73,10 +72,7 @@ func buildFirstRunConfig(dataDir string) (plaintext, yaml string, err error) {
 // defaultVolumeDir is the auto-created data directory for the first-run
 // "shared" volume: $XDG_DATA_HOME/gmountie/shared.
 func defaultVolumeDir() string {
-	// Reload so $XDG_DATA_HOME / $HOME changes since package init are picked up,
-	// mirroring GetDefaultConfigDir; otherwise xdg.DataHome holds its init value.
-	xdg.Reload()
-	return filepath.Join(xdg.DataHome, "gmountie", "shared")
+	return filepath.Join(config.XDG().DataHome, "gmountie", "shared")
 }
 
 // For testing purposes

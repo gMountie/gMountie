@@ -11,9 +11,9 @@ import (
 	commontls "go.gmountie.dev/gmountie/pkg/common/tls"
 	servertls "go.gmountie.dev/gmountie/pkg/server/tls"
 
-	"github.com/adrg/xdg"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 )
 
 var fingerprintVerbose bool
@@ -112,5 +112,5 @@ func resolveCertPath(v *viper.Viper) (path string, fromConfig bool) {
 	// xdg.StateFile resolves $XDG_STATE_HOME/<relative>, creating parent dirs
 	// — but for a read-only resolve we just want the path string. Compose it
 	// manually so we don't side-effect.
-	return filepath.Join(xdg.StateHome, "gmountie", "server.crt"), false
+	return filepath.Join(commonconfig.XDG().StateHome, "gmountie", "server.crt"), false
 }

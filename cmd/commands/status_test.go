@@ -123,17 +123,23 @@ func (s *StatusSuite) TestHeartbeatWritesHealthAndStops() {
 			func() *walSummary { return &walSummary{PendingOps: 3, PendingBytes: 4096} }, stop)
 	}()
 
-	// Let a few beats land, then flip health and confirm it propagates.
-	time.Sleep(50 * time.Millisecond)
+	// Let a beat land, then flip health and wait for it to propagate (fixed
+	// sleeps flaked under -race: a slow beat missed the window).
+	s.Eventually(func() bool {
+		st, ok, err := findMountState("/mnt/hb")
+		return err == nil && ok && st.Healthy
+	}, 5*time.Second, 5*time.Millisecond, "a healthy beat must land")
 	healthy.Store(false)
-	time.Sleep(50 * time.Millisecond)
+	s.Eventually(func() bool {
+		st, ok, err := findMountState("/mnt/hb")
+		return err == nil && ok && !st.Healthy
+	}, 5*time.Second, 5*time.Millisecond, "heartbeat must reflect the latest session health")
 	close(stop)
 	<-done
 
 	st, ok, err := findMountState("/mnt/hb")
 	s.Require().NoError(err)
 	s.Require().True(ok)
-	s.False(st.Healthy, "heartbeat must reflect the latest session health")
 	s.Require().NotNil(st.WAL, "the heartbeat publishes the write-cache state")
 	s.Equal(int64(3), st.WAL.PendingOps)
 	s.False(st.HeartbeatAt.IsZero(), "heartbeat must stamp the record")

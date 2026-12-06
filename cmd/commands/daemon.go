@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/adrg/xdg"
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 )
 
 // daemonChildEnv marks the re-exec'd child so it runs the foreground mount loop
@@ -141,7 +141,7 @@ func daemonLogPath(mountpoint string) string {
 	if slug == "" {
 		slug = "root"
 	}
-	return filepath.Join(xdg.StateHome, "gmountie", "logs", "mount-"+slug+".log")
+	return filepath.Join(commonconfig.XDG().StateHome, "gmountie", "logs", "mount-"+slug+".log")
 }
 
 // rotateIfLarge moves path to path.1 when it exceeds daemonLogMaxBytes.

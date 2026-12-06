@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/adrg/xdg"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	prometheus "github.com/prometheus/client_golang/prometheus"
@@ -456,7 +455,6 @@ func Start(ctx context.Context, cfg *config.Config) error {
 // client pins). Start calls it; `gmountie serve` calls it early on first run
 // so the banner can show the fingerprint.
 func EnsureCertificate(cfg *config.Config) (string, error) {
-	xdg.Reload() // pick up $XDG_STATE_HOME / $HOME changes since package init
 	certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
 	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
 		return "", errors.Wrap(err, "ensure cert dir")
@@ -476,7 +474,7 @@ func resolveCertPaths(cfg config.TLSConfig) (certPath, keyPath string) {
 	if cfg.CertFile != "" || cfg.KeyFile != "" {
 		return cfg.CertFile, cfg.KeyFile
 	}
-	base := filepath.Join(xdg.StateHome, "gmountie")
+	base := filepath.Join(commonconfig.XDG().StateHome, "gmountie")
 	return filepath.Join(base, "server.crt"), filepath.Join(base, "server.key")
 }
 
@@ -519,7 +517,7 @@ func (c *AppContext) RebuildDelegation() {
 // Pure resolution — no I/O. Mirrors resolveCertPaths: same base dir, different
 // file. The caller is responsible for MkdirAll before opening.
 func resolveWatermarkPath() string {
-	return filepath.Join(xdg.StateHome, "gmountie", "watermark.db")
+	return filepath.Join(commonconfig.XDG().StateHome, "gmountie", "watermark.db")
 }
 
 // minTLSVersion maps a "1.2" / "1.3" string to the tls.Version* constant. The

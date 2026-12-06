@@ -74,6 +74,11 @@ tasks:
     cmds:
       - go test -failfast -v ./...
 
+  test:workload:
+    desc: "Real-world workloads (tar, git, rm -rf) with write caching off/on over a simulated WAN; prints rpcs / app_ms / durable_ms (needs /dev/fuse)"
+    cmds:
+      - GMOUNTIE_WORKLOAD=1 go test -count=1 -v ./test/e2e/workload/ 2>&1 | grep -vE '^\{"level"'
+
   test:race:
     # Race detector over the concurrent logic packages. Trees are listed
     # explicitly to skip the heavy e2e suites (their correctness is covered by

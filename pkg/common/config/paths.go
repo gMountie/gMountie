@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/adrg/xdg"
 )
@@ -18,6 +19,29 @@ const (
 	DefaultMountDirName         = "gMountie"
 )
 
+// XDGDirs is a snapshot of the XDG base directories.
+type XDGDirs struct {
+	Home, ConfigHome, DataHome, StateHome, CacheHome string
+}
+
+var xdgMu sync.Mutex
+
+// XDG re-reads the XDG base directories from the environment ($XDG_*_HOME,
+// $HOME may change after package init — tests set them per case) and returns
+// a snapshot. xdg.Reload rewrites the xdg package's globals, so every read of
+// them goes through here: concurrent reloads and reads (a mount's heartbeat
+// writing its state file while another goroutine resolves a path) were a
+// data race.
+func XDG() XDGDirs {
+	xdgMu.Lock()
+	defer xdgMu.Unlock()
+	xdg.Reload()
+	return XDGDirs{
+		Home: xdg.Home, ConfigHome: xdg.ConfigHome, DataHome: xdg.DataHome,
+		StateHome: xdg.StateHome, CacheHome: xdg.CacheHome,
+	}
+}
+
 // GetDefaultConfigPath returns the default config file path based on the OS
 func GetDefaultConfigPath(configName string) string {
 	configDir := GetDefaultConfigDir()
@@ -26,9 +50,7 @@ func GetDefaultConfigPath(configName string) string {
 
 // GetDefaultConfigDir returns the default config directory for Linux
 func GetDefaultConfigDir() string {
-	xdg.Reload()
-	path := xdg.ConfigHome
-	return filepath.Join(path, DefaultConfigDirName)
+	return filepath.Join(XDG().ConfigHome, DefaultConfigDirName)
 }
 
 // EnsureConfigDir creates the config directory if it doesn't exist
@@ -45,9 +67,7 @@ func WriteDefaultConfig(configName, content string) error {
 
 // GetDefaultMountPath returns the default mount path
 func GetDefaultMountPath() string {
-	xdg.Reload()
-	homePath := xdg.Home
-	return filepath.Join(homePath, DefaultMountDirName)
+	return filepath.Join(XDG().Home, DefaultMountDirName)
 }
 
 // EnsureMountDir creates the mount directory if it doesn't exist

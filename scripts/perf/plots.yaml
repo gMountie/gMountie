@@ -21,7 +21,7 @@
 
 defaults:
   branch: master
-  testbed: gmountie-perf-pod
+  testbed: github-ubuntu-latest
   window: 315360000 # ~10y in seconds: keep the full history on every plot
   x_axis: date_time
 
@@ -35,6 +35,10 @@ measures:
   throughput_pct_of_raw: "percent of raw ceiling (%)"
   iops: "operations / second (IOPS)"
   ops_per_sec: "operations / second (ops/s)"
+  # Workload suite (test/e2e/workload, workload.yml).
+  rpcs: "client RPCs (RPCs)"
+  app_ms: "milliseconds (ms)"
+  durable_ms: "milliseconds (ms)"
 
 plots:
   # --- sequential throughput (MB/s), one direction per link ---
@@ -81,3 +85,11 @@ plots:
   - title: Substrate floor (disk/net MB/s)
     measure: throughput
     benchmarks: ["_substrate/disk_seq_*", "_substrate/net_bw_*"]
+
+  # --- real-world workloads (workload.yml), write caching off vs on ---
+  - title: Workload round trips (RPCs)
+    measure: rpcs
+    benchmarks: ["workload/*"]
+  - title: Workload time until durable (ms)
+    measure: durable_ms
+    benchmarks: ["workload/*"]
