@@ -2,6 +2,29 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.33.0-alpha.1] — 2026-12-06
+
+**Upgrade if you use write caching (`wal.enabled`).** Since v0.32.0-alpha.0 a write could be persisted with the bytes of the write that followed it (silent data corruption). Every fix below was found by running git, rsync and tar on a write-caching mount at 40 ms RTT. No config, wire or on-disk changes.
+
+### Fixed — write caching
+
+- **Data corruption under group commit.** A write waiting for its log batch still referenced the FUSE request buffer, which is reused for the next request, so the log could store the next write's data instead (a cloned repo's `.git/config` came back holding part of a PNG). Writes now own their data.
+- **Working directory lost after a flush.** A directory created with write caching changed inode number once it reached the server, and processes inside it lost their cwd (`git gc`: "Unable to read current working directory"). The kernel keeps the original inode.
+- **Writes to read-only files refused.** git creates object files `0444` and writes them through the open handle; replaying those writes on the server failed with EACCES and the writes were quarantined. The server now lets the file's owner write them (the same owner override as the Linux NFS server).
+- **Read-your-own-writes gaps:** readlink (`git commit`: "Stale file handle"), listxattr and access of not-yet-flushed entries are served locally.
+
+### Fixed — multi-client coherence
+
+- New symlinks (dangling ones especially) are pushed to other clients; they were filtered out of change notifications.
+- Writes through a file that was renamed while open now invalidate other clients' view of the new name (they kept the old content).
+- With write caching, listing a directory that holds pending changes beneath it includes them, and a flush is no longer cut short by an interrupted FUSE request (rare EIO on rename).
+
+### Performance
+
+- Client cache: invalidating a directory subtree uses an index instead of scanning every cached entry.
+- Server: directory listings stream to the client instead of being built in memory first.
+- Server: `getent` misses for unmapped ids log at debug level, not as warnings.
+
 ## [v0.33.0-alpha.0] — 2026-12-06
 
 Helm chart only — the server and client are unchanged from v0.32.0-alpha.0.
