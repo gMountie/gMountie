@@ -93,13 +93,32 @@ func (s *ManagerSuite) TestConfirmDropsGrantsFencedWhileAway() {
 	m.Apply(&proto.DelegationGrant{GrantedRoot: "kept", Gen: 4})
 	m.Apply(&proto.DelegationGrant{GrantedRoot: "fenced", Gen: 3})
 
-	m.Confirm([]uint64{4})
+	m.Confirm(m.HeldGens(), []uint64{4})
 	s.True(m.IsDelegated("kept/x"))
 	s.False(m.IsDelegated("fenced/x"), "a fenced grant must not be trusted")
 	s.Equal([]string{"fenced"}, inv.subtrees)
 
 	m.Fenced(4)
 	s.False(m.IsDelegated("kept/x"))
+}
+
+// TestConfirmKeepsGrantsIssuedAfterTheHello: the hello reply is a snapshot
+// taken when the server answered. A grant this client received after sending
+// the hello (the first write of a fresh mount piggybacks a request) is not in
+// it, and must not be dropped as "fenced": that dropped a live grant, the
+// client stopped serving its own deferred writes, and a file just written
+// read back empty (torture TestScriptedPunchAfterBufferedWrite, flaky in CI).
+func (s *ManagerSuite) TestConfirmKeepsGrantsIssuedAfterTheHello() {
+	inv := &fakeInv{}
+	m := NewManager(inv)
+	defer m.Close()
+	m.Apply(&proto.DelegationGrant{GrantedRoot: "old", Gen: 3})
+	asked := m.HeldGens() // the hello goes out
+	m.Apply(&proto.DelegationGrant{GrantedRoot: "new", Gen: 7})
+
+	m.Confirm(asked, nil) // the server held nothing when it answered
+	s.True(m.IsDelegated("new/file"), "a grant newer than the hello survives")
+	s.False(m.IsDelegated("old/x"), "a grant the hello asked about and the server lacks is fenced")
 }
 
 func (s *ManagerSuite) TestApplyThenIsDelegated() {

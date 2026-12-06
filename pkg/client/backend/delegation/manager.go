@@ -442,16 +442,40 @@ func (m *Manager) Fenced(gen uint64) {
 	m.dropGrants(func(g grantState) bool { return g.gen == gen })
 }
 
+// HeldGens returns the gens of the grants held now. The Recall stream takes
+// this snapshot when it sends its hello and passes it back to Confirm.
+func (m *Manager) HeldGens() []uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gens := make([]uint64, 0, len(m.grants))
+	for _, g := range m.grants {
+		if g.gen != 0 {
+			gens = append(gens, g.gen)
+		}
+	}
+	return gens
+}
+
 // Confirm reconciles the held grants with the server's answer to the
 // Recall-stream hello: held are the gens the server still has for this WAL
-// identity. Any grant (with a gen) missing from it was fenced while this
-// client was away — dropped and invalidated now, like Fenced.
-func (m *Manager) Confirm(held []uint64) {
-	keep := make(map[uint64]bool, len(held))
-	for _, g := range held {
-		keep[g] = true
+// identity. A grant the hello asked about (asked, from HeldGens when the hello
+// was sent) and the server no longer has was fenced while this client was
+// away — dropped and invalidated now, like Fenced.
+//
+// Only asked gens are judged: the reply is a snapshot from when the server
+// answered, so a grant received after the hello (a fresh mount's first write
+// piggybacks a request) is legitimately absent from it. Dropping it threw
+// away a live grant, and the client stopped serving its own deferred writes
+// (a file just written read back empty).
+func (m *Manager) Confirm(asked, held []uint64) {
+	judged := make(map[uint64]bool, len(asked))
+	for _, g := range asked {
+		judged[g] = true
 	}
-	m.dropGrants(func(g grantState) bool { return g.gen != 0 && !keep[g.gen] })
+	for _, g := range held {
+		delete(judged, g)
+	}
+	m.dropGrants(func(g grantState) bool { return judged[g.gen] })
 }
 
 // dropGrants removes the grants matching pred and invalidates their subtrees.
