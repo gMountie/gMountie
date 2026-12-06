@@ -742,9 +742,42 @@ func (l *Layer) Unlink(ctx context.Context, path string) proto.FsError {
 // Rmdir records a pending rmdir for delegated paths. Falls back to inner when
 // the path is not write-delegated.
 func (l *Layer) Rmdir(ctx context.Context, path string) proto.FsError {
+	if l.mgr.IsDelegated(path) {
+		// A deferred rmdir must fail locally the way the filesystem would:
+		// the overlay alone does not know the server's children, so without
+		// this check "rmdir if empty" (git probes it on ref directories)
+		// reported success, the server then refused it with ENOTEMPTY, and
+		// it was quarantined with every later op beneath it.
+		if st := l.rmdirAllowed(ctx, path); st != proto.FsError_FS_OK {
+			return st
+		}
+	}
 	return l.deferOrForward(ctx, Op{Kind: OpRmdir, Path: path}, func() proto.FsError {
 		return l.Inner.Rmdir(ctx, path)
 	})
+}
+
+// rmdirAllowed checks a directory removal against the merged view (server
+// entries plus pending changes): the path must exist, be a directory and
+// list no entries.
+func (l *Layer) rmdirAllowed(ctx context.Context, path string) proto.FsError {
+	a, st := l.Stat(ctx, path)
+	if st != proto.FsError_FS_OK {
+		return st
+	}
+	if a.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return proto.FsError_FS_ENOTDIR
+	}
+	entries, st := l.ListDir(ctx, path)
+	if st != proto.FsError_FS_OK {
+		return st
+	}
+	for _, e := range entries {
+		if e.Name != "." && e.Name != ".." {
+			return proto.FsError_FS_ENOTEMPTY
+		}
+	}
+	return proto.FsError_FS_OK
 }
 
 // Rename defers via the WAL only when the source is ENTIRELY the overlay's
