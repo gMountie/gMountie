@@ -3,5 +3,5 @@
 # where Artifact Hub looks for it on an OCI repository. repositoryID is the ID
 # Artifact Hub shows for the repository once it is added there (Control Panel
 # -> Repositories); with it set, the listing gets the "Verified publisher"
-# badge. Until it is set the workflow skips the push.
-repositoryID: ""
+# badge.
+repositoryID: 9ccc7e2f-656d-4a70-aebc-f61e9489c044
