@@ -2,6 +2,23 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.34.0-alpha.2] — 2026-12-06
+
+No config, wire or on-disk changes.
+
+### Fixed
+
+- **Data race on the XDG base directories.** Several code paths re-read `$XDG_*_HOME` by rewriting the `xdg` package's globals while others read them, so a mount's heartbeat writing its state file could race a path lookup on another goroutine. Every lookup now goes through one locked snapshot (`config.XDG()`).
+
+### Performance tracking
+
+- **Every pull request now runs real-world workloads** — `tar -x` of a 300-file tree, a git clone plus commits, `rm -rf` — with write caching off and on, over a simulated WAN, and fails if the round trips to the server rise more than 5%. Locally: `task test:workload`.
+- All benchmarks moved from a dedicated self-hosted runner to GitHub-hosted runners (throughput weekly and on releases, as a trend). The [performance page](https://docs.gmountie.dev/performance) charts both, including the new workload round trips.
+
+### Tests
+
+- The end-to-end harness now mounts exactly like a user: production FUSE settings, the client cache on, and the production gRPC transport (connection pool, 16 MiB messages, HTTP/2 windows, keepalive). Previously it ran a hand-assembled subset of each.
+
 ## [v0.34.0-alpha.1] — 2026-12-06
 
 Server image only — the binaries and the chart's values are unchanged from v0.34.0-alpha.0.
