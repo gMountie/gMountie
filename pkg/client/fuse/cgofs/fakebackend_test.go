@@ -13,9 +13,11 @@ import (
 // is the canned response for the matching op; calls are recorded for asserts.
 // Reused by Tasks 5–8.
 type fakeBackend struct {
-	statAttr *backend.Attr
-	statSt   proto.FsError
-	statPath string
+	fsyncPathPath     string
+	fsyncPathDatasync bool
+	statAttr          *backend.Attr
+	statSt            proto.FsError
+	statPath          string
 
 	listEntries []backend.DirEntryPlus
 	listSt      proto.FsError
@@ -97,6 +99,10 @@ func (f *fakeBackend) Flush(ctx context.Context, fh backend.FileHandle) proto.Fs
 	return proto.FsError_FS_OK
 }
 func (f *fakeBackend) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) proto.FsError {
+	return proto.FsError_FS_OK
+}
+func (f *fakeBackend) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
+	f.fsyncPathPath, f.fsyncPathDatasync = path, datasync
 	return proto.FsError_FS_OK
 }
 func (f *fakeBackend) Allocate(ctx context.Context, fh backend.FileHandle, off, size uint64, mode uint32) proto.FsError {
