@@ -60,6 +60,44 @@ Three options (use one):
   - HTTP/2 (h2) ALPN on the gateway **listener** is shared infrastructure for
     every route on it — configure it on the Gateway itself, not from this chart.
 
+## Serving an existing volume with kernel-enforced identity
+
+A common real deployment: an existing PVC shared with other workloads (a
+media library), exposed through a Gateway, files created as the library's
+owner. No post-renderers or hand-written volumes are needed:
+
+```yaml
+identity:
+  enforce: true          # root + the per-request identity capability set
+config:
+  volumes:
+    - name: music
+      path: /music
+      mapping: { mode: squash, uid: 5001, gid: 5001 }
+persistence:
+  existingClaim: music-prod-pvc   # mounted at the first volume's path
+gateway:
+  enabled: true
+  parentRef: { name: my-gateway, namespace: gateway-system, sectionName: https }
+  hostnames: [gmountie.example.com]
+  envoy: { backendTrafficPolicy: { enabled: true } }
+  certificate:
+    enabled: true        # mounted and wired as the server's keypair
+    issuerRef: { name: letsencrypt-prod, kind: ClusterIssuer }
+```
+
+- `identity.enforce` replaces `securityContext` with a root preset (read-only
+  root, no privilege escalation, only SETUID/SETGID/CHOWN + the admin DAC caps).
+- The pod gets `fsGroup: 1000` only while the server runs non-root; under
+  `identity.enforce` none is set, so the kubelet never chgrps a shared volume.
+- A keypair from `gateway.certificate` or `tls.existingSecret` is mounted at
+  `/etc/gmountie-tls` and becomes `config.server.tls.cert_file/key_file`;
+  behind a re-encrypting Gateway `min_version` defaults to `"1.2"` (Envoy's
+  upstream TLS cap). Explicit config values always win.
+
+`./scripts/chart-test.sh` (CI job `chart`) renders the `ci/*-values.yaml`
+sets and checks these properties.
+
 ## Hardening
 
 The pod runs non-root, drops all capabilities, and uses a **read-only root

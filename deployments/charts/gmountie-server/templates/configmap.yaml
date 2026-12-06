@@ -15,6 +15,18 @@ data:
   other templates; metrics.enabled wires the plain /metrics listener into
   the server config (server.plain_metrics_addr) alongside the values keys. */}}
   {{- $cfg := omit (deepCopy .Values.config) "auth" }}
+  {{- /* TLS wiring: a mounted keypair (tls.existingSecret / the chart-issued
+  gateway certificate) becomes cert_file/key_file, and a re-encrypting Gateway
+  gets min_version 1.2 — unless the config already sets them. */}}
+  {{- $tls := (get $cfg.server "tls") | default dict }}
+  {{- if include "gmountie-server.tlsSecret" . }}
+  {{- if not (hasKey $tls "cert_file") }}{{- $_ := set $tls "cert_file" "/etc/gmountie-tls/tls.crt" }}{{- end }}
+  {{- if not (hasKey $tls "key_file") }}{{- $_ := set $tls "key_file" "/etc/gmountie-tls/tls.key" }}{{- end }}
+  {{- end }}
+  {{- if and .Values.gateway.enabled .Values.gateway.backendTLS.enabled (not (hasKey $tls "min_version")) }}
+  {{- $_ := set $tls "min_version" "1.2" }}
+  {{- end }}
+  {{- if $tls }}{{- $_ := set $cfg.server "tls" $tls }}{{- end }}
   {{- if .Values.metrics.enabled }}
   {{- $_ := set $cfg.server "plain_metrics_addr" (printf "0.0.0.0:%v" .Values.metrics.port) }}
   {{- end }}

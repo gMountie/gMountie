@@ -58,11 +58,11 @@ spec:
       # The server uses DNS, not link vars, so this is pure upside.
       enableServiceLinks: {{ .Values.enableServiceLinks }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- include "gmountie-server.podSecurityContext" . | nindent 8 }}
       containers:
         - name: {{ .Chart.Name }}
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- include "gmountie-server.containerSecurityContext" . | nindent 12 }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
@@ -173,6 +173,11 @@ spec:
               subPath: {{ . }}
               {{- end }}
             {{- end }}
+            {{- if include "gmountie-server.tlsSecret" . }}
+            - name: server-tls
+              mountPath: /etc/gmountie-tls
+              readOnly: true
+            {{- end }}
             {{- with .Values.volumeMounts }}
               {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -198,7 +203,12 @@ spec:
         {{- if .Values.persistence.enabled }}
         - name: data
           persistentVolumeClaim:
-            claimName: {{ include "gmountie-server.fullname" . }}-data
+            claimName: {{ include "gmountie-server.dataClaim" . }}
+        {{- end }}
+        {{- with include "gmountie-server.tlsSecret" . }}
+        - name: server-tls
+          secret:
+            secretName: {{ . }}
         {{- end }}
         {{- with .Values.volumes }}
           {{- toYaml . | nindent 8 }}

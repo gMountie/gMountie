@@ -1,0 +1,30 @@
+# Shared existing PVC served with kernel-enforced squash identity behind an
+# Envoy Gateway that re-encrypts to a chart-issued certificate.
+fullnameOverride: gmountie-music
+identity:
+  enforce: true
+config:
+  server:
+    address: 0.0.0.0
+    port: 9449
+  auth:
+    type: basic
+    users:
+      - username: x
+        password_hash: "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaA"
+  volumes:
+    - name: music
+      path: /music
+      mapping: {mode: squash, uid: 5001, gid: 5001}
+persistence:
+  existingClaim: music-prod-pvc
+statePersistence:
+  storageClass: rbd-standard
+gateway:
+  enabled: true
+  parentRef: {name: home-buluba-net, namespace: gateway-system, sectionName: https}
+  hostnames: [gmountie-music.home.buluba.net]
+  envoy: {backendTrafficPolicy: {enabled: true}}
+  certificate:
+    enabled: true
+    issuerRef: {name: letsencrypt-prod, kind: ClusterIssuer}

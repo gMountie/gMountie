@@ -27,6 +27,18 @@
     },
     "enableServiceLinks": { "type": "boolean" },
     "terminationGracePeriodSeconds": { "type": "integer", "minimum": 0 },
+    "podSecurityContext": { "type": "object" },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "enforce": { "type": "boolean" },
+        "capabilities": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "properties": { "existingSecret": { "type": "string" } }
+    },
     "exposedExternally": { "type": "boolean" },
     "service": {
       "type": "object",
@@ -104,6 +116,7 @@
         "enabled": { "type": "boolean" },
         "retain": { "type": "boolean" },
         "subPath": { "type": "string" },
+        "existingClaim": { "type": "string" },
         "accessMode": { "type": "string" },
         "size": { "type": "string" },
         "storageClass": { "type": "string" }
