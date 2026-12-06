@@ -252,7 +252,7 @@ func NewOverlay() *Overlay {
 // this number: a small counter collided with the root (1) and with other
 // live inodes, so a deferred mkdir could come back as an existing file's
 // inode (ENOTDIR on the next lookup through it).
-const overlayInoBase = uint64(1) << 63
+const overlayInoBase = backend.SyntheticInoBase
 
 func (ov *Overlay) allocIno() uint64 {
 	ino := ov.nextIno

@@ -163,7 +163,23 @@ func (n *gMountieNode) Lookup(ctx context.Context, name string, out *fuse.EntryO
 		return nil, fserr.ToErrno(st)
 	}
 	setAttrFromBackend(&out.Attr, a)
+	if old := n.GetChild(name); old != nil && keepSyntheticChild(old.StableAttr(), a) {
+		return old, 0
+	}
 	return n.newChild(ctx, a), 0
+}
+
+// keepSyntheticChild reports whether a lookup that found an entry the kernel
+// knows under a synthetic inode number (a deferred, not-yet-flushed create)
+// must keep that inode now that the backend reports the server's real number.
+// Handing the kernel a new inode for the same name makes it drop the old
+// dentry — and with it the cwd of every process inside a deferred directory:
+// git, run in a repo it had just created, failed with "Unable to read current
+// working directory" once its directories were flushed. Same type only: a
+// different type is a genuinely different entry.
+func keepSyntheticChild(old fs.StableAttr, a *backend.Attr) bool {
+	return old.Ino >= backend.SyntheticInoBase && a.Ino < backend.SyntheticInoBase &&
+		old.Mode&syscall.S_IFMT == a.Mode&syscall.S_IFMT
 }
 
 // --- Readdir ---

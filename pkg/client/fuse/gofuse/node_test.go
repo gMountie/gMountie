@@ -724,6 +724,19 @@ func (s *NodeAdapterTestSuite) TestListxattr_Root() {
 	s.Equal([]byte("user.r\x00"), dest[:n])
 }
 
+// A lookup that finds the server's real inode for an entry the kernel knows
+// under a synthetic (deferred-create) inode keeps the kernel's inode — a new
+// one would drop the dentry and the cwd of processes inside it. Only the
+// synthetic→real transition of the same type qualifies.
+func (s *NodeAdapterTestSuite) TestKeepSyntheticChild() {
+	synth := backend.SyntheticInoBase + 7
+	dir := fs.StableAttr{Mode: syscall.S_IFDIR, Ino: synth}
+	s.True(gofusepkg.KeepSyntheticChild(dir, &backend.Attr{Mode: syscall.S_IFDIR | 0o755, Ino: 42}))
+	s.False(gofusepkg.KeepSyntheticChild(dir, &backend.Attr{Mode: syscall.S_IFREG | 0o644, Ino: 42}), "a different type is a different entry")
+	s.False(gofusepkg.KeepSyntheticChild(dir, &backend.Attr{Mode: syscall.S_IFDIR, Ino: synth + 1}), "still deferred: the backend's number stands")
+	s.False(gofusepkg.KeepSyntheticChild(fs.StableAttr{Mode: syscall.S_IFDIR, Ino: 41}, &backend.Attr{Mode: syscall.S_IFDIR, Ino: 42}), "a real inode change is not overridden")
+}
+
 func TestNodeAdapterTestSuite(t *testing.T) {
 	suite.Run(t, new(NodeAdapterTestSuite))
 }
