@@ -46,6 +46,44 @@ func defaultCallOptions(rpc *config.RpcConfig) []grpc.CallOption {
 	return opts
 }
 
+// RPCOptions maps an RpcConfig onto client options: timeouts, retry window,
+// readahead, write coalescing, connection pool, keepalive, message caps,
+// compression and HTTP/2 windows. It is the single mapping from rpc.* config
+// to client behavior: production builds every client through it, and the e2e
+// harness starts from RPCOptions(NewRpcConfig(nil)) so tests run the shipped
+// defaults rather than a hand-picked subset.
+func RPCOptions(rpc *config.RpcConfig) []ClientOption {
+	var opts []ClientOption
+	opts = append(opts, WithTimeouts(rpc.TimeoutMeta, rpc.TimeoutIO))
+	opts = append(opts, WithRetryWindow(rpc.RetryWindow))
+	opts = append(opts, WithReadahead(rpc.ReadaheadChunkBytes, rpc.ReadaheadThreshold, rpc.ReadaheadWindow))
+	opts = append(opts, WithWriteCoalesce(rpc.WriteCoalesceBytes))
+	opts = append(opts, WithConnections(rpc.Connections))
+	// Wire keepalive + message-size caps from RpcConfig. Matching the
+	// server's keepalive params lets the client detect dead connections
+	// within ~Time+Timeout instead of hanging until TCP gives up.
+	dialOpts := []grpc.DialOption{
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time:                rpc.Keepalive.Time,
+			Timeout:             rpc.Keepalive.Timeout,
+			PermitWithoutStream: rpc.Keepalive.PermitWithoutStream,
+		}),
+		grpc.WithDefaultCallOptions(defaultCallOptions(rpc)...),
+	}
+	// Pin the HTTP/2 flow-control windows when configured (>0). gRPC-go's
+	// BDP autotuner under-serves a single connection on high-BDP links, so a
+	// generous static window lets reads fill a fat pipe; 0 leaves autotuning
+	// on. See RpcConfig.InitialConnWindowBytes for the measurements.
+	if rpc.InitialConnWindowBytes > 0 {
+		dialOpts = append(dialOpts, grpc.WithInitialConnWindowSize(int32(rpc.InitialConnWindowBytes)))
+	}
+	if rpc.InitialStreamWindowBytes > 0 {
+		dialOpts = append(dialOpts, grpc.WithInitialWindowSize(int32(rpc.InitialStreamWindowBytes)))
+	}
+	opts = append(opts, WithDialOptions(dialOpts))
+	return opts
+}
+
 // renewParts is the shared token-mode certificate machinery for one mount: a
 // single ManagedSource (the in-memory client cert) and the Refresher that mints
 // into it. setupRenewer builds the pair ONCE per NewClientForVolume /
@@ -130,33 +168,7 @@ func buildUnconnectedClient(cfg *config.Config, endpoint string, parts renewPart
 	opts := make([]ClientOption, 0)
 
 	if cfg.Rpc != nil {
-		opts = append(opts, WithTimeouts(cfg.Rpc.TimeoutMeta, cfg.Rpc.TimeoutIO))
-		opts = append(opts, WithRetryWindow(cfg.Rpc.RetryWindow))
-		opts = append(opts, WithReadahead(cfg.Rpc.ReadaheadChunkBytes, cfg.Rpc.ReadaheadThreshold, cfg.Rpc.ReadaheadWindow))
-		opts = append(opts, WithWriteCoalesce(cfg.Rpc.WriteCoalesceBytes))
-		opts = append(opts, WithConnections(cfg.Rpc.Connections))
-		// Wire keepalive + message-size caps from RpcConfig. Matching the
-		// server's keepalive params lets the client detect dead connections
-		// within ~Time+Timeout instead of hanging until TCP gives up.
-		dialOpts := []grpc.DialOption{
-			grpc.WithKeepaliveParams(keepalive.ClientParameters{
-				Time:                cfg.Rpc.Keepalive.Time,
-				Timeout:             cfg.Rpc.Keepalive.Timeout,
-				PermitWithoutStream: cfg.Rpc.Keepalive.PermitWithoutStream,
-			}),
-			grpc.WithDefaultCallOptions(defaultCallOptions(cfg.Rpc)...),
-		}
-		// Pin the HTTP/2 flow-control windows when configured (>0). gRPC-go's
-		// BDP autotuner under-serves a single connection on high-BDP links, so a
-		// generous static window lets reads fill a fat pipe; 0 leaves autotuning
-		// on. See RpcConfig.InitialConnWindowBytes for the measurements.
-		if cfg.Rpc.InitialConnWindowBytes > 0 {
-			dialOpts = append(dialOpts, grpc.WithInitialConnWindowSize(int32(cfg.Rpc.InitialConnWindowBytes)))
-		}
-		if cfg.Rpc.InitialStreamWindowBytes > 0 {
-			dialOpts = append(dialOpts, grpc.WithInitialWindowSize(int32(cfg.Rpc.InitialStreamWindowBytes)))
-		}
-		opts = append(opts, WithDialOptions(dialOpts))
+		opts = append(opts, RPCOptions(cfg.Rpc)...)
 	}
 
 	// Token mode: the shared renewer (built once per mount by setupRenewer)
