@@ -550,7 +550,8 @@ loss reason it reports.
 
 | Trigger | Behavior |
 |---|---|
-| `fsync`/`fdatasync` | Hard barrier — flush the prefix covering that file, synchronous, returns the real error (the truth-point). This now flushes pending WAL state for **any handle type** — synthetic (overlay-created) or transport-backed — whenever the file's path has pending overlay state (`coord.Has(path)`), not only synthetic handles. Before this fix, `fsync` on a transport-backed handle with a deferred tail (e.g. a deferred `SetAttr` after a prior close) could return `FS_OK` while data still lived only in `wal.db` — the "durable before return, always" row in §8 is true again because of this fix. |
+| `fsync`/`fdatasync` | Hard barrier — flush the prefix covering that file, synchronous, returns the real error (the truth-point), **then make it durable on the server's disk**. This flushes pending WAL state for **any handle type** — synthetic (overlay-created) or transport-backed — whenever the file's path has pending overlay state (`coord.Has(path)`), not only synthetic handles. A flush alone only reaches the server's page cache (`Apply` writes and closes, it never fsyncs), so after it the server fsyncs the file: by path (`FsyncPath` RPC) for a synthetic handle — even when the WAL was already empty, since a background flush may have applied the data moments earlier — and through the existing fd `Fsync` for a transport-backed handle (it syncs the inode, whichever fd wrote the data). Before these fixes, `fsync` could return `FS_OK` with the data only in `wal.db`, or only in the server's page cache. |
+| `fsync` on a directory | `FsyncPath` on the directory, after a full WAL flush, so the creates, renames and unlinks deferred beneath it are applied and then made durable. (Without write caching the FUSE node sends `FsyncPath` directly; before, `fsync(dir)` failed with `ENOTSUP` on Linux and silently did nothing on macOS.) |
 | Recall | Flush the contiguous prefix for the recalled delegation before `RecallAck` (§7.4). |
 | Size cap | WAL bytes/ops over threshold → flush; backpressure — when full, the next deferred op blocks on a drain (bounds memory; degrades toward synchronous under slow WAN; never OOMs). |
 | Interval | Periodic background flush — bounds the un-`fsync`'d loss window in wall-clock time. |
@@ -678,7 +679,7 @@ the same fail-closed barrier).
 
 | Scenario | Phase 1 | Phase 2 |
 |---|---|---|
-| `fsync`/`fdatasync` | Durable before return, always | Durable before return, always — genuinely true now for transport-backed handles with a pending WAL tail too, not only synthetic handles (§7.5) |
+| `fsync`/`fdatasync` | Durable before return, always | Durable before return, always — on the server's disk, not only applied: true for synthetic handles (WAL flush + `FsyncPath`) and for transport-backed handles with a pending WAL tail (§7.5) |
 | Remote contention | Recall flushes → coherent, no loss | Recall flushes WAL prefix → coherent, no loss |
 | Client process dies, machine lives | No deferred data; close already durable | The next mount replays wal.db (bounded batches) and reclaims its grants (same gen); server-side dedup skips what already landed. wal.db is group-committed (`wal.commit_delay`, default 50 ms; always before an fsync, a flush or an unmount), so at most the last window of un-fsynced writes is lost — a suffix, never a hole |
 | Client cut off / asleep, nobody else writes | No deferred data; no loss | Grant stays dormant (up to `dormant_ttl`, 7 d); on return the client reclaims it and flushes → zero loss |

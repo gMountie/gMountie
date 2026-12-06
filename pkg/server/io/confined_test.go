@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
 )
@@ -126,4 +127,38 @@ func (s *ConfinedOpenDirSuite) TearDownTest() {
 	if s.fs != nil {
 		_ = unix.Close(s.fs.rootFd)
 	}
+}
+
+// FsyncPathSuite covers FsyncPath: the server side of fsync(2) on a mounted
+// directory and of the write-cache fsync barrier.
+type FsyncPathSuite struct {
+	suite.Suite
+	rootDir string
+	fs      *ConfinedLoopbackFileSystem
+}
+
+func TestFsyncPathSuite(t *testing.T) { suite.Run(t, new(FsyncPathSuite)) }
+
+func (s *FsyncPathSuite) SetupTest() {
+	s.rootDir = s.T().TempDir()
+	s.Require().NoError(os.Mkdir(filepath.Join(s.rootDir, "dir"), 0o755))
+	s.Require().NoError(os.WriteFile(filepath.Join(s.rootDir, "dir", "f"), []byte("x"), 0o644))
+	s.Require().NoError(os.WriteFile(filepath.Join(s.rootDir, "wonly"), []byte("x"), 0o200))
+	fs, err := NewConfinedLoopbackFileSystem(s.rootDir)
+	s.Require().NoError(err)
+	s.fs = fs
+}
+
+func (s *FsyncPathSuite) TestSyncsFilesDirectoriesAndTheRoot() {
+	ctx := &fuse.Context{}
+	for _, p := range []string{"dir/f", "dir", "", "wonly"} {
+		s.Equal(fuse.OK, s.fs.FsyncPath(p, false, ctx), "fsync %q", p)
+		s.Equal(fuse.OK, s.fs.FsyncPath(p, true, ctx), "fdatasync %q", p)
+	}
+}
+
+func (s *FsyncPathSuite) TestMissingAndEscapingPathsFail() {
+	ctx := &fuse.Context{}
+	s.Equal(fuse.ENOENT, s.fs.FsyncPath("dir/missing", false, ctx))
+	s.NotEqual(fuse.OK, s.fs.FsyncPath("../outside", false, ctx), "confined: cannot reach above the root")
 }

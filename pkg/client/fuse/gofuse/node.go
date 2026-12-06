@@ -111,6 +111,7 @@ var (
 	_ fs.NodeRemovexattrer  = (*gMountieNode)(nil)
 	_ fs.NodeListxattrer    = (*gMountieNode)(nil)
 	_ fs.NodeCopyFileRanger = (*gMountieNode)(nil)
+	_ fs.NodeFsyncer        = (*gMountieNode)(nil)
 
 	_ fs.FileReader    = (*gMountieFile)(nil)
 	_ fs.FileWriter    = (*gMountieFile)(nil)
@@ -582,6 +583,21 @@ func (f *gMountieFile) Write(ctx context.Context, data []byte, off int64) (uint3
 
 func (f *gMountieFile) Flush(ctx context.Context) syscall.Errno {
 	return fserr.ToErrno(f.backend.Flush(ctx, f.fh))
+}
+
+// fuseFsyncFdatasync is FUSE_FSYNC_FDATASYNC in FsyncIn.FsyncFlags.
+const fuseFsyncFdatasync = 1
+
+// Fsync handles fsync(2) on a directory: go-fuse calls the node when the
+// open handle does not sync itself, which is the case for directory streams
+// (files sync through gMountieFile.Fsync). Without it the kernel got ENOTSUP,
+// so fsync(dir) failed outright, e.g. Postgres' fsync after a rename. The
+// path is made durable on the server via FsyncPath.
+func (n *gMountieNode) Fsync(ctx context.Context, f fs.FileHandle, flags uint32) syscall.Errno {
+	if file, ok := f.(*gMountieFile); ok {
+		return file.Fsync(ctx, flags)
+	}
+	return fserr.ToErrno(n.backend.FsyncPath(ctx, n.path(), flags&fuseFsyncFdatasync != 0))
 }
 
 func (f *gMountieFile) Fsync(ctx context.Context, flags uint32) syscall.Errno {

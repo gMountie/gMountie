@@ -37,6 +37,14 @@ func (s *MetaSuite) TestGetattrOK() {
 	s.Equal("dir/file", s.be.statPath) // leading slash stripped
 }
 
+// TestFsyncdirSyncsOnTheServer: fsync(2) on a directory reaches the server
+// (cgofuse's default returned ENOSYS, which FUSE turns into a silent success).
+func (s *MetaSuite) TestFsyncdirSyncsOnTheServer() {
+	s.Equal(0, s.fs.Fsyncdir("/d/sub", true, 0))
+	s.Equal("d/sub", s.be.fsyncPathPath)
+	s.True(s.be.fsyncPathDatasync)
+}
+
 func (s *MetaSuite) TestGetattrENOENT() {
 	s.be.statSt = proto.FsError_FS_ENOENT
 	var st cgofuse.Stat_t

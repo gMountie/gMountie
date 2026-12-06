@@ -199,6 +199,14 @@ func (fs *MountieCgoFS) Flush(path string, fh uint64) int {
 	return errc(fs.backend.Flush(ctx, h))
 }
 
+// Fsyncdir makes a directory durable on the server (fsync(2) on a directory).
+// cgofuse's default returned ENOSYS, which FUSE turns into a silent success.
+func (fs *MountieCgoFS) Fsyncdir(path string, datasync bool, _ uint64) int {
+	ctx, cancel := fs.opCtx()
+	defer cancel()
+	return errc(fs.backend.FsyncPath(ctx, clean(path), datasync))
+}
+
 func (fs *MountieCgoFS) Fsync(path string, datasync bool, fh uint64) int {
 	h, ok := fs.handles.get(fh)
 	if !ok {

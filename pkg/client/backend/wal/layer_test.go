@@ -1379,3 +1379,64 @@ func (s *LayerSuite) TestRmdirOfNonEmptyDirIsRefusedLocally() {
 	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "dir/sub/x"))
 	s.Equal(proto.FsError_FS_OK, s.layer.Rmdir(s.ctx, "dir/sub"), "empty once the pending unlink is merged")
 }
+
+// fsyncPathSpy stands in for the server's FsyncPath: it records each call and
+// how many WAL ops had been flushed at that moment. (The fake Apply stream
+// does not materialise ops in the inner memfs, so it answers itself.)
+type fsyncPathSpy struct {
+	backend.PassthroughBackend
+	sent       func() int
+	calls      []string
+	sentAtCall []int
+}
+
+func (s *fsyncPathSpy) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
+	s.calls = append(s.calls, path)
+	s.sentAtCall = append(s.sentAtCall, s.sent())
+	return proto.FsError_FS_OK // stands in for the server's fsync
+}
+
+func (s *LayerSuite) spyLayer() (backend.FileSystemBackend, *fsyncPathSpy) {
+	spy := &fsyncPathSpy{PassthroughBackend: backend.PassthroughBackend{Inner: s.fs}, sent: func() int { return len(s.sentOps()) }}
+	return wal.NewLayer(spy, s.mgr, s.coord), spy
+}
+
+// TestFsyncOfDeferredFileReachesServerDisk: fsync on an overlay-created file
+// flushes the WAL and then has the server fsync the file. A flush alone left
+// the data in the server's page cache (Apply never fsyncs), so fsync returned
+// success while a server crash could still lose it. The barrier also runs
+// when the WAL is already empty (a background flush applied the data).
+func (s *LayerSuite) TestFsyncOfDeferredFileReachesServerDisk() {
+	layer, spy := s.spyLayer()
+	s.grant("dir")
+	_, err := layer.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	fh, _, err := layer.Create(s.ctx, "dir", "f", 0, 0o100644)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	_, err = layer.Write(s.ctx, fh, 0, []byte("committed"))
+	s.Require().Equal(proto.FsError_FS_OK, err)
+
+	s.Require().Equal(proto.FsError_FS_OK, layer.Fsync(s.ctx, fh, 0))
+	s.Equal([]string{"dir/f"}, spy.calls, "the server fsyncs the file")
+	s.Positive(spy.sentAtCall[0], "after the WAL was flushed")
+
+	// Already flushed: the WAL is empty, but fsync must still reach the disk.
+	s.Require().Equal(proto.FsError_FS_OK, layer.Fsync(s.ctx, fh, 0))
+	s.Equal([]string{"dir/f", "dir/f"}, spy.calls)
+}
+
+// TestFsyncPathFlushesFirst: fsync(2) on a directory covers the creates
+// deferred beneath it, so the WAL is flushed before the server syncs the dir.
+func (s *LayerSuite) TestFsyncPathFlushesFirst() {
+	layer, spy := s.spyLayer()
+	s.grant("dir")
+	_, err := layer.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	_, _, err = layer.Create(s.ctx, "dir", "f", 0, 0o100644)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	s.Require().Empty(s.sentOps(), "nothing flushed yet")
+
+	s.Require().Equal(proto.FsError_FS_OK, layer.FsyncPath(s.ctx, "dir", false))
+	s.Equal([]string{"dir"}, spy.calls)
+	s.Positive(spy.sentAtCall[0], "the deferred mkdir/create were flushed before the dir fsync")
+}

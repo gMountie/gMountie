@@ -63,6 +63,7 @@ var wantMethods = []string{
 	"Create",
 	"Flush",
 	"Fsync",
+	"FsyncPath",
 	"GetAttrIfChanged",
 	"GetLk",
 	"GetXAttr",

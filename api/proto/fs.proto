@@ -211,6 +211,22 @@ message AccessReply {
 
 // ReadlinkRequest reads the target string of a symbolic link. Read-only:
 // no session / request_id (the kernel calls Readlink during pathwalk).
+// FsyncPathRequest makes a path durable on the server: the server opens the
+// file or directory at path (confined, as the caller) and fsyncs it
+// (fdatasync with datasync). The client sends it for fsync(2) on a directory,
+// and after flushing write-cached (WAL) state for an fsync, so fsync means
+// "on the server's disk" rather than "applied to the server's page cache".
+message FsyncPathRequest {
+  string volume = 1;
+  Caller caller = 2;
+  string path = 3;
+  bool datasync = 4;
+}
+
+message FsyncPathReply {
+  FsError status = 1;
+}
+
 message ReadlinkRequest {
   string volume = 1;
   Caller caller = 2;
@@ -484,6 +500,7 @@ service RpcFs {
   rpc Rmdir (RmdirRequest) returns (RmdirReply);
   rpc Rename (RenameRequest) returns (RenameReply);
   rpc Readlink (ReadlinkRequest) returns (ReadlinkReply);
+  rpc FsyncPath (FsyncPathRequest) returns (FsyncPathReply);
   rpc Symlink (SymlinkRequest) returns (SymlinkReply);
   rpc GetXAttr (GetXAttrRequest) returns (GetXAttrReply);
   rpc SetXAttr (SetXAttrRequest) returns (SetXAttrReply);

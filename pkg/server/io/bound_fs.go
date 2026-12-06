@@ -496,6 +496,22 @@ func (r *resolverBoundFS) ReadDirPlus(name string, withXattr bool, context *fuse
 	return out, st
 }
 
+// FsyncPath forwards under the caller's credentials: opening the path for
+// the fsync is an access the kernel must check as the principal.
+func (r *resolverBoundFS) FsyncPath(name string, datasync bool, context *fuse.Context) fuse.Status {
+	s, ok := r.FileSystem.(PathSyncer)
+	if !ok {
+		return fuse.ENOSYS
+	}
+	var st fuse.Status
+	if rs := r.runAs(func(*Identity) {
+		st = s.FsyncPath(name, datasync, context)
+	}); !rs.Ok() {
+		return rs
+	}
+	return st
+}
+
 // ReadDirStream forwards under the same credential switch as OpenDir. An
 // inner FS without the capability degrades to ReadDirPlus/OpenDir, emitted in
 // chunks of batch.

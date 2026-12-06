@@ -362,6 +362,23 @@ func (r *RpcServerImpl) Access(ctx context.Context, request *proto.AccessRequest
 	return &proto.AccessReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
 }
 
+// FsyncPath makes a file or directory durable on the server's disk (see
+// FsyncPathRequest). Not a mutation: no cache-invalidation event, no
+// delegation arbitration (a foreign holder's pending writes are not the
+// caller's to make durable).
+func (r *RpcServerImpl) FsyncPath(ctx context.Context, request *proto.FsyncPathRequest) (*proto.FsyncPathReply, error) {
+	fs, _, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
+	if err != nil {
+		return nil, err
+	}
+	syncer, ok := fs.(serverio.PathSyncer)
+	if !ok {
+		return &proto.FsyncPathReply{Status: proto.FsError_FS_ENOSYS}, nil
+	}
+	st := syncer.FsyncPath(request.Path, request.Datasync, createContext(ctx, request.Caller))
+	return &proto.FsyncPathReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
+}
+
 // fileTimeToTime maps a wire FileTime to a Go time pointer. A nil input yields
 // nil (UTIME_OMIT — leave that timestamp unchanged).
 func fileTimeToTime(ft *proto.FileTime) *time.Time {

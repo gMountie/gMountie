@@ -35,6 +35,10 @@ func (p *PassthroughBackend) Lookup(ctx context.Context, parent, name string) (*
 func (p *PassthroughBackend) ListDir(ctx context.Context, path string) ([]DirEntryPlus, proto.FsError) {
 	return p.Inner.ListDir(ctx, path)
 }
+func (p *PassthroughBackend) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
+	return p.Inner.FsyncPath(ctx, path, datasync)
+}
+
 func (p *PassthroughBackend) Access(ctx context.Context, path string, mode uint32) proto.FsError {
 	return p.Inner.Access(ctx, path, mode)
 }

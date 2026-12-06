@@ -517,6 +517,47 @@ func (c *ConfinedLoopbackFileSystem) Create(name string, flags, mode uint32, _ *
 // Fstatat) can do so. Callers that only need the entry list (OpenDir) close
 // the file immediately after the call returns. Status is fuse.OK on success;
 // the file and entries are nil on any error.
+// PathSyncer makes a path durable: it opens the file or directory at name and
+// fsyncs it (fdatasync with datasync). Implemented by
+// ConfinedLoopbackFileSystem and forwarded by the identity-bound wrapper.
+type PathSyncer interface {
+	FsyncPath(name string, datasync bool, context *fuse.Context) fuse.Status
+}
+
+// FsyncPath implements PathSyncer. The path is opened read-only, which is
+// enough to fsync a file or a directory on Linux; a file the caller can only
+// write (mode 0200) is opened write-only instead.
+func (c *ConfinedLoopbackFileSystem) FsyncPath(name string, datasync bool, _ *fuse.Context) fuse.Status {
+	parentFd, leaf, err := c.confinedResolve(name)
+	if err != nil {
+		return errnoToStatus(err)
+	}
+	defer func() { _ = unix.Close(parentFd) }()
+	open := func(flags int) (int, error) {
+		return unix.Openat2(parentFd, leaf, &unix.OpenHow{
+			Flags:   uint64(flags | unix.O_CLOEXEC),
+			Resolve: resolveHow,
+		})
+	}
+	fd, err := open(unix.O_RDONLY)
+	if errors.Is(err, unix.EACCES) {
+		fd, err = open(unix.O_WRONLY)
+	}
+	if err != nil {
+		return errnoToStatus(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if datasync {
+		err = unix.Fdatasync(fd)
+	} else {
+		err = unix.Fsync(fd)
+	}
+	if err != nil {
+		return errnoToStatus(err)
+	}
+	return fuse.OK
+}
+
 // openConfinedDirFile opens name as a confined directory (no listing).
 func (c *ConfinedLoopbackFileSystem) openConfinedDirFile(name string) (*os.File, fuse.Status) {
 	parentFd, leaf, err := c.confinedResolve(name)
