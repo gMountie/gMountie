@@ -437,8 +437,8 @@ func (c *Coordinator) ListMerge(dirPath string, base []backend.DirEntryPlus) []b
 
 // ReadMerge overlays pending bytes for path over the base byte slice.
 // See Overlay.ReadMerge for the full contract.
-func (c *Coordinator) ReadMerge(path string, off int64, base []byte) []byte {
-	return c.overlay.ReadMerge(path, off, base)
+func (c *Coordinator) ReadMerge(path string, off int64, base []byte, limit int) []byte {
+	return c.overlay.ReadMerge(path, off, base, limit)
 }
 
 // Xattr returns the pending xattr state for the named attribute on path.
