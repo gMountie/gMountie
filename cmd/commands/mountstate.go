@@ -40,6 +40,10 @@ type mountState struct {
 	Cache   bool        `json:"cache,omitempty"`
 	WAL     *walSummary `json:"wal,omitempty"`
 	LogPath string      `json:"log_path,omitempty"`
+	// Orphaned marks a kernel gMountie mount with no live process: a dead
+	// mountpoint left by a killed or crashed mount (#273). Synthesised by
+	// `gmountie status`, never written to a state file.
+	Orphaned bool `json:"orphaned,omitempty"`
 }
 
 // walSummary is the write-cache state a mount publishes for `gmountie status`.

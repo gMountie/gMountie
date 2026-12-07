@@ -27,6 +27,7 @@ var statusCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("read mount state: %w", err)
 		}
+		states = append(states, orphanedMounts(states, kernelGmountieMounts())...)
 		if statusJSON {
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")
@@ -59,6 +60,10 @@ func renderMountStates(out io.Writer, states []mountState) {
 	_, _ = fmt.Fprintln(tw, "MOUNTPOINT\tVOLUME\tSERVER\tPID\tUPTIME\tSTATUS\tCACHE\tWRITES")
 	var logs []string
 	for _, st := range states {
+		if st.Orphaned {
+			_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\tdead (process gone): run gmountie unmount %s\t-\t-\n", st.Mountpoint, st.Mountpoint)
+			continue
+		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
 			st.Mountpoint, st.Volume, st.Server, st.PID, uptime(st.StartedAt), mountStatusOf(st, now),
 			onOff(st.Cache), writesSummary(st.WAL, now))
