@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"syscall"
 	"testing"
 
 	"go.gmountie.dev/gmountie/pkg/server/config"
@@ -95,11 +96,32 @@ func (s *BindIdentitySuite) TestBindIdentityPrivilegedWrapsIdentity() {
 }
 
 func (s *BindIdentitySuite) TestResolveIdentityExported() {
-	svc := s.serviceForVolume(config.MappingConfig{Mode: config.MappingModeSquash, Uid: 1000, Gid: 1000})
+	orig := identityEnforceable
+	defer func() { identityEnforceable = orig }()
+	identityEnforceable = func() bool { return true }
+
+	svc := s.serviceForVolume(config.MappingConfig{Mode: config.MappingModeSquash, Uid: 4242, Gid: 4242})
 	id, err := svc.ResolveIdentity(context.Background(), "v", nil)
 	s.Require().NoError(err)
-	s.Equal(uint32(1000), id.Uid)
+	s.Equal(uint32(4242), id.Uid, "an enforcing server reports the mapped identity")
 	s.Equal("squash", id.Mode, "ResolveIdentity must stamp the volume's mapping mode for WhoAmI")
+}
+
+// TestResolveIdentityUnenforceableReportsProcessIdentity (#272): a server that
+// can't change thread credentials runs every op as itself, so that is the
+// identity it must report — not the mapped one it can't apply.
+func (s *BindIdentitySuite) TestResolveIdentityUnenforceableReportsProcessIdentity() {
+	orig := identityEnforceable
+	defer func() { identityEnforceable = orig }()
+	identityEnforceable = func() bool { return false }
+
+	svc := s.serviceForVolume(config.MappingConfig{Mode: config.MappingModeSquash, Uid: 4242, Gid: 4242})
+	id, err := svc.ResolveIdentity(context.Background(), "v", nil)
+	s.Require().NoError(err)
+	s.Equal(uint32(syscall.Geteuid()), id.Uid)
+	s.Equal(uint32(syscall.Getegid()), id.Gid)
+	s.Contains(id.Gids, id.Gid)
+	s.Equal("squash", id.Mode, "the mapping mode is kept")
 }
 
 func (s *BindIdentitySuite) TestBindIdentityUnprivilegedReturnsBareFS() {

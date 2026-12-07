@@ -30,6 +30,9 @@ type MultiPathReadinessChecker struct {
 	Paths []string
 	// Health, when non-nil, gates readiness on the gRPC serving state.
 	Health ServingChecker
+	// RootCheck, when non-nil, verifies every volume still serves the
+	// directory at its path (not one deleted/replaced after startup — #269).
+	RootCheck func() error
 }
 
 // Ready returns nil when every configured path is statable and the server (if a
@@ -44,6 +47,11 @@ func (p MultiPathReadinessChecker) Ready(_ context.Context) error {
 		}
 		if _, err := os.Stat(path); err != nil {
 			return errors.Wrapf(err, "readiness stat %q", path)
+		}
+	}
+	if p.RootCheck != nil {
+		if err := p.RootCheck(); err != nil {
+			return errors.Wrap(err, "readiness volume root")
 		}
 	}
 	if p.Health != nil && !p.Health.Serving() {

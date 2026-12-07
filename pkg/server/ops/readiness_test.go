@@ -68,3 +68,12 @@ func (s *ReadinessTestSuite) TestServingPasses() {
 }
 
 func TestReadinessTestSuite(t *testing.T) { suite.Run(t, new(ReadinessTestSuite)) }
+
+// TestRootCheckFailureIsNotReady (#269): a volume whose root was replaced
+// under the server must turn readiness red, even though its path stats fine.
+func (s *ReadinessTestSuite) TestRootCheckFailureIsNotReady() {
+	c := MultiPathReadinessChecker{Paths: []string{s.tmp}, RootCheck: func() error { return os.ErrNotExist }}
+	s.Require().Error(c.Ready(context.Background()))
+	c.RootCheck = func() error { return nil }
+	s.NoError(c.Ready(context.Background()))
+}

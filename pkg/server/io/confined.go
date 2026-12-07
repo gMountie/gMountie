@@ -145,6 +145,34 @@ func NewConfinedLoopbackFileSystem(rootPath string, opts ...ConfinedOption) (*Co
 	return c, nil
 }
 
+// RootChecker is implemented by volume filesystems that pin their root.
+type RootChecker interface {
+	CheckRoot() error
+}
+
+// CheckRoot reports whether the pinned root fd still IS the directory at the
+// configured path (#269). The root is opened once and every op resolves
+// beneath that fd — which keeps a root swapped for a symlink from being
+// followed, but also means a root deleted and recreated (a restore, a
+// remounted backing volume) leaves the volume serving the deleted directory:
+// every op fails until a restart. Readiness surfaces it.
+func (c *ConfinedLoopbackFileSystem) CheckRoot() error {
+	var pinned, now unix.Stat_t
+	if err := unix.Fstat(c.rootFd, &pinned); err != nil {
+		return fmt.Errorf("volume %q: stat pinned root: %w", c.rootPath, err)
+	}
+	if pinned.Nlink == 0 {
+		return fmt.Errorf("volume %q: the served root directory was deleted; restart to serve the path again", c.rootPath)
+	}
+	if err := unix.Stat(c.rootPath, &now); err != nil {
+		return fmt.Errorf("volume %q: %w", c.rootPath, err)
+	}
+	if pinned.Dev != now.Dev || pinned.Ino != now.Ino {
+		return fmt.Errorf("volume %q: the path now names a different directory than the one being served (replaced after startup); restart to serve it", c.rootPath)
+	}
+	return nil
+}
+
 // confinementWarnInterval bounds the escape-attempt Warn rate.
 const confinementWarnInterval = 10 * time.Second
 
@@ -486,10 +514,16 @@ func (c *ConfinedLoopbackFileSystem) Link(oldName, newName string, _ *fuse.Conte
 
 // Open opens an existing file for reading or writing. The fd is opened via
 // openat2 with RESOLVE_BENEATH so the returned nodefs.File is confined to the
-// volume root. O_APPEND is stripped: the kernel translates offsets for us.
+// volume root.
+//
+// O_APPEND is KEPT (#265): the client kernel computes an append's offset from
+// its cached file size, which another client — or a process on the server —
+// may have outgrown, so trusting it made concurrent appenders overwrite each
+// other. On an O_APPEND fd, pwrite(2) on Linux appends at the real end of file
+// whatever offset it is given, so every append lands after existing data.
+// (With the client's writeback cache on, the kernel handles O_APPEND itself
+// and never forwards it, so dirty-page writeback offsets are unaffected.)
 func (c *ConfinedLoopbackFileSystem) Open(name string, flags uint32, _ *fuse.Context) (nodefs.File, fuse.Status) {
-	// Mirror loopback: strip O_APPEND (kernel handles offset translation).
-	flags = flags &^ uint32(syscall.O_APPEND)
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return nil, errnoToStatus(err)
@@ -508,9 +542,8 @@ func (c *ConfinedLoopbackFileSystem) Open(name string, flags uint32, _ *fuse.Con
 }
 
 // Create creates (or opens with O_CREAT) a file confined to the volume root.
-// O_APPEND is stripped for the same reason as Open.
+// O_APPEND is kept, as in Open.
 func (c *ConfinedLoopbackFileSystem) Create(name string, flags, mode uint32, _ *fuse.Context) (nodefs.File, fuse.Status) {
-	flags = flags &^ uint32(syscall.O_APPEND)
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return nil, errnoToStatus(err)
