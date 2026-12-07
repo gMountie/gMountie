@@ -160,6 +160,7 @@ func (r *RpcServerImpl) Rename(ctx context.Context, request *proto.RenameRequest
 			Kind:    opRename,
 			OldName: request.OldName,
 			NewName: request.NewName,
+			Flags:   request.Flags,
 			Caller:  request.Caller,
 		})
 		reply := &proto.RenameReply{Status: applyOpProtoStatus(res.Status)}

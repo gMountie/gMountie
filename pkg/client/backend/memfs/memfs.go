@@ -667,7 +667,10 @@ func (fs *memFS) Unlink(_ context.Context, path string) proto.FsError {
 	return proto.FsError_FS_OK
 }
 
-func (fs *memFS) Rename(_ context.Context, oldPath, newPath string) proto.FsError {
+func (fs *memFS) Rename(_ context.Context, oldPath, newPath string, flags uint32) proto.FsError {
+	if flags != 0 && flags != backend.RenameNoReplace && flags != backend.RenameExchange {
+		return proto.FsError_FS_EINVAL
+	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	oldParent, oldBase, st := fs.parentOf(oldPath)
@@ -682,9 +685,25 @@ func (fs *memFS) Rename(_ context.Context, oldPath, newPath string) proto.FsErro
 	if st != proto.FsError_FS_OK {
 		return st
 	}
+	existing, exists := newParent.children[newBase]
+	switch {
+	case flags == backend.RenameNoReplace && exists:
+		return proto.FsError_FS_EEXIST
+	case flags == backend.RenameExchange:
+		if !exists {
+			return proto.FsError_FS_ENOENT
+		}
+		oldParent.children[oldBase], newParent.children[newBase] = existing, moving
+		moving.ctime, existing.ctime = time.Now(), time.Now()
+		moving.version++
+		existing.version++
+		oldParent.touch()
+		newParent.touch()
+		return proto.FsError_FS_OK
+	}
 	// If the destination exists it is replaced (a non-empty dir over a dir
 	// would be ENOTEMPTY, but the contract only renames a plain file).
-	if existing, ok := newParent.children[newBase]; ok {
+	if exists {
 		if existing.isDir() && len(existing.children) > 0 {
 			return proto.FsError_FS_ENOTEMPTY
 		}

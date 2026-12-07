@@ -162,6 +162,13 @@ type FileHandle interface {
 //     identity transform specific ops). When this interface gains a method,
 //     TestFileSystemBackendMethodSet fails to force review of every layer —
 //     that is the safety net replacing per-layer full-surface implementation.
+//
+// renameat2(2) flags accepted by FileSystemBackend.Rename (Linux values).
+const (
+	RenameNoReplace uint32 = 1 // fail with EEXIST if newPath exists
+	RenameExchange  uint32 = 2 // atomically swap oldPath and newPath (both must exist)
+)
+
 type FileSystemBackend interface {
 	// Stat returns the attributes of path. Used by Getattr.
 	Stat(ctx context.Context, path string) (*Attr, proto.FsError)
@@ -245,8 +252,10 @@ type FileSystemBackend interface {
 	Rmdir(ctx context.Context, path string) proto.FsError
 	// Unlink removes a non-directory.
 	Unlink(ctx context.Context, path string) proto.FsError
-	// Rename moves a file/directory.
-	Rename(ctx context.Context, oldPath, newPath string) proto.FsError
+	// Rename moves a file/directory. flags are renameat2(2) flags
+	// (RenameNoReplace, RenameExchange); 0 is a plain rename. Unsupported
+	// flags fail with EINVAL — never run as an overwriting rename.
+	Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError
 	// Readlink returns the target string of the symbolic link at path.
 	Readlink(ctx context.Context, path string) (string, proto.FsError)
 	// Symlink creates a new symbolic link at linkPath pointing at target.

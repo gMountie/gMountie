@@ -138,7 +138,7 @@ func (f *fakeBackend) Rmdir(ctx context.Context, path string) proto.FsError {
 func (f *fakeBackend) Unlink(ctx context.Context, path string) proto.FsError {
 	return proto.FsError_FS_OK
 }
-func (f *fakeBackend) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
+func (f *fakeBackend) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
 	return proto.FsError_FS_OK
 }
 func (f *fakeBackend) Readlink(ctx context.Context, path string) (string, proto.FsError) {

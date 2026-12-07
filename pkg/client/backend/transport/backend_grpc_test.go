@@ -631,7 +631,7 @@ func (s *BackendClientTestSuite) TestRename() {
 			req.SessionId == "test-session" && req.RequestId != ""
 	}), mock.Anything).Return(&proto.RenameReply{Status: proto.FsError_FS_OK}, nil)
 
-	st := s.backend.Rename(context.Background(), "/old", "/new")
+	st := s.backend.Rename(context.Background(), "/old", "/new", 0)
 	s.Assert().Equal(proto.FsError_FS_OK, st)
 }
 
@@ -2325,7 +2325,7 @@ func (s *BackendClientTestSuite) TestRenameMovesOpenHandle() {
 		"test-session", "epoch-1", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
 	s.fsClient.EXPECT().Rename(mock.Anything, mock.Anything, mock.Anything).
 		Return(&proto.RenameReply{Status: proto.FsError_FS_OK}, nil).Once()
-	s.Require().Equal(proto.FsError_FS_OK, s.backend.Rename(context.Background(), "/dir", "/moved"))
+	s.Require().Equal(proto.FsError_FS_OK, s.backend.Rename(context.Background(), "/dir", "/moved", 0))
 	s.Equal("/moved/f", fh.Path())
 
 	// A buffered write is drained by a SetAttr on the NEW path.

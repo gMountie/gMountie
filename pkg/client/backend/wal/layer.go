@@ -849,16 +849,22 @@ func (l *Layer) rmdirAllowed(ctx context.Context, path string) proto.FsError {
 // synthesize nothing at the destination (both paths ENOENT locally until the
 // next flush). recordDeferred passes ErrNotOwned straight through (its loop
 // only parks on ErrNotDelegated while a drain is in flight).
-func (l *Layer) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
-	op := Op{Kind: OpRename, Path: oldPath, NewPath: newPath}
-	switch err := l.recordDeferred(ctx, op); {
-	case err == nil:
-		l.open.Rename(oldPath, newPath)
-		return proto.FsError_FS_OK
-	case stderrors.Is(err, ErrNotOwned), stderrors.Is(err, ErrNotDelegated):
-		// Not deferrable: run synchronously below.
-	default:
-		return proto.FsError_FS_EIO
+func (l *Layer) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
+	// A flagged rename (RENAME_NOREPLACE / RENAME_EXCHANGE) is never deferred:
+	// the overlay models only plain renames, and its outcome depends on the
+	// server's view of the target. It runs synchronously below, after pending
+	// state on either endpoint is flushed (#262).
+	if flags == 0 {
+		op := Op{Kind: OpRename, Path: oldPath, NewPath: newPath}
+		switch err := l.recordDeferred(ctx, op); {
+		case err == nil:
+			l.open.Rename(oldPath, newPath)
+			return proto.FsError_FS_OK
+		case stderrors.Is(err, ErrNotOwned), stderrors.Is(err, ErrNotDelegated):
+			// Not deferrable: run synchronously below.
+		default:
+			return proto.FsError_FS_EIO
+		}
 	}
 	// Admission barrier over BOTH endpoints for the compound flush-then-rename:
 	// without it, a racing thread could defer a new op referencing the
@@ -885,9 +891,13 @@ func (l *Layer) Rename(ctx context.Context, oldPath, newPath string) proto.FsErr
 			return st
 		}
 	}
-	st := l.Inner.Rename(ctx, oldPath, newPath)
+	st := l.Inner.Rename(ctx, oldPath, newPath, flags)
 	if st == proto.FsError_FS_OK {
-		l.open.Rename(oldPath, newPath)
+		if flags == backend.RenameExchange {
+			l.open.Exchange(oldPath, newPath)
+		} else {
+			l.open.Rename(oldPath, newPath)
+		}
 	}
 	return st
 }

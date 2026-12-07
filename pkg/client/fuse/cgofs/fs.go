@@ -261,7 +261,7 @@ func (fs *MountieCgoFS) Unlink(path string) int {
 func (fs *MountieCgoFS) Rename(oldpath string, newpath string) int {
 	ctx, cancel := fs.opCtx()
 	defer cancel()
-	return errc(fs.backend.Rename(ctx, clean(oldpath), clean(newpath)))
+	return errc(fs.backend.Rename(ctx, clean(oldpath), clean(newpath), 0))
 }
 
 func (fs *MountieCgoFS) Symlink(target string, newpath string) int {

@@ -1672,16 +1672,16 @@ func (_c *MockFileSystemBackend_RemoveXAttr_Call) RunAndReturn(run func(ctx cont
 }
 
 // Rename provides a mock function for the type MockFileSystemBackend
-func (_mock *MockFileSystemBackend) Rename(ctx context.Context, oldPath string, newPath string) proto.FsError {
-	ret := _mock.Called(ctx, oldPath, newPath)
+func (_mock *MockFileSystemBackend) Rename(ctx context.Context, oldPath string, newPath string, flags uint32) proto.FsError {
+	ret := _mock.Called(ctx, oldPath, newPath, flags)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Rename")
 	}
 
 	var r0 proto.FsError
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string) proto.FsError); ok {
-		r0 = returnFunc(ctx, oldPath, newPath)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, uint32) proto.FsError); ok {
+		r0 = returnFunc(ctx, oldPath, newPath, flags)
 	} else {
 		r0 = ret.Get(0).(proto.FsError)
 	}
@@ -1697,11 +1697,12 @@ type MockFileSystemBackend_Rename_Call struct {
 //   - ctx context.Context
 //   - oldPath string
 //   - newPath string
-func (_e *MockFileSystemBackend_Expecter) Rename(ctx interface{}, oldPath interface{}, newPath interface{}) *MockFileSystemBackend_Rename_Call {
-	return &MockFileSystemBackend_Rename_Call{Call: _e.mock.On("Rename", ctx, oldPath, newPath)}
+//   - flags uint32
+func (_e *MockFileSystemBackend_Expecter) Rename(ctx interface{}, oldPath interface{}, newPath interface{}, flags interface{}) *MockFileSystemBackend_Rename_Call {
+	return &MockFileSystemBackend_Rename_Call{Call: _e.mock.On("Rename", ctx, oldPath, newPath, flags)}
 }
 
-func (_c *MockFileSystemBackend_Rename_Call) Run(run func(ctx context.Context, oldPath string, newPath string)) *MockFileSystemBackend_Rename_Call {
+func (_c *MockFileSystemBackend_Rename_Call) Run(run func(ctx context.Context, oldPath string, newPath string, flags uint32)) *MockFileSystemBackend_Rename_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -1715,10 +1716,15 @@ func (_c *MockFileSystemBackend_Rename_Call) Run(run func(ctx context.Context, o
 		if args[2] != nil {
 			arg2 = args[2].(string)
 		}
+		var arg3 uint32
+		if args[3] != nil {
+			arg3 = args[3].(uint32)
+		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
 		)
 	})
 	return _c
@@ -1729,7 +1735,7 @@ func (_c *MockFileSystemBackend_Rename_Call) Return(fsError proto.FsError) *Mock
 	return _c
 }
 
-func (_c *MockFileSystemBackend_Rename_Call) RunAndReturn(run func(ctx context.Context, oldPath string, newPath string) proto.FsError) *MockFileSystemBackend_Rename_Call {
+func (_c *MockFileSystemBackend_Rename_Call) RunAndReturn(run func(ctx context.Context, oldPath string, newPath string, flags uint32) proto.FsError) *MockFileSystemBackend_Rename_Call {
 	_c.Call.Return(run)
 	return _c
 }

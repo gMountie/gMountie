@@ -100,6 +100,38 @@ func (o *OpenPaths) Rename(oldPath, newPath string) int {
 	return n
 }
 
+// Exchange records a successful RENAME_EXCHANGE of a and b: handles open at
+// or beneath a move under b and vice versa. Both sets are collected before
+// either moves, so the second move cannot undo the first. Returns how many
+// paths moved.
+func (o *OpenPaths) Exchange(a, b string) int {
+	if a == b {
+		return 0
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	under := func(p, root string) bool { return p == root || strings.HasPrefix(p, root+"/") }
+	var fromA, fromB []*LivePath
+	for p := range o.set {
+		if p.Detached() {
+			continue
+		}
+		switch cur := p.Get(); {
+		case under(cur, a):
+			fromA = append(fromA, p)
+		case under(cur, b):
+			fromB = append(fromB, p)
+		}
+	}
+	for _, p := range fromA {
+		p.rebase(a, b)
+	}
+	for _, p := range fromB {
+		p.rebase(b, a)
+	}
+	return len(fromA) + len(fromB)
+}
+
 // Unlink records a successful unlink of path: handles open on it are
 // detached (the name may be re-created for a different file).
 func (o *OpenPaths) Unlink(path string) {

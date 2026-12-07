@@ -381,7 +381,7 @@ func (s *LayerSuite) TestCrossSubtreeRename_Synchronous() {
 	s.grant("a")
 
 	// Rename a/f.txt → b/f.txt crosses the delegated/non-delegated boundary.
-	ferr := s.layer.Rename(s.ctx, "a/f.txt", "b/f.txt")
+	ferr := s.layer.Rename(s.ctx, "a/f.txt", "b/f.txt", 0)
 	s.Require().Equal(proto.FsError_FS_OK, ferr)
 
 	// memfs must have received the rename synchronously.
@@ -412,7 +412,7 @@ func (s *LayerSuite) TestRenameOfBaseOnlyPathGoesSynchronous() {
 
 	s.grant("delegated")
 
-	ferr := s.layer.Rename(s.ctx, "delegated/old.txt", "delegated/new.txt")
+	ferr := s.layer.Rename(s.ctx, "delegated/old.txt", "delegated/new.txt", 0)
 	s.Require().Equal(proto.FsError_FS_OK, ferr)
 
 	// memfs must have received the rename synchronously — no deferred window.
@@ -442,7 +442,7 @@ func (s *LayerSuite) TestRenameOfOverlayCreatedFileStaysDeferred() {
 	_, _, st := s.layer.Create(s.ctx, "dir", "tmp.txt", 0, 0o644)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 
-	st = s.layer.Rename(s.ctx, "dir/tmp.txt", "dir/final.txt")
+	st = s.layer.Rename(s.ctx, "dir/tmp.txt", "dir/final.txt", 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 
 	// inner must NOT have seen either path — the rename is purely in the overlay.
@@ -500,7 +500,7 @@ func (s *LayerSuite) TestRenameFlushesPendingBaseDeltaBeforeSyncRename() {
 	s.Require().Equal(proto.FsError_FS_OK, ferr)
 	s.True(s.coord.Has("dir/data.txt"), "SetAttr must have created a pending base-delta node")
 
-	ferr = s.layer.Rename(s.ctx, "dir/data.txt", "dir/moved.txt")
+	ferr = s.layer.Rename(s.ctx, "dir/data.txt", "dir/moved.txt", 0)
 	s.Require().Equal(proto.FsError_FS_OK, ferr)
 
 	// The pending SetAttr must have been flushed (WAL log now empty) before the
@@ -581,7 +581,7 @@ func (s *LayerSuite) TestSyncRenameFlushesPendingDestinationAncestor() {
 	_, ferr = s.layer.Mkdir(s.ctx, "dir/new", 0o40755)
 	s.Require().Equal(proto.FsError_FS_OK, ferr)
 
-	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/src", "dir/new/src"))
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/src", "dir/new/src", 0))
 
 	ops, err := s.log.Replay(0)
 	s.Require().NoError(err)
@@ -660,7 +660,7 @@ func (s *LayerSuite) TestRenameOfJustFlushedSyntheticFileGoesSynchronous() {
 	s.flushAll()
 	s.False(s.coord.Has("dir/tmp.txt"), "overlay must be cleared after the flush")
 
-	st = s.layer.Rename(s.ctx, "dir/tmp.txt", "dir/final.txt")
+	st = s.layer.Rename(s.ctx, "dir/tmp.txt", "dir/final.txt", 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 
 	// The rename executed synchronously against inner.
@@ -1238,7 +1238,7 @@ func (s *LayerSuite) TestWriteAfterRenameOfOpenFileRecordsNewPath() {
 
 	fh, _, st := s.layer.Create(s.ctx, "dir", "app.log", 0, 0o644)
 	s.Require().Equal(proto.FsError_FS_OK, st)
-	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/app.log", "dir/app.log.1"))
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/app.log", "dir/app.log.1", 0))
 	s.Equal("dir/app.log.1", fh.Path())
 
 	_, st = s.layer.Write(s.ctx, fh, 0, []byte("line\n"))
@@ -1268,7 +1268,7 @@ func (s *LayerSuite) TestWriteToReplacedOpenFileIsStale() {
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	_, _, st = s.layer.Create(s.ctx, "dir", "tmp", 0, 0o644)
 	s.Require().Equal(proto.FsError_FS_OK, st)
-	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/tmp", "dir/f"))
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/tmp", "dir/f", 0))
 
 	_, st = s.layer.Write(s.ctx, victim, 0, []byte("x"))
 	s.Equal(proto.FsError_FS_ESTALE, st)

@@ -583,7 +583,7 @@ func (n *gMountieNode) Unlink(ctx context.Context, name string) syscall.Errno {
 // must be our own node type — Rename is always within the same mount, so the
 // type assert holds in practice; an EINVAL guard documents the invariant for
 // the reader.
-func (n *gMountieNode) Rename(ctx context.Context, name string, newParent fs.InodeEmbedder, newName string, _ uint32) syscall.Errno {
+func (n *gMountieNode) Rename(ctx context.Context, name string, newParent fs.InodeEmbedder, newName string, flags uint32) syscall.Errno {
 	np, ok := newParent.(*gMountieNode)
 	if !ok {
 		return syscall.Errno(fuse.EINVAL)
@@ -595,7 +595,9 @@ func (n *gMountieNode) Rename(ctx context.Context, name string, newParent fs.Ino
 	}
 	oldP := childPath(op, name)
 	newP := childPath(npp, newName)
-	return fserr.ToErrno(n.backend.Rename(ctx, oldP, newP))
+	// renameat2 flags are forwarded, never dropped: RENAME_EXCHANGE used to
+	// run as a plain, overwriting rename and lose the target's data (#262).
+	return fserr.ToErrno(n.backend.Rename(ctx, oldP, newP, flags))
 }
 
 // --- CopyFileRange ---
