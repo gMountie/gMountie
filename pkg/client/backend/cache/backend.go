@@ -9,6 +9,7 @@ import (
 	"context"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
@@ -1110,6 +1111,16 @@ func (b *cachedBackend) SetAttr(ctx context.Context, p string, in backend.SetAtt
 	if st != proto.FsError_FS_OK {
 		b.attr.invalidate(p)
 		return nil, st
+	}
+	// A directory's mode or owner decides who may reach its children: drop
+	// their cached attrs and access decisions so the server re-checks them
+	// (#277). Served from cache, a child cached before the dir lost its search
+	// permission kept answering stat. Data and listings stay cached; the dir's
+	// own attr is re-primed from the reply below.
+	if in.Valid&(backend.FATTR_MODE|backend.FATTR_UID|backend.FATTR_GID) != 0 && a != nil &&
+		a.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+		b.attr.invalidatePrefix(p)
+		b.access.invalidatePrefix(p)
 	}
 	if a != nil && untouched {
 		b.attr.putReply(p, a, epoch, true)
