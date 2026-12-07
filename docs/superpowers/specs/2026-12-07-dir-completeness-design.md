@@ -44,7 +44,7 @@ Not considered further:
    - (a) after a successful `listDirFromInner` (today's behaviour, unchanged);
    - (b) after the client's own successful `Mkdir`, as an **empty** listing stamped with the
      epoch captured before the RPC.
-3. The client's own successful Create/Mkdir/Symlink/Link/Unlink/Rmdir/Rename **update the
+3. The client's own successful Create/Mkdir/Symlink/Unlink/Rmdir/Rename **update the
    parent listing(s) in place** (add, remove or move the entry) instead of dropping them. Then
    the next new name in the same dir is still answered locally, and `ls` stays a cache hit.
 4. Measurable: `tar-extract/wal-off` RPCs drop by about one per created file. The chatter
@@ -169,8 +169,7 @@ Measurement:
 ## Left to the builder
 
 - Naming and shape of `dirCache.mutateIf` and the metric label.
-- Whether Link (hard link) is wired through the cache today. If it isn't, it falls under the
-  same rules when it is.
+- Hard links: the backend has no `Link` op today. If one is added, it follows the same rules.
 - The plan's task breakdown and commit granularity. Everything ships in one PR, with the spec
   folded into `docs/design/caching-and-consistency.md` (§ dir cache), the roadmap lever row
   removed, and this file and the plan removed.
