@@ -91,3 +91,17 @@ func (s *ValidationTestSuite) TestNonValidationErrorPassesThrough() {
 type assertErr string
 
 func (e assertErr) Error() string { return string(e) }
+
+// TestHostnameOrIPTagExplainsThePort (#271): the client's server.address takes
+// a hostname or IP; a host:port used to get the raw tag
+// `failed "hostname_rfc1123|ip" validation`.
+func (s *ValidationTestSuite) TestHostnameOrIPTagExplainsThePort() {
+	type client struct {
+		Address string `validate:"hostname_rfc1123|ip"`
+	}
+	msg := s.friendly(client{Address: "127.0.0.1:9449"})
+	s.NotContains(msg, "hostname_rfc1123")
+	s.Contains(msg, "hostname or IP")
+	s.Contains(msg, "port")
+	s.Contains(msg, "127.0.0.1:9449", "the rejected value is shown")
+}

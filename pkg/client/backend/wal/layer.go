@@ -447,6 +447,18 @@ func (l *Layer) writeThrough(ctx context.Context, path string, off int64, data [
 // For base-delta paths (pre-existing file with pending mutations) and all
 // non-delegated paths, Open falls through to inner.
 func (l *Layer) Open(ctx context.Context, path string, flags uint32) (backend.FileHandle, proto.FsError) {
+	// A pending chmod that took away the owner permission this open needs
+	// must reach the server first: served locally, the owner could read a file
+	// just made mode 000 (#266). The overlay can't evaluate permissions in
+	// general (its attrs carry server ids, the caller's are local), so it
+	// flushes and lets the server decide — but only when the new mode lacks
+	// the owner bit for the requested access. git's chmod 0444 followed by a
+	// read stays local (a flush per object multiplied git clone's RPCs ~300x).
+	if l.coord.PendingModeChange(path) && pendingModeDenies(l.coord, path, flags) {
+		if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
+			return nil, st
+		}
+	}
 	if l.mgr.IsDelegated(path) {
 		_, ok, tombstoned, baseDelta, _ := l.coord.Stat(path)
 		if ok && !tombstoned && !baseDelta {
@@ -994,6 +1006,18 @@ func (l *Layer) rename(ctx context.Context, oldPath, newPath string, flags uint3
 // SetAttr records a pending setattr for delegated paths and returns merged
 // attrs. Falls back to inner when the path is not write-delegated.
 func (l *Layer) SetAttr(ctx context.Context, path string, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	if in.Valid&(backend.FATTR_UID|backend.FATTR_GID) != 0 && l.changesOwner(ctx, path, in) {
+		// An ownership change is only legal if the server says so (a non-root
+		// caller can't give a file away): never defer it (#266). Deferred, it
+		// "succeeded", then the server refused it at flush and it was
+		// quarantined. Settle the path, then apply synchronously. A chown to
+		// the current ids (tar restoring ownership as its own user) stays
+		// deferred.
+		if st := l.settle(ctx, path); st != proto.FsError_FS_OK {
+			return nil, st
+		}
+		return l.Inner.SetAttr(ctx, path, in)
+	}
 	op := Op{
 		Kind:  OpSetAttr,
 		Path:  path,
@@ -1023,6 +1047,39 @@ func (l *Layer) SetAttr(ctx context.Context, path string, in backend.SetAttrIn) 
 	}
 }
 
+// pendingModeDenies reports whether path's pending mode lacks an owner
+// permission bit that an open with flags needs.
+func pendingModeDenies(c *Coordinator, path string, flags uint32) bool {
+	a, ok, tomb, _, _ := c.Stat(path)
+	if !ok || tomb || a == nil {
+		return false
+	}
+	var need uint32
+	switch flags & syscall.O_ACCMODE {
+	case syscall.O_RDONLY:
+		need = 0o400
+	case syscall.O_WRONLY:
+		need = 0o200
+	default:
+		need = 0o600
+	}
+	if flags&syscall.O_TRUNC != 0 {
+		need |= 0o200
+	}
+	return a.Mode&need != need
+}
+
+// changesOwner reports whether in would change path's uid or gid (both sides
+// are server ids at this layer). An unknown current owner counts as a change.
+func (l *Layer) changesOwner(ctx context.Context, path string, in backend.SetAttrIn) bool {
+	cur, st := l.mergedStat(ctx, path)
+	if st != proto.FsError_FS_OK || cur == nil {
+		return true
+	}
+	return (in.Valid&backend.FATTR_UID != 0 && in.Uid != cur.Uid) ||
+		(in.Valid&backend.FATTR_GID != 0 && in.Gid != cur.Gid)
+}
+
 // Symlink records a pending symlink create for delegated paths. Falls back to
 // inner when the path is not write-delegated.
 func (l *Layer) Symlink(ctx context.Context, target, linkPath string) (*backend.Attr, proto.FsError) {
@@ -1044,6 +1101,15 @@ func (l *Layer) Symlink(ctx context.Context, target, linkPath string) (*backend.
 // SetXAttr records a pending xattr set for delegated paths. Falls back to
 // inner when the path is not write-delegated.
 func (l *Layer) SetXAttr(ctx context.Context, path, attr string, data []byte, flags uint32) proto.FsError {
+	if flags != 0 {
+		// XATTR_CREATE / XATTR_REPLACE depend on whether the name exists on
+		// the server: never defer them (#266) — settle, then let the server
+		// answer EEXIST / ENODATA.
+		if st := l.settle(ctx, path); st != proto.FsError_FS_OK {
+			return st
+		}
+		return l.Inner.SetXAttr(ctx, path, attr, data, flags)
+	}
 	op := Op{
 		Kind:       OpSetXAttr,
 		Path:       path,

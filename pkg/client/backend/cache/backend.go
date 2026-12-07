@@ -866,7 +866,7 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 		// Evicting here turned a 1 GB Finder copy into ~28k GetAttr RPCs (Linux
 		// hides it behind the kernel attr cache; FUSE-T does not). Release
 		// reconciles with the server's authoritative attrs.
-		b.attr.bumpSize(ch.path.Get(), off+int64(n), b.validity.currentEpoch())
+		b.attr.bumpSize(ch.path.Get(), off+int64(n), int64(n), b.validity.currentEpoch())
 	}
 	return n, proto.FsError_FS_OK
 }
@@ -914,7 +914,7 @@ func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off
 			// Same optimistic-update rationale as Write: allocation can grow
 			// the file, so bump the cached size and keep the entry verified
 			// rather than evicting it. Release reconciles with the server.
-			b.attr.bumpSize(ch.path.Get(), int64(off+size), b.validity.currentEpoch())
+			b.attr.bumpSize(ch.path.Get(), int64(off+size), int64(size), b.validity.currentEpoch())
 		}
 	}
 	return proto.FsError_FS_OK

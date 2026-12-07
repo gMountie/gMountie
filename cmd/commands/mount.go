@@ -3,12 +3,15 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -347,9 +350,26 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 	}, nil
 }
 
-// checkMountpoint verifies the mountpoint is an existing directory.
+// mountpointStat stats the mountpoint; a var so tests can substitute it.
+var mountpointStat = os.Stat
+
+// checkMountpoint verifies the mountpoint is an existing directory. A dead
+// gMountie mount there (its process exited: the path answers "transport
+// endpoint is not connected") is unmounted so the new mount can proceed —
+// systemd's Restart=on-failure would otherwise fail on it forever (#273). A
+// dead mount of any other filesystem is left alone with a hint.
 func checkMountpoint(p string) error {
-	fi, err := os.Stat(p)
+	fi, err := mountpointStat(p)
+	if errors.Is(err, syscall.ENOTCONN) {
+		if !slices.Contains(kernelGmountieMounts(), filepath.Clean(p)) {
+			return fmt.Errorf("mountpoint %s is a dead FUSE mount (unmount it first): %w", p, err)
+		}
+		log.Log.Sugar().Warnf("mountpoint %s is a dead gMountie mount (its process exited); unmounting it", p)
+		if uerr := fuseUnmount(p); uerr != nil && !errors.Is(uerr, errNotMounted) {
+			return fmt.Errorf("mountpoint %s is a dead gMountie mount and unmounting it failed (try: gmountie unmount %s): %w", p, p, uerr)
+		}
+		fi, err = mountpointStat(p)
+	}
 	switch {
 	case os.IsNotExist(err):
 		return fmt.Errorf("mountpoint %s does not exist (create it first: mkdir -p %s)", p, p)

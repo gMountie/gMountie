@@ -40,11 +40,14 @@ func establishGoFuse(mountPath, volume, endpoint string, backend backend.FileSys
 	root := gofuse.NewMountieRoot(backend, cfg.DirectIO)
 	mountOpts := createMountOptions(endpoint, volume, cfg, maxWrite, defaultPermissions)
 	fsOpts := buildFSOptions(mountOpts, cfg)
-	// gofs.Mount inlined: when the post-mount readiness probe (WaitMount)
-	// fails, go-fuse returns the error but leaves the KERNEL mount in place —
-	// a dead mountpoint ("Transport endpoint is not connected") that every
-	// retry then trips over (#272). Unmount it before reporting the failure.
-	server, err := fuse.NewServer(gofs.NewNodeFS(root, fsOpts), mountPath, &fsOpts.MountOptions)
+	// gofs.Mount inlined for two reasons: POSIX lock owners are only visible
+	// at the raw layer, so the raw filesystem is wrapped (#268); and when the
+	// post-mount readiness probe (WaitMount) fails, go-fuse returns the error
+	// but leaves the KERNEL mount in place — a dead mountpoint ("Transport
+	// endpoint is not connected") that every retry then trips over (#272), so
+	// it is unmounted before the failure is reported.
+	raw := gofuse.WithPOSIXLockOwners(gofs.NewNodeFS(root, fsOpts))
+	server, err := fuse.NewServer(raw, mountPath, &fsOpts.MountOptions)
 	if err := wrapMountError(err); err != nil {
 		return nil, errors.Wrap(err, "mount fail")
 	}
