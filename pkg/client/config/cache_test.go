@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-playground/validator/v10"
+
 	"go.gmountie.dev/gmountie/pkg/client/config"
 
 	"github.com/spf13/viper"
@@ -78,3 +80,20 @@ func (s *CacheConfigSuite) TestXAttrTTLDefault() {
 }
 
 func TestCacheConfigSuite(t *testing.T) { suite.Run(t, new(CacheConfigSuite)) }
+
+// TestNegativeTTLRejected (#271): a negative TTL used to pass validation and
+// silently mean "never expire" (the cache only expires when ttl > 0).
+func (s *CacheConfigSuite) TestNegativeTTLRejected() {
+	for _, key := range []string{"attr_ttl", "dir_ttl", "negative_ttl", "xattr_ttl", "statfs_ttl"} {
+		v := viper.New()
+		v.Set(key, "-1s")
+		cfg, err := config.NewCacheConfig(v)
+		s.Require().NoError(err)
+		s.Require().Error(validator.New().Struct(cfg), "%s=-1s must be rejected (Config.Validate dives into the cache section)", key)
+	}
+	v := viper.New()
+	v.Set("attr_ttl", "0s")
+	cfg, err := config.NewCacheConfig(v)
+	s.Require().NoError(err)
+	s.NoError(validator.New().Struct(cfg), "0 (no time-based expiry) stays valid")
+}

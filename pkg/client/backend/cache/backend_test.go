@@ -1649,3 +1649,28 @@ func (s *CachedBackendTestSuite) TestFileChmodKeepsSiblings() {
 	_, hit, _ := s.b.attr.get("/d/g")
 	s.True(hit)
 }
+
+// TestWriteGrowsCachedBlocks (#278): a write also raises the cached st_blocks
+// — by the bytes written, capped at what the size can hold — so du right after
+// a copy isn't 0. A sparse far write counts only its own bytes.
+func (s *CachedBackendTestSuite) TestWriteGrowsCachedBlocks() {
+	s.b.attr.putPositive("/f", &backend.Attr{Ino: 1, Size: 0, Blocks: 0})
+	h, innerH := s.openCachedHandle("/f")
+	s.inner.EXPECT().Write(mock.Anything, innerH, int64(0), mock.Anything).
+		Return(uint32(4<<20), proto.FsError_FS_OK).Once()
+	_, st := s.b.Write(context.Background(), h, 0, make([]byte, 4<<20))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	a, _, _ := s.b.attr.get("/f")
+	s.Equal(uint64(8192), a.Blocks, "4 MiB dense write = 8192 512-byte blocks")
+
+	s.b.attr.putPositive("/sparse", &backend.Attr{Ino: 2, Size: 0, Blocks: 0})
+	h2, innerH2 := s.openCachedHandle("/sparse")
+	s.inner.EXPECT().Write(mock.Anything, innerH2, int64(2<<30), mock.Anything).
+		Return(uint32(1), proto.FsError_FS_OK).Once()
+	_, st = s.b.Write(context.Background(), h2, 2<<30, []byte("x"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	a, _, _ = s.b.attr.get("/sparse")
+	s.Equal(uint64(2<<30+1), a.Size)
+	s.LessOrEqual(a.Blocks, uint64(8), "a sparse far write is not counted as fully allocated")
+	s.Positive(a.Blocks)
+}

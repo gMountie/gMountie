@@ -40,9 +40,19 @@ func establishGoFuse(mountPath, volume, endpoint string, backend backend.FileSys
 	root := gofuse.NewMountieRoot(backend, cfg.DirectIO)
 	mountOpts := createMountOptions(endpoint, volume, cfg, maxWrite, defaultPermissions)
 	fsOpts := buildFSOptions(mountOpts, cfg)
-	server, err := gofs.Mount(mountPath, root, fsOpts)
+	// gofs.Mount inlined so the raw filesystem can be wrapped: POSIX lock
+	// owners are only visible at the raw layer (#268).
+	raw := gofuse.WithPOSIXLockOwners(gofs.NewNodeFS(root, fsOpts))
+	server, err := fuse.NewServer(raw, mountPath, &fsOpts.MountOptions)
 	if err := wrapMountError(err); err != nil {
 		return nil, errors.Wrap(err, "mount fail")
+	}
+	go server.Serve()
+	if err := server.WaitMount(); err != nil {
+		if uerr := server.Unmount(); uerr != nil {
+			_ = lazyUnmount(mountPath)
+		}
+		return nil, errors.Wrap(wrapMountError(err), "mount fail")
 	}
 	return &gofuseHandle{server: server, root: root}, nil
 }

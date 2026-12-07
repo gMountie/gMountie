@@ -340,13 +340,27 @@ measurements behind the default.
 > server-push `Subscribe` invalidation channel are documented in
 > [Caching & consistency](caching-and-consistency.md).
 
+**POSIX record locks.** The server takes `GetLk`/`SetLk`/`SetLkw` as OFD
+locks on the session fd the request names. Because every session's fds live
+in the one server process, the server kernel arbitrates between clients, and
+between processes on one client. POSIX locks belong to the process, not the
+fd, so the go-fuse client restores per-owner semantics at the raw FUSE layer
+(`gofuse.WithPOSIXLockOwners`), where the kernel's lock owner is visible:
+
+- an owner's lock ops on an inode all go through the first fd it locked with
+  (its *carrier*), so a process never conflicts with itself through a second
+  fd;
+- `close()` of any of its fds on the inode (FUSE `FLUSH` carries the owner)
+  drops its locks.
+
+`flock(2)` locks are per open file description and pass through as plain OFD
+locks. One gap is known: a parent and child sharing one open file description
+after `fork(2)` do not conflict with each other. Locks are not re-asserted
+after a server restart (see [Reliability & Recovery](reliability-and-recovery.md)),
+and the FUSE-T path does not forward them (see [macOS mount](macos-mount.md)).
+
 The protocol still does not do:
 
-- **No POSIX advisory locks across sessions.** `GetLk`/`SetLk`/`SetLkw`
-  exist on the wire and pass through to the loopback FS for a single
-  client, but no server-side lock manager coordinates between multiple
-  clients sharing a volume. Multi-client lock coordination is not
-  implemented.
 - **No durable session state.** Sessions live in server memory; server
   restart drops them.
 
