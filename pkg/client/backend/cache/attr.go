@@ -260,7 +260,7 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 // next Stat then populates it and later writes bump that. Returns true when an
 // entry was updated, so the caller can stamp the path verified to keep the
 // post-write GetAttr served from cache.
-func (c *attrCache) bumpSize(path string, writtenEnd int64, epoch uint64) bool {
+func (c *attrCache) bumpSize(path string, writtenEnd, written int64, epoch uint64) bool {
 	tok := c.gen.token(path) // read-modify-write: an invalidation in between wins
 	e := c.st.get(path)
 	if e == nil {
@@ -273,6 +273,14 @@ func (c *attrCache) bumpSize(path string, writtenEnd int64, epoch uint64) bool {
 	updated := *ae.attr // copy; never mutate the pointer get() shares with readers
 	if writtenEnd > 0 && uint64(writtenEnd) > updated.Size {
 		updated.Size = uint64(writtenEnd)
+	}
+	// st_blocks: count the written bytes, capped at what the size can hold
+	// (#278). Without it the create-time 0 stuck until the entry expired, so
+	// du of a just-copied tree read 0. A rewrite of the same range may count
+	// twice until the cap; a sparse far write counts only its own bytes.
+	if written > 0 {
+		maxBlocks := (updated.Size + 511) / 512
+		updated.Blocks = min(maxBlocks, updated.Blocks+(uint64(written)+511)/512)
 	}
 	now := c.now()
 	updated.Mtime = uint64(now.Unix())
