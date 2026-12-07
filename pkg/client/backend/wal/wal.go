@@ -442,6 +442,9 @@ func (c *Coordinator) SnapshotFile(path string) (*orphanFile, bool) {
 	return c.overlay.SnapshotFile(path)
 }
 
+// PendingModeChange: see Overlay.PendingModeChange.
+func (c *Coordinator) PendingModeChange(path string) bool { return c.overlay.PendingModeChange(path) }
+
 func (c *Coordinator) ReadMerge(path string, off int64, base []byte, limit int) []byte {
 	return c.overlay.ReadMerge(path, off, base, limit)
 }
