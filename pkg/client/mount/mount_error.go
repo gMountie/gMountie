@@ -13,7 +13,7 @@ import (
 var currentGOOS = runtime.GOOS
 
 // wrapMountError annotates a FUSE mount error on darwin when it looks like the
-// host is missing a FUSE provider (macFUSE or FUSE-T). On any other platform —
+// host is missing macFUSE. On any other platform —
 // or when the error doesn't match the missing-driver pattern — the error is
 // returned unchanged (pointer-identical for nil and non-matching cases).
 func wrapMountError(err error) error {
@@ -24,13 +24,12 @@ func wrapMountError(err error) error {
 		return err
 	}
 	return errors.Wrap(err,
-		"FUSE driver missing — install macFUSE (https://macfuse.io) or "+
-			"FUSE-T (https://www.fuse-t.org/) before mounting on macOS")
+		"FUSE driver missing — install macFUSE (https://macfuse.io) before mounting on macOS")
 }
 
 // looksLikeMissingFUSE returns true if the error text suggests the macOS FUSE
-// provider (macFUSE's mount_macfuse helper, FUSE-T's /dev/macfuse, the older
-// /dev/osxfuse* devices) isn't installed or reachable. Matching is
+// provider (macFUSE's mount_macfuse helper, /dev/macfuse, the older /dev/osxfuse*
+// devices) isn't installed or reachable. Matching is
 // case-insensitive substring across a small allow-list to keep false positives
 // low.
 func looksLikeMissingFUSE(err error) bool {

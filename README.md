@@ -68,7 +68,7 @@ Where gMountie sits next to the usual ways of mounting remote storage:
 
 <img src="assets/mascot-pointing.png" alt="" width="92" align="right"/>
 
-> The **server** (Linux only) just exposes folders. The **client** mounts via FUSE: install `fuse3` (`/dev/fuse`) on Linux, or [**macFUSE**](https://macfuse.io) / [**FUSE-T**](https://www.fuse-t.org/) on macOS.
+> The **server** (Linux only) just exposes folders. The **client** mounts via FUSE: install `fuse3` (`/dev/fuse`) on Linux, or [**macFUSE**](https://macfuse.io) on macOS.
 
 ### 1. Get `gMountie`
 

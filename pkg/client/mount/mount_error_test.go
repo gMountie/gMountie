@@ -75,8 +75,6 @@ func (s *WrapMountErrorTestSuite) TestDarwinMissingProviderWraps() {
 				"wrapper must include the canonical hint phrase")
 			s.Contains(text, "macfuse.io",
 				"wrapper must point at macFUSE")
-			s.Contains(text, "fuse-t.org",
-				"wrapper must point at FUSE-T")
 			s.Contains(text, msg,
 				"wrapper must preserve the original error text")
 			s.True(errors.Is(out, in) || strings.Contains(text, msg),

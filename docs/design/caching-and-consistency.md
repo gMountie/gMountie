@@ -402,8 +402,7 @@ then trusted indefinitely.
 `fuse.entry_timeout` / `fuse.attr_timeout`. After applying a push event the
 cache tells the FUSE adapter, which invalidates the kernel's entry (and, for
 content changes, the inode's attrs and page cache) for inodes the kernel has
-looked up (go-fuse `NotifyEntry` / `NotifyContent`; Linux and macFUSE —
-FUSE-T relies on the timeouts). Otherwise a stale dentry could route a local
+looked up (go-fuse `NotifyEntry` / `NotifyContent`; Linux and macFUSE). Otherwise a stale dentry could route a local
 open to an inode a peer had renamed elsewhere.
 
 **Subscribe is self-emit only.** The server emits events for every mutation

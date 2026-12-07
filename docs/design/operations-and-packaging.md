@@ -59,15 +59,11 @@ surprises.
 Releases are cut by goreleaser from the `Release` workflow (`workflow_dispatch`,
 gated on green CI).
 
-- **macOS artifacts build on a Mac runner.** The darwin client needs cgo
-  (cgofuse), so it can't be cross-compiled on the Linux runner. A
-  `darwin-binaries` job builds + archives both darwin arches on macOS (arm64
-  native, amd64 via `clang -arch x86_64`), stamping the same svu-computed
-  version; goreleaser on Linux folds those archives into the single signed
-  `checksums.txt` (`checksum.extra_files`) and the release
-  (`release.extra_files`). This keeps one unified, signed checksum set without
-  goreleaser Pro's split/prebuilt builders. See
-  [macOS mount](macos-mount.md) for why darwin needs cgo.
+- **macOS artifacts build next to Linux.** The client is cgo-free on both
+  platforms (go-fuse), so goreleaser cross-compiles darwin (amd64, arm64) on the
+  Linux runner, in a separate `gMountie-darwin` build id that keeps the server
+  image fed from the Linux build only. The darwin archives share the single
+  signed `checksums.txt`.
 - **Keyless signing (cosign + Sigstore/Fulcio).** Signed via the GitHub Actions
   OIDC identity and recorded in Rekor — no private key to manage. goreleaser
   signs both the container image/manifest list (`docker_signs`, `artifacts:
@@ -140,22 +136,14 @@ The server is **Linux-only**; the client (`gmountie mount`) builds and runs on
   `RESOLVE_BENEATH` API) out of the darwin build entirely, so no per-file stubs
   are needed. The tag is `linux` rather than `!darwin` because the server has
   always been Linux-only.
-- **Runtime requirement.** macOS mounts through a **cgofuse adapter** (not
-  go-fuse — see [macOS mount](macos-mount.md)), against a FUSE provider:
-  either [macFUSE](https://macfuse.io) (kext) or [FUSE-T](https://www.fuse-t.org/)
-  (userspace, no kext). The mounter auto-detects the installed provider
-  (preferring macFUSE), so the binary doesn't tie itself to one.
-- **Missing-driver UX.** On macOS the mounter's `detectProvider` probes the
-  macFUSE/FUSE-T install paths *before* mounting and fails with an actionable
-  "install macFUSE or FUSE-T" error rather than a cryptic `dlopen` failure. (The
-  older `wrapMountError` annotator still guards the Linux go-fuse path.)
-- **Shipping & CI.** The darwin client needs cgo (the cgofuse adapter links the
-  FUSE headers), so it can't be cross-compiled from Linux. CI builds it on a
-  macOS runner (`macos-build` lane, macFUSE installed); the release builds +
-  archives both darwin arches on a Mac (`darwin-binaries` job) which goreleaser
-  folds into the Linux release (see Release & supply chain). The container image
-  stays linux-only, and a `cgofs-conformance` lane exercises the adapter against
-  libfuse on Linux.
+- **Runtime requirement.** macOS mounts through go-fuse against
+  [macFUSE](https://macfuse.io) (kernel extension). FUSE-T is no longer
+  supported (removed in v0.34; see [macOS mount](macos-mount.md#history-fuse-t-removed)).
+- **Missing-driver UX.** `wrapMountError` turns a missing-macFUSE mount failure
+  into an actionable "install macFUSE" error rather than a cryptic exec failure.
+- **Shipping & CI.** No Mac is needed: CI's `build-nocgo` job cross-compiles and
+  vets the darwin client on Linux, and the release builds it with goreleaser.
+  The container image stays linux-only.
 
 ## Out of scope
 

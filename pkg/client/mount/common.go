@@ -85,14 +85,13 @@ func createMountOptions(endpoint, volume string, cfg *config.FUSEConfig, maxWrit
 	// go-fuse's default capability allowlist, so "unset" already means off.
 	//
 	// The cap bit lives in go-fuse's types_linux.go, so the wiring is behind a
-	// build tag (enableKillPrivCap); on the non-Linux CLI builds (macFUSE /
-	// FUSE-T) it is a no-op.
+	// build tag (enableKillPrivCap); on the darwin (macFUSE) build it is a
+	// no-op.
 	if cfg.HandleKillPriv {
 		enableKillPrivCap(opts)
 	}
-	// Platform tuning for the go-fuse path (no-op on Linux; macFUSE Finder
-	// options + DirectMount-off on darwin). createMountOptions is only reached
-	// by the go-fuse mounter, so this never touches the cgofuse/FUSE-T path.
+	// Platform tuning (no-op on Linux; macFUSE Finder options + DirectMount-off
+	// on darwin).
 	applyGoFusePlatformOptions(opts, volume, cfg.AutoXAttr)
 	return opts
 }
