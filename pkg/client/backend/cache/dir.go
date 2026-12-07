@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"encoding/gob"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +27,12 @@ type dirCache struct {
 	// prefixRemover deletes a path subtree from the disk tier (persist-backed
 	// cache only); see attrCache.prefixRemover for the rationale.
 	prefixRemover func(prefix string)
+
+	// editMu serializes in-place listing edits (mutate); edits counts, per
+	// gen stripe, the gen bumps that came from edits rather than
+	// invalidations, so sibling local edits don't refuse each other.
+	editMu sync.Mutex
+	edits  [invalGenStripes]atomic.Uint64
 }
 
 func newDirCache(acct *accountant, dirTTL time.Duration, now func() time.Time, rec metrics.Recorder) *dirCache {
@@ -105,6 +112,89 @@ func (c *dirCache) restamp(path string, epoch uint64, tok genToken) {
 		de.epoch.Store(epoch)
 		c.st.persistChecked(e, current) // keep the trust across a disk reload
 	}
+}
+
+// editToken is what a local mutation captures BEFORE its RPC so that, after
+// the RPC succeeds, it can edit the parent's cached listing in place
+// (mutate) instead of dropping it.
+type editToken struct {
+	gen   genToken
+	edits uint64
+}
+
+func (c *dirCache) editCounter(path string) *atomic.Uint64 {
+	return &c.edits[c.gen.stripeIndex(path)]
+}
+
+// editToken captures path's generation and edit count (call BEFORE the RPC).
+// The edit count is read first: mutate bumps it before the gen, so a racing
+// edit can only make the token look staler (a refused edit), never fresher.
+func (c *dirCache) editToken(path string) editToken {
+	ed := c.editCounter(path).Load()
+	return editToken{gen: c.gen.token(path), edits: ed}
+}
+
+// mutate applies a client-local change (fn) to path's cached listing in place.
+// It refuses (returns false; the caller must invalidate) when the listing is
+// not cached or when anything other than another local edit — a push
+// invalidation, a local invalidation, a subtree invalidation — touched path
+// since tok was captured. The edit bumps path's gen so a ListDir fetch that
+// sampled the server before the mutation can't insert its stale listing over
+// the edit. The listing keeps its expiry and trust epoch: an edit never
+// upgrades trust.
+func (c *dirCache) mutate(path string, tok editToken, fn func([]backend.DirEntry) []backend.DirEntry) bool {
+	c.editMu.Lock()
+	defer c.editMu.Unlock()
+	stripe := c.gen.stripeOf(path)
+	counter := c.editCounter(path)
+	if c.gen.prefix.Load() != tok.gen.prefix ||
+		stripe.Load()-tok.gen.stripe != counter.Load()-tok.edits {
+		return false
+	}
+	e := c.st.get(path)
+	if e == nil {
+		return false
+	}
+	old, _ := e.value.(*dirEntry) // dir store only holds *dirEntry
+	if c.dirTTL > 0 && c.now().After(old.expiresAt) {
+		return false
+	}
+	counter.Add(1)
+	c.gen.bump(path)
+	post := c.gen.token(path)
+	cloned := make([]backend.DirEntry, len(old.entries))
+	copy(cloned, old.entries)
+	de := &dirEntry{entries: fn(cloned), expiresAt: old.expiresAt}
+	de.epoch.Store(old.epoch.Load())
+	return c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, post) })
+}
+
+// putEmptyIf caches an empty listing for a directory this client just created
+// (known empty), unless path was invalidated since tok.
+func (c *dirCache) putEmptyIf(path string, epoch uint64, tok genToken) {
+	c.putAtIf(path, nil, epoch, tok)
+}
+
+// withEntry returns es with e added, replacing any entry of the same name.
+func withEntry(es []backend.DirEntry, e backend.DirEntry) []backend.DirEntry {
+	for i := range es {
+		if es[i].Name == e.Name {
+			es[i] = e
+			return es
+		}
+	}
+	return append(es, e)
+}
+
+// withoutName returns es without the entry called name (if any).
+func withoutName(es []backend.DirEntry, name string) []backend.DirEntry {
+	out := es[:0]
+	for _, e := range es {
+		if e.Name != name {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (c *dirCache) invalidate(path string) {

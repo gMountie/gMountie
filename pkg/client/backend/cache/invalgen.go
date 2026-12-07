@@ -34,7 +34,13 @@ type genToken struct {
 }
 
 func (g *invalGen) stripeOf(path string) *atomic.Uint64 {
-	return &g.stripes[xxh3.HashString(path)%invalGenStripes]
+	return &g.stripes[g.stripeIndex(path)]
+}
+
+// stripeIndex is path's index into the stripe table (shared with the dir
+// cache's per-stripe edit counters).
+func (g *invalGen) stripeIndex(path string) uint64 {
+	return xxh3.HashString(path) % invalGenStripes
 }
 
 // token captures path's current generation (call BEFORE the RPC).
