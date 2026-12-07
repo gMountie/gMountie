@@ -38,8 +38,8 @@ package wal
 import (
 	"bytes"
 	"context"
-	"fmt"
 	stderrors "errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"

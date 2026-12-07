@@ -1121,6 +1121,6 @@ func (s *FlushSuite) TestDrainToQuarantinedPathGoesToWire() {
 func (s *FlushSuite) TestQuarantineRefusalIsFinal() {
 	s.poisonPath("bad")
 	err := s.coord.RecordOp(Op{Kind: OpWrite, Path: "bad", Data: []byte("x")})
-	s.ErrorIs(err, ErrNotDelegated)
-	s.ErrorIs(err, ErrQuarantined)
+	s.Require().ErrorIs(err, ErrNotDelegated)
+	s.Require().ErrorIs(err, ErrQuarantined)
 }
