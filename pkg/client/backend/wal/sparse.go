@@ -52,6 +52,18 @@ func (b *sparseBuf) ReadAt(dst []byte, off int64) {
 	}
 }
 
+// clone returns an independent copy (chunks are copied, holes stay holes).
+func (b *sparseBuf) clone() sparseBuf {
+	c := sparseBuf{size: b.size}
+	if len(b.chunks) > 0 {
+		c.chunks = make(map[int64][]byte, len(b.chunks))
+		for idx, chunk := range b.chunks {
+			c.chunks[idx] = append([]byte(nil), chunk...)
+		}
+	}
+	return c
+}
+
 // Truncate sets Len to size. Shrinking drops chunks wholly past it and zeroes
 // the cut tail of the last one, so a later extend reads zeros there.
 func (b *sparseBuf) Truncate(size int64) {
