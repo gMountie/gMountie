@@ -34,6 +34,7 @@ func (s *ExclusivePolicySuite) SetupSuite() {
 		utils.WithExistingVolume(s.volName, s.srcDir),
 		utils.WithSessionGracePeriod(5*time.Second),
 		utils.WithDelegationPolicy(serverconfig.DelegationPolicyExclusive),
+		withRecallStreamCounter(),
 	)
 	s.Require().NoError(err)
 	s.Require().NoError(tc.Start())

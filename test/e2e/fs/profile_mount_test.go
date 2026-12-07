@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -68,6 +69,9 @@ func (s *ProfileMountSuite) TestMountViaProfile() {
 	// --- 1. Wire a temporary XDG_CONFIG_HOME so GetProfilePath resolves here ---
 	cfgHome := s.T().TempDir()
 	s.T().Setenv("XDG_CONFIG_HOME", cfgHome)
+	// The profile's cache path defaults under XDG_CACHE_HOME: keep it in the
+	// test's temp dir, not the user's ~/.cache/gmountie (#292).
+	s.T().Setenv("XDG_CACHE_HOME", s.T().TempDir())
 	pdir := filepath.Join(cfgHome, "gmountie", "profiles")
 	s.Require().NoError(os.MkdirAll(pdir, 0o755))
 
@@ -135,10 +139,38 @@ mount:
 
 	// --- 7. Assert basic I/O through the mount ---
 	testFS := os.DirFS(mountPath)
-	s.Require().NoError(
-		fstest.TestFS(testFS, s.volume.GeneratedFiles...),
-		"fstest.TestFS through profile-mounted volume",
-	)
+	if err := fstest.TestFS(testFS, s.volume.GeneratedFiles...); err != nil {
+		s.logListings(mountPath, err)
+		s.Require().NoError(err, "fstest.TestFS through profile-mounted volume")
+	}
+}
+
+// logListings records, for each expected file fstest reported missing, its
+// directory as the server holds it and as the mount lists it now — a seen-once
+// failure (#292) we could not reproduce: if it recurs, this shows which side
+// lost the entry, and whether a re-list still does.
+func (s *ProfileMountSuite) logListings(mountPath string, err error) {
+	for _, line := range strings.Split(err.Error(), "\n") {
+		name, ok := strings.CutPrefix(strings.TrimSpace(line), "expected but not found: ")
+		if !ok {
+			continue
+		}
+		dir := filepath.Dir(name)
+		s.T().Logf("missing %s — server dir: %v", name, listNames(filepath.Join(s.volume.GetSrcPath(), dir)))
+		s.T().Logf("missing %s — mount dir:  %v", name, listNames(filepath.Join(mountPath, dir)))
+	}
+}
+
+func listNames(dir string) []string {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{"error: " + err.Error()}
+	}
+	out := make([]string, 0, len(ents))
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return out
 }
 
 func TestProfileMountSuite(t *testing.T) {
