@@ -1556,3 +1556,64 @@ func (s *CachedBackendTestSuite) TestListDirOfFreshMkdirFetchesFromServer() {
 	_, st = s.b.ListDir(context.Background(), "/d/sub")
 	s.Require().Equal(proto.FsError_FS_OK, st)
 }
+
+// --- dir-completeness: review fixes ---
+
+// TestUnlinkUntrustedListingDropped: an edit never keeps an untrusted listing
+// alive — a later revalidation could re-trust it against a newer dir attr.
+func (s *CachedBackendTestSuite) TestUnlinkUntrustedListingDropped() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "w"}}, 0)
+	inner.EXPECT().Unlink(mock.Anything, "/d/w").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, be.Unlink(context.Background(), "/d/w"))
+	_, hit := be.dir.get("/d")
+	s.Assert().False(hit)
+}
+
+// TestRevalidateDoesNotRetrustListingFromOtherEpoch: a dir attr and listing
+// fetched in different epochs may disagree (an event lost between them), so
+// an unchanged attr must not re-trust the listing.
+func (s *CachedBackendTestSuite) TestRevalidateDoesNotRetrustListingFromOtherEpoch() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	stale := be.validity.currentEpoch() - 2
+	other := be.validity.currentEpoch() - 1
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "w"}}, stale)
+	be.attr.putPositiveIf("/d", &backend.Attr{Ino: 1, Version: 2}, other, be.attr.token("/d"))
+	inner.EXPECT().GetAttrIfChanged(mock.Anything, "/d", uint64(2)).Return(nil, true, proto.FsError_FS_OK).Once()
+	fresh := []backend.DirEntryPlus{{DirEntry: backend.DirEntry{Name: "w"}}, {DirEntry: backend.DirEntry{Name: "y"}}}
+	inner.EXPECT().ListDir(mock.Anything, "/d").Return(fresh, proto.FsError_FS_OK).Once()
+	got, st := be.ListDir(context.Background(), "/d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Assert().Len(got, 2)
+}
+
+// TestCreateFailureInvalidatesParentListing: a failed create may still have
+// run on the server (ambiguous retry), so the listing can't keep asserting
+// the name is absent.
+func (s *CachedBackendTestSuite) TestCreateFailureInvalidatesParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	s.inner.EXPECT().Create(mock.Anything, "/d", "f", mock.Anything, mock.Anything).
+		Return(nil, nil, proto.FsError_FS_EIO).Once()
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_EIO, st)
+	_, hit := s.b.dir.get("/d")
+	s.Assert().False(hit)
+}
+
+// TestCreateEditRefusedWhenChildTouched: something else changed d/f during the
+// create RPC (a concurrent same-name op); reply order isn't server order, so
+// the edit is refused.
+func (s *CachedBackendTestSuite) TestCreateEditRefusedWhenChildTouched() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	innerH := iomocks.NewMockFileHandle(s.T())
+	innerH.EXPECT().Unwrap().Return(innerH).Maybe()
+	s.inner.EXPECT().Create(mock.Anything, "/d", "f", mock.Anything, mock.Anything).
+		Run(func(context.Context, string, string, uint32, uint32) { s.b.attr.invalidate("/d/f") }).
+		Return(innerH, &backend.Attr{Ino: 9, Mode: 0o100644}, proto.FsError_FS_OK).Once()
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit := s.b.dir.get("/d")
+	s.Assert().False(hit)
+}

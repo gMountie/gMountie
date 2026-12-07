@@ -104,9 +104,26 @@ only if every generation bump since the token came from another local edit —
 any push invalidation, local invalidation or subtree invalidation refuses it,
 and the caller drops the listing instead. The edit itself bumps the
 generation, so a `ListDir` that sampled the server before the mutation cannot
-insert its stale listing afterwards. Edits are serialized under one mutex.
-Nil reply attrs (no ino/mode for the dirent) or a rename source missing from
-the old parent's listing also fall back to dropping the listing. A rename
+insert its stale listing afterwards. Edits are serialized under one mutex
+and claim the next generation with a compare-and-swap, so an invalidation
+racing the edit fails it rather than being absorbed. The cached listing also
+carries the generation it was inserted under, and is edited only if every
+bump since then was an edit too: an invalidation that has bumped the
+generation but not yet removed the entry cannot have it edited back to life.
+An edit applies only to a listing that is currently trusted (or delegated) —
+keeping an untrusted listing alive would let a later revalidation re-trust it.
+It is also refused when the child path's attr was touched during the RPC
+(reply order is not server order). Nil reply attrs (no ino/mode for the
+dirent) or a rename source missing from the old parent's listing also fall
+back to dropping the listing. A **failed** mutation drops the parent
+listing(s) too: the transport can report an error after an ambiguous retry
+whose op did run, and a client's own mutations are never echoed back.
+
+**Re-trusting a listing.** `GetAttrIfChanged` on a directory re-trusts its
+cached listing only when the listing and the dir attr carry the same epoch
+stamp: within one epoch every change event reached both, so they agree;
+across epochs an event may have been lost between the two fetches. Otherwise
+the listing is dropped and refetched. A rename
 edits the parents *before* its subtree invalidations, whose global prefix bump
 would otherwise refuse the edit.
 - **Persistence:** yes — gob-encoded `persistedDir{Entries, ExpiresAt}` in

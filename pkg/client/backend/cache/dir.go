@@ -21,6 +21,11 @@ type dirEntry struct {
 	// lookups, but ListDir refetches it — only a server listing carries the
 	// per-entry attrs and xattr names that keep `ls -la` free.
 	local bool
+	// ins is the gen/edit state the listing was inserted under. mutate edits
+	// it only if every gen bump since was an edit: an invalidation that has
+	// bumped the gen but not yet removed the entry (store.invalidateKey's
+	// order) must not have its stale entry edited back to life.
+	ins editToken
 }
 
 type dirCache struct {
@@ -38,6 +43,9 @@ type dirCache struct {
 	// invalidations, so sibling local edits don't refuse each other.
 	editMu sync.Mutex
 	edits  [invalGenStripes]atomic.Uint64
+	// testHookAfterCheck, when set (tests only), runs inside mutate after its
+	// checks pass and before the edit is installed.
+	testHookAfterCheck func()
 }
 
 func newDirCache(acct *accountant, dirTTL time.Duration, now func() time.Time, rec metrics.Recorder) *dirCache {
@@ -57,6 +65,16 @@ func (c *dirCache) get(path string) ([]backend.DirEntry, bool) {
 
 // lookup is get plus the listing's trust epoch.
 func (c *dirCache) lookup(path string) ([]backend.DirEntry, bool, uint64) {
+	return c.read(path, false)
+}
+
+// lookupFetched is lookup for ListDir: a local (synthesized or edited)
+// listing reads as a miss, so ListDir fetches a server listing instead.
+func (c *dirCache) lookupFetched(path string) ([]backend.DirEntry, bool, uint64) {
+	return c.read(path, true)
+}
+
+func (c *dirCache) read(path string, fetchedOnly bool) ([]backend.DirEntry, bool, uint64) {
 	e := c.st.get(path)
 	if e == nil {
 		return nil, false, 0
@@ -68,22 +86,22 @@ func (c *dirCache) lookup(path string) ([]backend.DirEntry, bool, uint64) {
 		c.st.remove(path)
 		return nil, false, 0
 	}
+	if fetchedOnly && de.local {
+		return nil, false, 0
+	}
 	out := make([]backend.DirEntry, len(de.entries))
 	copy(out, de.entries)
 	return out, true, de.epoch.Load()
 }
 
-// lookupFetched is lookup for ListDir: a local (synthesized or edited)
-// listing reads as a miss, so ListDir fetches a server listing instead.
-func (c *dirCache) lookupFetched(path string) ([]backend.DirEntry, bool, uint64) {
+// stamp returns path's cached listing trust epoch without copying it.
+func (c *dirCache) stamp(path string) (uint64, bool) {
 	e := c.st.get(path)
 	if e == nil {
-		return nil, false, 0
+		return 0, false
 	}
-	if de, _ := e.value.(*dirEntry); de != nil && de.local {
-		return nil, false, 0
-	}
-	return c.lookup(path)
+	de, _ := e.value.(*dirEntry)
+	return de.epoch.Load(), true
 }
 
 // put caches a listing with no trust stamp (tests).
@@ -95,7 +113,7 @@ func (c *dirCache) put(path string, entries []backend.DirEntry) {
 func (c *dirCache) putAt(path string, entries []backend.DirEntry, epoch uint64) {
 	stored := make([]backend.DirEntry, len(entries))
 	copy(stored, entries)
-	de := &dirEntry{entries: stored, expiresAt: c.now().Add(c.dirTTL)}
+	de := &dirEntry{entries: stored, expiresAt: c.now().Add(c.dirTTL), ins: c.editToken(path)}
 	de.epoch.Store(epoch)
 	c.st.put(path, de, dirEntrySize(path, de))
 }
@@ -110,7 +128,7 @@ func (c *dirCache) current(path string, tok genToken) bool { return c.gen.curren
 func (c *dirCache) putAtIf(path string, entries []backend.DirEntry, epoch uint64, tok genToken) {
 	stored := make([]backend.DirEntry, len(entries))
 	copy(stored, entries)
-	de := &dirEntry{entries: stored, expiresAt: c.now().Add(c.dirTTL)}
+	de := &dirEntry{entries: stored, expiresAt: c.now().Add(c.dirTTL), ins: c.insertedUnder(path, tok)}
 	de.epoch.Store(epoch)
 	c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, tok) })
 }
@@ -160,13 +178,16 @@ func (c *dirCache) editToken(path string) editToken {
 // sampled the server before the mutation can't insert its stale listing over
 // the edit. The listing keeps its expiry and trust epoch: an edit never
 // upgrades trust.
-func (c *dirCache) mutate(path string, tok editToken, fn func([]backend.DirEntry) []backend.DirEntry) bool {
+func (c *dirCache) mutate(path string, tok editToken, servable func(epoch uint64) bool, fn func([]backend.DirEntry) []backend.DirEntry) bool {
 	c.editMu.Lock()
 	defer c.editMu.Unlock()
 	stripe := c.gen.stripeOf(path)
 	counter := c.editCounter(path)
-	if c.gen.prefix.Load() != tok.gen.prefix ||
-		stripe.Load()-tok.gen.stripe != counter.Load()-tok.edits {
+	s0, ed0 := stripe.Load(), counter.Load()
+	onlyEditsSince := func(t editToken) bool {
+		return c.gen.prefix.Load() == t.gen.prefix && s0-t.gen.stripe == ed0-t.edits
+	}
+	if !onlyEditsSince(tok) {
 		return false
 	}
 	e := c.st.get(path)
@@ -177,20 +198,41 @@ func (c *dirCache) mutate(path string, tok editToken, fn func([]backend.DirEntry
 	if c.dirTTL > 0 && c.now().After(old.expiresAt) {
 		return false
 	}
+	// The entry itself must postdate every invalidation, and be servable:
+	// keeping an untrusted listing alive would let a later revalidation
+	// re-trust it against a newer dir attr.
+	if !onlyEditsSince(old.ins) || !servable(old.epoch.Load()) {
+		return false
+	}
+	if c.testHookAfterCheck != nil {
+		c.testHookAfterCheck()
+	}
+	// Claim the next generation atomically: an invalidation landing after the
+	// checks fails the CAS instead of being absorbed into the edit's token.
+	if !stripe.CompareAndSwap(s0, s0+1) {
+		return false
+	}
 	counter.Add(1)
-	c.gen.bump(path)
-	post := c.gen.token(path)
+	post := genToken{stripe: s0 + 1, prefix: tok.gen.prefix}
 	cloned := make([]backend.DirEntry, len(old.entries))
 	copy(cloned, old.entries)
-	de := &dirEntry{entries: fn(cloned), expiresAt: old.expiresAt, local: true}
+	de := &dirEntry{entries: fn(cloned), expiresAt: old.expiresAt, local: true, ins: editToken{gen: post, edits: ed0 + 1}}
 	de.epoch.Store(old.epoch.Load())
 	return c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, post) })
+}
+
+// insertedUnder is the ins stamp for a listing inserted with gen token tok
+// (captured before its fetch). The insert is rejected if any bump landed
+// since tok, and every edit bumps the gen, so the current edit count is the
+// count as of tok whenever the insert sticks.
+func (c *dirCache) insertedUnder(path string, tok genToken) editToken {
+	return editToken{gen: tok, edits: c.editCounter(path).Load()}
 }
 
 // putEmptyIf caches an empty listing for a directory this client just created
 // (known empty), unless path was invalidated since tok.
 func (c *dirCache) putEmptyIf(path string, epoch uint64, tok genToken) {
-	de := &dirEntry{expiresAt: c.now().Add(c.dirTTL), local: true}
+	de := &dirEntry{expiresAt: c.now().Add(c.dirTTL), local: true, ins: c.insertedUnder(path, tok)}
 	de.epoch.Store(epoch)
 	c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, tok) })
 }
@@ -277,7 +319,7 @@ func newDirCacheWithPersist(acct *accountant, dirTTL time.Duration, now func() t
 		if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&pd); err != nil {
 			return nil, 0, false
 		}
-		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt), local: pd.Local}
+		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt), local: pd.Local, ins: c.editToken(key)}
 		de.epoch.Store(pd.Epoch) // trusted only if still the live epoch
 		return de, dirEntrySize(key, de), true
 	}
