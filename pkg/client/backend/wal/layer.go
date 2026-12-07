@@ -211,6 +211,7 @@ func (l *Layer) orphanOpenAt(path string) (undo func()) {
 func NewLayer(inner backend.FileSystemBackend, mgr *delegation.Manager, coord *Coordinator) backend.FileSystemBackend {
 	l := &Layer{mgr: mgr, coord: coord}
 	l.Inner = inner
+	coord.writeThrough = l.multiLinked
 	// On each flush, invalidate the inner cache for the flushed paths so a
 	// post-flush read falls through to the authoritative server instead of a
 	// stale cache hit (see Coordinator.onFlushed / cache.InvalidatePath).
@@ -659,6 +660,22 @@ func (l *Layer) settle(ctx context.Context, path string) proto.FsError {
 	return proto.FsError_FS_OK
 }
 
+// multiLinked reports whether path names a pre-existing server file with more
+// than one hard link. Its pending state would be keyed by this one name, so a
+// read through another name would miss it (#267): mutations of such files are
+// never deferred. Overlay-created files have a single name (the client cannot
+// create hard links), and directories' link counts don't name other paths.
+func (l *Layer) multiLinked(ctx context.Context, path string) bool {
+	if !l.mgr.IsDelegated(path) {
+		return false // not deferrable anyway: skip the stat
+	}
+	if _, ok, tomb, baseDelta, _ := l.coord.Stat(path); ok && (tomb || !baseDelta) {
+		return false
+	}
+	a, st := l.Inner.Stat(ctx, path)
+	return st == proto.FsError_FS_OK && a != nil && a.Nlink > 1 && a.Mode&syscall.S_IFMT != syscall.S_IFDIR
+}
+
 // GetXAttr serves pending xattr state, falling through to inner when absent.
 func (l *Layer) GetXAttr(ctx context.Context, path, attr string) ([]byte, proto.FsError) {
 	if l.mgr.IsDelegated(path) && l.coord.Has(path) {
@@ -1020,6 +1037,14 @@ func (l *Layer) SetAttr(ctx context.Context, path string, in backend.SetAttrIn) 
 		}
 		return l.Inner.SetAttr(ctx, path, in)
 	}
+	if l.multiLinked(ctx, path) {
+		// A truncate deferred here would turn the file into an overlay node
+		// that only this name reaches (#267).
+		if st := l.settle(ctx, path); st != proto.FsError_FS_OK {
+			return nil, st
+		}
+		return l.Inner.SetAttr(ctx, path, in)
+	}
 	op := Op{
 		Kind:  OpSetAttr,
 		Path:  path,
@@ -1103,10 +1128,10 @@ func (l *Layer) Symlink(ctx context.Context, target, linkPath string) (*backend.
 // SetXAttr records a pending xattr set for delegated paths. Falls back to
 // inner when the path is not write-delegated.
 func (l *Layer) SetXAttr(ctx context.Context, path, attr string, data []byte, flags uint32) proto.FsError {
-	if flags != 0 {
+	if flags != 0 || l.multiLinked(ctx, path) {
 		// XATTR_CREATE / XATTR_REPLACE depend on whether the name exists on
 		// the server: never defer them (#266) — settle, then let the server
-		// answer EEXIST / ENODATA.
+		// answer EEXIST / ENODATA. Hard-linked files: see multiLinked.
 		if st := l.settle(ctx, path); st != proto.FsError_FS_OK {
 			return st
 		}
@@ -1127,6 +1152,12 @@ func (l *Layer) SetXAttr(ctx context.Context, path, attr string, data []byte, fl
 // RemoveXAttr records a pending xattr removal for delegated paths. Falls back
 // to inner when the path is not write-delegated.
 func (l *Layer) RemoveXAttr(ctx context.Context, path, attr string) proto.FsError {
+	if l.multiLinked(ctx, path) {
+		if st := l.settle(ctx, path); st != proto.FsError_FS_OK {
+			return st
+		}
+		return l.Inner.RemoveXAttr(ctx, path, attr)
+	}
 	op := Op{Kind: OpRemoveXAttr, Path: path, XattrName: attr}
 	return l.deferOrForward(ctx, op, func() proto.FsError {
 		return l.Inner.RemoveXAttr(ctx, path, attr)

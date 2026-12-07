@@ -1618,6 +1618,38 @@ func (s *CachedBackendTestSuite) TestCreateEditRefusedWhenChildTouched() {
 	s.Assert().False(hit)
 }
 
+// TestDirChmodDropsChildAttrs (#277): after a directory's mode changes, cached
+// children must be re-checked by the server — a child's attr cached before
+// the dir lost its search permission must not keep answering stat.
+func (s *CachedBackendTestSuite) TestDirChmodDropsChildAttrs() {
+	s.b.attr.putPositive("/d", &backend.Attr{Ino: 1, Mode: 0o40755})
+	s.b.attr.putPositive("/d/f", &backend.Attr{Ino: 2, Mode: 0o100644})
+	s.b.attr.putPositive("/other", &backend.Attr{Ino: 3, Mode: 0o100644})
+	s.inner.EXPECT().SetAttr(mock.Anything, "/d", mock.Anything).
+		Return(&backend.Attr{Ino: 1, Mode: 0o40600}, proto.FsError_FS_OK).Once()
+	_, st := s.b.SetAttr(context.Background(), "/d", backend.SetAttrIn{Valid: backend.FATTR_MODE, Mode: 0o600})
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit, _ := s.b.attr.get("/d/f")
+	s.False(hit, "child attr dropped")
+	_, hit, _ = s.b.attr.get("/other")
+	s.True(hit, "unrelated entries stay cached")
+	a, hit, _ := s.b.attr.get("/d")
+	s.Require().True(hit, "the dir itself is re-primed from the reply")
+	s.Equal(uint32(0o40600), a.Mode)
+}
+
+// TestFileChmodKeepsSiblings: a plain file's chmod does not drop anything else.
+func (s *CachedBackendTestSuite) TestFileChmodKeepsSiblings() {
+	s.b.attr.putPositive("/d/f", &backend.Attr{Ino: 2, Mode: 0o100644})
+	s.b.attr.putPositive("/d/g", &backend.Attr{Ino: 3, Mode: 0o100644})
+	s.inner.EXPECT().SetAttr(mock.Anything, "/d/f", mock.Anything).
+		Return(&backend.Attr{Ino: 2, Mode: 0o100600}, proto.FsError_FS_OK).Once()
+	_, st := s.b.SetAttr(context.Background(), "/d/f", backend.SetAttrIn{Valid: backend.FATTR_MODE, Mode: 0o600})
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit, _ := s.b.attr.get("/d/g")
+	s.True(hit)
+}
+
 // TestWriteGrowsCachedBlocks (#278): a write also raises the cached st_blocks
 // — by the bytes written, capped at what the size can hold — so du right after
 // a copy isn't 0. A sparse far write counts only its own bytes.

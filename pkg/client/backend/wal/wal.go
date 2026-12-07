@@ -111,6 +111,9 @@ type Coordinator struct {
 	// onFenced, when set, is told the gen of a replay the server fenced
 	// (ESTALE) — the client must stop deferring under that dead grant.
 	onFenced func(gen uint64)
+	// writeThrough, when set, reports a path whose writes must not be
+	// deferred (a hard-linked file, #267); the Layer installs it.
+	writeThrough func(ctx context.Context, path string) bool
 	// onCleanClose, when set, runs at the end of a Close whose final flush
 	// succeeded (nothing left pending): the WAL identity is leaving cleanly.
 	onCleanClose func()
@@ -237,6 +240,16 @@ func (c *Coordinator) Drain(
 		}
 		if len(pendingData) == 0 {
 			return proto.FsError_FS_OK
+		}
+		if !draining && c.writeThrough != nil && c.writeThrough(ctx, path) {
+			// Settle anything already pending for the path first, so the
+			// wire write cannot be overtaken by an older deferred one.
+			if c.Has(path) {
+				if st := c.Fsync(ctx); st != proto.FsError_FS_OK {
+					return st
+				}
+			}
+			return wireFlush(ctx, pendingData, pendingOff, requestID)
 		}
 		op := Op{Kind: OpWrite, Path: path, Offset: pendingOff, Data: pendingData}
 		err := c.RecordOp(op)
