@@ -16,6 +16,11 @@ type dirEntry struct {
 	entries   []backend.DirEntry
 	expiresAt time.Time
 	epoch     atomic.Uint64 // trust epoch (see attrEntry.epoch)
+	// local marks a listing this client synthesized (a Mkdir's known-empty
+	// listing) or edited in place: complete, so it answers absent-name
+	// lookups, but ListDir refetches it — only a server listing carries the
+	// per-entry attrs and xattr names that keep `ls -la` free.
+	local bool
 }
 
 type dirCache struct {
@@ -66,6 +71,19 @@ func (c *dirCache) lookup(path string) ([]backend.DirEntry, bool, uint64) {
 	out := make([]backend.DirEntry, len(de.entries))
 	copy(out, de.entries)
 	return out, true, de.epoch.Load()
+}
+
+// lookupFetched is lookup for ListDir: a local (synthesized or edited)
+// listing reads as a miss, so ListDir fetches a server listing instead.
+func (c *dirCache) lookupFetched(path string) ([]backend.DirEntry, bool, uint64) {
+	e := c.st.get(path)
+	if e == nil {
+		return nil, false, 0
+	}
+	if de, _ := e.value.(*dirEntry); de != nil && de.local {
+		return nil, false, 0
+	}
+	return c.lookup(path)
 }
 
 // put caches a listing with no trust stamp (tests).
@@ -164,7 +182,7 @@ func (c *dirCache) mutate(path string, tok editToken, fn func([]backend.DirEntry
 	post := c.gen.token(path)
 	cloned := make([]backend.DirEntry, len(old.entries))
 	copy(cloned, old.entries)
-	de := &dirEntry{entries: fn(cloned), expiresAt: old.expiresAt}
+	de := &dirEntry{entries: fn(cloned), expiresAt: old.expiresAt, local: true}
 	de.epoch.Store(old.epoch.Load())
 	return c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, post) })
 }
@@ -172,7 +190,9 @@ func (c *dirCache) mutate(path string, tok editToken, fn func([]backend.DirEntry
 // putEmptyIf caches an empty listing for a directory this client just created
 // (known empty), unless path was invalidated since tok.
 func (c *dirCache) putEmptyIf(path string, epoch uint64, tok genToken) {
-	c.putAtIf(path, nil, epoch, tok)
+	de := &dirEntry{expiresAt: c.now().Add(c.dirTTL), local: true}
+	de.epoch.Store(epoch)
+	c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, tok) })
 }
 
 // withEntry returns es with e added, replacing any entry of the same name.
@@ -235,6 +255,7 @@ type persistedDir struct {
 	Entries   []backend.DirEntry
 	ExpiresAt int64  // unix nanos
 	Epoch     uint64 // trust epoch (see persistedAttr.Epoch)
+	Local     bool   // see dirEntry.local
 }
 
 // newDirCacheWithPersist constructs a dirCache that fronts the persist
@@ -256,13 +277,13 @@ func newDirCacheWithPersist(acct *accountant, dirTTL time.Duration, now func() t
 		if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&pd); err != nil {
 			return nil, 0, false
 		}
-		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt)}
+		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt), local: pd.Local}
 		de.epoch.Store(pd.Epoch) // trusted only if still the live epoch
 		return de, dirEntrySize(key, de), true
 	}
 	putter := func(key string, value any, _ int) {
 		de, _ := value.(*dirEntry) // dir store only holds *dirEntry
-		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano(), Epoch: de.epoch.Load()}
+		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano(), Epoch: de.epoch.Load(), Local: de.local}
 		var buf bytes.Buffer
 		if err := gob.NewEncoder(&buf).Encode(pd); err != nil {
 			return

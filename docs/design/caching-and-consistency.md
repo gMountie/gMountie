@@ -90,6 +90,12 @@ Caches the `[]io.DirEntry` result of `ListDir`. Keyed by directory path.
 - **Completeness.** A cached listing is *complete*: it was a full `ListDir` or
   a known-empty `Mkdir`, and every later local change was applied to it, so
   it answers absence too — see §2.5.
+- **Local listings are not served to `ListDir`.** A listing seeded by `Mkdir`
+  or edited in place is marked *local* (persisted with the entry). It answers
+  absent-name lookups, but `ListDir` treats it as a miss and fetches a server
+  listing — only that carries the per-entry attrs and xattr names that keep
+  the follow-up `ls -la` (one `listxattr` per file) free. So a create burst
+  followed by `ls` costs one `ReadDir`, as before.
 
 **Edit race rules.** A mutation captures an *edit token* for the parent before
 its RPC (the parent's invalidation generation plus a per-stripe count of

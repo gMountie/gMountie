@@ -422,7 +422,7 @@ func (b *cachedBackend) lookupFromInner(ctx context.Context, parent, name, full 
 }
 
 func (b *cachedBackend) ListDir(ctx context.Context, p string) ([]backend.DirEntryPlus, proto.FsError) {
-	if entries, hit, stamp := b.dir.lookup(p); hit {
+	if entries, hit, stamp := b.dir.lookupFetched(p); hit {
 		// Gate on validity: a listing fetched or revalidated this epoch is
 		// trusted; otherwise revalidate the directory's own attr. A delegated
 		// path skips revalidation for the same reason as cachedAttrLookup.
@@ -442,7 +442,7 @@ func (b *cachedBackend) ListDir(ctx context.Context, p string) ([]backend.DirEnt
 			case r.notModified:
 				// Directory attr unchanged; listing is still valid.
 				// Re-fetch from dir cache (revalidate may not have changed it).
-				if entries2, hit2 := b.dir.get(p); hit2 {
+				if entries2, hit2, _ := b.dir.lookupFetched(p); hit2 {
 					return plusFromEntries(entries2), proto.FsError_FS_OK
 				}
 				// Dir cache was evicted in the meantime; fall through to inner.

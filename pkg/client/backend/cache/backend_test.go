@@ -1521,3 +1521,38 @@ func (s *CachedBackendTestSuite) TestRenameUnknownSourceInvalidatesNewParent() {
 	_, yHit := s.b.dir.get("/y")
 	s.Assert().False(yHit)
 }
+
+// TestListDirAfterLocalEditFetchesFromServer: a listing kept complete by a
+// local edit still answers absent-name lookups, but ListDir refetches it —
+// only a server listing carries the per-entry attrs + xattr names that make
+// the follow-up `ls -la` (per-file listxattr) free.
+func (s *CachedBackendTestSuite) TestListDirAfterLocalEditFetchesFromServer() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	s.createReturning("/d", "f", &backend.Attr{Ino: 9, Mode: 0o100644})
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	_, st = s.b.Lookup(context.Background(), "/d", "g") // still local
+	s.Require().Equal(proto.FsError_FS_ENOENT, st)
+
+	fetched := []backend.DirEntryPlus{{DirEntry: backend.DirEntry{Name: "f", Ino: 9}}}
+	s.inner.EXPECT().ListDir(mock.Anything, "/d").Return(fetched, proto.FsError_FS_OK).Once()
+	got, st := s.b.ListDir(context.Background(), "/d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Assert().Len(got, 1)
+	// The refetched listing is a plain server listing: served from cache now.
+	_, st = s.b.ListDir(context.Background(), "/d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+}
+
+// TestListDirOfFreshMkdirFetchesFromServer: the known-empty listing Mkdir
+// seeds is likewise local-only for ListDir.
+func (s *CachedBackendTestSuite) TestListDirOfFreshMkdirFetchesFromServer() {
+	s.inner.EXPECT().Mkdir(mock.Anything, "/d/sub", mock.Anything).
+		Return(&backend.Attr{Ino: 5, Mode: 0o40755}, proto.FsError_FS_OK).Once()
+	_, st := s.b.Mkdir(context.Background(), "/d/sub", 0o755)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.inner.EXPECT().ListDir(mock.Anything, "/d/sub").Return(nil, proto.FsError_FS_OK).Once()
+	_, st = s.b.ListDir(context.Background(), "/d/sub")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+}
