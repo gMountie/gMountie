@@ -486,10 +486,16 @@ func (c *ConfinedLoopbackFileSystem) Link(oldName, newName string, _ *fuse.Conte
 
 // Open opens an existing file for reading or writing. The fd is opened via
 // openat2 with RESOLVE_BENEATH so the returned nodefs.File is confined to the
-// volume root. O_APPEND is stripped: the kernel translates offsets for us.
+// volume root.
+//
+// O_APPEND is KEPT (#265): the client kernel computes an append's offset from
+// its cached file size, which another client — or a process on the server —
+// may have outgrown, so trusting it made concurrent appenders overwrite each
+// other. On an O_APPEND fd, pwrite(2) on Linux appends at the real end of file
+// whatever offset it is given, so every append lands after existing data.
+// (With the client's writeback cache on, the kernel handles O_APPEND itself
+// and never forwards it, so dirty-page writeback offsets are unaffected.)
 func (c *ConfinedLoopbackFileSystem) Open(name string, flags uint32, _ *fuse.Context) (nodefs.File, fuse.Status) {
-	// Mirror loopback: strip O_APPEND (kernel handles offset translation).
-	flags = flags &^ uint32(syscall.O_APPEND)
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return nil, errnoToStatus(err)
@@ -508,9 +514,8 @@ func (c *ConfinedLoopbackFileSystem) Open(name string, flags uint32, _ *fuse.Con
 }
 
 // Create creates (or opens with O_CREAT) a file confined to the volume root.
-// O_APPEND is stripped for the same reason as Open.
+// O_APPEND is kept, as in Open.
 func (c *ConfinedLoopbackFileSystem) Create(name string, flags, mode uint32, _ *fuse.Context) (nodefs.File, fuse.Status) {
-	flags = flags &^ uint32(syscall.O_APPEND)
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return nil, errnoToStatus(err)

@@ -25,6 +25,18 @@ type RawFdFile struct {
 	Raw *os.File
 }
 
+// Write is pwrite(2) on the raw fd. The loopback file writes through
+// os.File.WriteAt, which refuses any file opened with O_APPEND — and the server
+// keeps O_APPEND so appends from several clients land at the real end of file
+// (#265): on an O_APPEND fd Linux's pwrite ignores off and appends atomically.
+func (r *RawFdFile) Write(data []byte, off int64) (uint32, fuse.Status) {
+	n, err := unix.Pwrite(int(r.Raw.Fd()), data, off)
+	if err != nil {
+		return uint32(max(n, 0)), fuse.ToStatus(err)
+	}
+	return uint32(n), fuse.OK
+}
+
 // NewRawFdFile wraps an already-open *os.File. The loopback takes
 // ownership of f; its Release closes the descriptor, after which Raw must
 // not be used.
