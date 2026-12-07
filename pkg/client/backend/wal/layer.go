@@ -297,7 +297,7 @@ func (l *Layer) Read(ctx context.Context, fh backend.FileHandle, off int64, dest
 			// handle, merging any still-pending bytes on top.
 			return l.readThrough(ctx, spath, off, dest)
 		}
-		merged := l.coord.ReadMerge(spath, off, nil)
+		merged := l.coord.ReadMerge(spath, off, nil, len(dest))
 		copied := copy(dest, merged)
 		return copied, proto.FsError_FS_OK
 	}
@@ -309,7 +309,7 @@ func (l *Layer) Read(ctx context.Context, fh backend.FileHandle, off int64, dest
 			return 0, ferr
 		}
 		// Merge pending bytes over the base slice.
-		merged := l.coord.ReadMerge(path, off, dest[:n])
+		merged := l.coord.ReadMerge(path, off, dest[:n], len(dest))
 		// merged may be longer than dest if pending data extends beyond base.
 		copied := copy(dest, merged)
 		return copied, proto.FsError_FS_OK
@@ -330,7 +330,7 @@ func (l *Layer) readThrough(ctx context.Context, path string, off int64, dest []
 	if ferr != proto.FsError_FS_OK && ferr != proto.FsError_FS_ENOENT {
 		return 0, ferr
 	}
-	merged := l.coord.ReadMerge(path, off, dest[:n])
+	merged := l.coord.ReadMerge(path, off, dest[:n], len(dest))
 	return copy(dest, merged), proto.FsError_FS_OK
 }
 
@@ -483,6 +483,31 @@ func (l *Layer) Allocate(ctx context.Context, fh backend.FileHandle, off, size u
 	}
 	defer done()
 	return l.Inner.Allocate(ctx, ih, off, size, mode)
+}
+
+// FGetAttr / FSetAttr run on the inner handle after fh's pending WAL state is
+// settled (innerFor). Only a size change needs a writable inner open; fchmod
+// and friends work on a read-only fd (and must, for a 0444 file).
+func (l *Layer) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	ih, done, st := l.innerFor(ctx, fh, uint32(syscall.O_RDONLY))
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	defer done()
+	return l.Inner.FGetAttr(ctx, ih)
+}
+
+func (l *Layer) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	flags := uint32(syscall.O_RDONLY)
+	if in.Valid&backend.FATTR_SIZE != 0 {
+		flags = uint32(syscall.O_WRONLY)
+	}
+	ih, done, st := l.innerFor(ctx, fh, flags)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	defer done()
+	return l.Inner.FSetAttr(ctx, ih, in)
 }
 
 func (l *Layer) Lseek(ctx context.Context, fh backend.FileHandle, offset uint64, whence uint32) (uint64, proto.FsError) {

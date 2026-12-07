@@ -123,6 +123,12 @@ func (f *fakeBackend) CopyFileRange(ctx context.Context, in backend.FileHandle, 
 func (f *fakeBackend) Lseek(ctx context.Context, fh backend.FileHandle, offset uint64, whence uint32) (uint64, proto.FsError) {
 	return 0, proto.FsError_FS_ENOSYS
 }
+func (f *fakeBackend) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	return f.statAttr, f.statSt
+}
+func (f *fakeBackend) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	return f.statAttr, f.statSt
+}
 func (f *fakeBackend) Mkdir(ctx context.Context, path string, mode uint32) (*backend.Attr, proto.FsError) {
 	return f.statAttr, f.statSt
 }

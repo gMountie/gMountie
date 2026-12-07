@@ -300,6 +300,180 @@ func (_c *MockRpcFileClient_Create_Call) RunAndReturn(run func(ctx context.Conte
 	return _c
 }
 
+// FGetAttr provides a mock function for the type MockRpcFileClient
+func (_mock *MockRpcFileClient) FGetAttr(ctx context.Context, in *proto.FGetAttrRequest, opts ...grpc.CallOption) (*proto.FGetAttrReply, error) {
+	// grpc.CallOption
+	_va := make([]interface{}, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FGetAttr")
+	}
+
+	var r0 *proto.FGetAttrReply
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FGetAttrRequest, ...grpc.CallOption) (*proto.FGetAttrReply, error)); ok {
+		return returnFunc(ctx, in, opts...)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FGetAttrRequest, ...grpc.CallOption) *proto.FGetAttrReply); ok {
+		r0 = returnFunc(ctx, in, opts...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*proto.FGetAttrReply)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *proto.FGetAttrRequest, ...grpc.CallOption) error); ok {
+		r1 = returnFunc(ctx, in, opts...)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRpcFileClient_FGetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FGetAttr'
+type MockRpcFileClient_FGetAttr_Call struct {
+	*mock.Call
+}
+
+// FGetAttr is a helper method to define mock.On call
+//   - ctx context.Context
+//   - in *proto.FGetAttrRequest
+//   - opts ...grpc.CallOption
+func (_e *MockRpcFileClient_Expecter) FGetAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_FGetAttr_Call {
+	return &MockRpcFileClient_FGetAttr_Call{Call: _e.mock.On("FGetAttr",
+		append([]interface{}{ctx, in}, opts...)...)}
+}
+
+func (_c *MockRpcFileClient_FGetAttr_Call) Run(run func(ctx context.Context, in *proto.FGetAttrRequest, opts ...grpc.CallOption)) *MockRpcFileClient_FGetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *proto.FGetAttrRequest
+		if args[1] != nil {
+			arg1 = args[1].(*proto.FGetAttrRequest)
+		}
+		var arg2 []grpc.CallOption
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
+		}
+		arg2 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2...,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRpcFileClient_FGetAttr_Call) Return(fGetAttrReply *proto.FGetAttrReply, err error) *MockRpcFileClient_FGetAttr_Call {
+	_c.Call.Return(fGetAttrReply, err)
+	return _c
+}
+
+func (_c *MockRpcFileClient_FGetAttr_Call) RunAndReturn(run func(ctx context.Context, in *proto.FGetAttrRequest, opts ...grpc.CallOption) (*proto.FGetAttrReply, error)) *MockRpcFileClient_FGetAttr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FSetAttr provides a mock function for the type MockRpcFileClient
+func (_mock *MockRpcFileClient) FSetAttr(ctx context.Context, in *proto.FSetAttrRequest, opts ...grpc.CallOption) (*proto.FSetAttrReply, error) {
+	// grpc.CallOption
+	_va := make([]interface{}, len(opts))
+	for _i := range opts {
+		_va[_i] = opts[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, ctx, in)
+	_ca = append(_ca, _va...)
+	ret := _mock.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FSetAttr")
+	}
+
+	var r0 *proto.FSetAttrReply
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FSetAttrRequest, ...grpc.CallOption) (*proto.FSetAttrReply, error)); ok {
+		return returnFunc(ctx, in, opts...)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FSetAttrRequest, ...grpc.CallOption) *proto.FSetAttrReply); ok {
+		r0 = returnFunc(ctx, in, opts...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*proto.FSetAttrReply)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *proto.FSetAttrRequest, ...grpc.CallOption) error); ok {
+		r1 = returnFunc(ctx, in, opts...)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRpcFileClient_FSetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FSetAttr'
+type MockRpcFileClient_FSetAttr_Call struct {
+	*mock.Call
+}
+
+// FSetAttr is a helper method to define mock.On call
+//   - ctx context.Context
+//   - in *proto.FSetAttrRequest
+//   - opts ...grpc.CallOption
+func (_e *MockRpcFileClient_Expecter) FSetAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_FSetAttr_Call {
+	return &MockRpcFileClient_FSetAttr_Call{Call: _e.mock.On("FSetAttr",
+		append([]interface{}{ctx, in}, opts...)...)}
+}
+
+func (_c *MockRpcFileClient_FSetAttr_Call) Run(run func(ctx context.Context, in *proto.FSetAttrRequest, opts ...grpc.CallOption)) *MockRpcFileClient_FSetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *proto.FSetAttrRequest
+		if args[1] != nil {
+			arg1 = args[1].(*proto.FSetAttrRequest)
+		}
+		var arg2 []grpc.CallOption
+		variadicArgs := make([]grpc.CallOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(grpc.CallOption)
+			}
+		}
+		arg2 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2...,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRpcFileClient_FSetAttr_Call) Return(fSetAttrReply *proto.FSetAttrReply, err error) *MockRpcFileClient_FSetAttr_Call {
+	_c.Call.Return(fSetAttrReply, err)
+	return _c
+}
+
+func (_c *MockRpcFileClient_FSetAttr_Call) RunAndReturn(run func(ctx context.Context, in *proto.FSetAttrRequest, opts ...grpc.CallOption) (*proto.FSetAttrReply, error)) *MockRpcFileClient_FSetAttr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Flush provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Flush(ctx context.Context, in *proto.FlushRequest, opts ...grpc.CallOption) (*proto.FlushReply, error) {
 	// grpc.CallOption
