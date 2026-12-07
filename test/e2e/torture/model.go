@@ -539,7 +539,9 @@ func ancestry(root string, paths []string) string {
 			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 				ino = st.Ino
 			}
-			lines = append(lines, fmt.Sprintf("  %s: %s ino=%#x size=%d", d, fi.Mode().Type(), ino, fi.Size()))
+			// Full mode, not Mode().Type(): Type() drops the permission bits, so every
+			// entry printed as "d---------" and read like a lost-permissions bug.
+			lines = append(lines, fmt.Sprintf("  %s: %s ino=%#x size=%d", d, fi.Mode(), ino, fi.Size()))
 		}
 	}
 	sort.Strings(lines)
