@@ -554,9 +554,10 @@ func (s *CachedBackendTestSuite) TestRmdirInvalidatesAndNegativesPath() {
 	// Own dir listing dropped.
 	_, dirHit := s.b.dir.get("/d")
 	s.Assert().False(dirHit)
-	// Parent listing dropped.
-	_, parentDirHit := s.b.dir.get("")
-	s.Assert().False(parentDirHit)
+	// Parent listing edited in place: d removed.
+	parentListing, parentDirHit := s.b.dir.get("")
+	s.Require().True(parentDirHit)
+	s.Assert().Empty(parentListing)
 }
 
 func (s *CachedBackendTestSuite) TestRmdirInvalidatesParentAttr() {
@@ -583,9 +584,10 @@ func (s *CachedBackendTestSuite) TestUnlinkInvalidatesAndNegativesPath() {
 	s.Assert().False(pos)
 	// Data dropped.
 	s.Assert().Nil(s.b.data.get("/f", 0))
-	// Parent listing invalidated.
-	_, dirHit := s.b.dir.get("")
-	s.Assert().False(dirHit)
+	// Parent listing edited in place: f removed.
+	listing, dirHit := s.b.dir.get("")
+	s.Require().True(dirHit)
+	s.Assert().Empty(listing)
 }
 
 func (s *CachedBackendTestSuite) TestUnlinkInvalidatesParentAttr() {
@@ -618,7 +620,8 @@ func (s *CachedBackendTestSuite) TestRenameInvalidatesBothPaths() {
 	// Data on both dropped.
 	s.Assert().Nil(s.b.data.get("/a", 0))
 	s.Assert().Nil(s.b.data.get("/b", 0))
-	// Parent dir invalidated.
+	// Source /a not in the cached parent listing: its Ino/Mode are unknown, so
+	// the listing can't gain /b and is dropped.
 	_, dirHit := s.b.dir.get("")
 	s.Assert().False(dirHit)
 }
@@ -1410,7 +1413,7 @@ func (s *CachedBackendTestSuite) TestCreateEditRefusedAfterRemoteInvalidate() {
 	innerH.EXPECT().Unwrap().Return(innerH).Maybe()
 	s.inner.EXPECT().Create(mock.Anything, "/d", "f", mock.Anything, mock.Anything).
 		Run(func(context.Context, string, string, uint32, uint32) {
-			s.b.dir.invalidate("/d")              // a push event lands mid-RPC
+			s.b.dir.invalidate("/d")                // a push event lands mid-RPC
 			s.b.dir.put("/d", []backend.DirEntry{}) // and a refetch re-caches
 		}).
 		Return(innerH, &backend.Attr{Ino: 9, Mode: 0o100644}, proto.FsError_FS_OK).Once()
@@ -1453,4 +1456,68 @@ func (s *CachedBackendTestSuite) TestMkdirAddsToParentListing() {
 	listing, hit := s.b.dir.get("/d")
 	s.Require().True(hit)
 	s.Assert().Equal([]backend.DirEntry{{Name: "sub", Ino: 5, Mode: 0o40755}}, listing)
+}
+
+// --- dir-completeness: removals and renames keep listings ---
+
+func (s *CachedBackendTestSuite) TestUnlinkRemovesFromParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 1}, {Name: "b", Ino: 2}})
+	s.inner.EXPECT().Unlink(mock.Anything, "/d/a").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Unlink(context.Background(), "/d/a"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]string{"b"}, names(listing))
+	_, st := s.b.Lookup(context.Background(), "/d", "a")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestRmdirRemovesFromParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "s", Ino: 3}})
+	s.b.dir.put("/d/s", []backend.DirEntry{})
+	s.inner.EXPECT().Rmdir(mock.Anything, "/d/s").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rmdir(context.Background(), "/d/s"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Empty(listing)
+	_, ownHit := s.b.dir.get("/d/s")
+	s.Assert().False(ownHit)
+}
+
+func (s *CachedBackendTestSuite) TestRenameSameParentMovesEntry() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 5, Mode: 0o100644}})
+	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "b", Ino: 5, Mode: 0o100644}}, listing)
+}
+
+func (s *CachedBackendTestSuite) TestRenameOverwriteReplacesTargetEntry() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 5}, {Name: "b", Ino: 6}})
+	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "b", Ino: 5}}, listing)
+}
+
+func (s *CachedBackendTestSuite) TestRenameAcrossParentsMovesEntry() {
+	s.b.dir.put("/x", []backend.DirEntry{{Name: "a", Ino: 5}})
+	s.b.dir.put("/y", []backend.DirEntry{})
+	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a"))
+	x, xHit := s.b.dir.get("/x")
+	s.Require().True(xHit)
+	s.Assert().Empty(x)
+	y, yHit := s.b.dir.get("/y")
+	s.Require().True(yHit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "a", Ino: 5}}, y)
+}
+
+func (s *CachedBackendTestSuite) TestRenameUnknownSourceInvalidatesNewParent() {
+	s.b.dir.put("/y", []backend.DirEntry{})
+	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a"))
+	_, yHit := s.b.dir.get("/y")
+	s.Assert().False(yHit)
 }

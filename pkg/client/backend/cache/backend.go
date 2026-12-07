@@ -965,6 +965,8 @@ func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*back
 
 func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	tok := b.attr.token(p)
+	parent := pathParent(p)
+	ptok := b.dir.editToken(parent)
 	st := b.Inner.Rmdir(ctx, p)
 	if st != proto.FsError_FS_OK {
 		return st
@@ -974,8 +976,7 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	b.access.invalidate(p)
 	b.getxattr.invalidate(p)
 	b.dir.invalidate(p)
-	parent := pathParent(p)
-	b.dir.invalidate(parent)
+	b.removeFromParent(parent, ptok, pathBase(p))
 	b.attr.invalidate(parent) // Rmdir changes the parent's mtime
 	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -983,6 +984,8 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 
 func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	tok := b.attr.token(p)
+	parent := pathParent(p)
+	ptok := b.dir.editToken(parent)
 	st := b.Inner.Unlink(ctx, p)
 	if st != proto.FsError_FS_OK {
 		return st
@@ -993,8 +996,7 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	b.getxattr.invalidate(p)
 	b.data.invalidatePath(p)
 	b.open.Unlink(p)
-	parent := pathParent(p)
-	b.dir.invalidate(parent)
+	b.removeFromParent(parent, ptok, pathBase(p))
 	b.attr.invalidate(parent) // Unlink changes the parent's mtime
 	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -1002,11 +1004,20 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 
 func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
 	tok := b.attr.token(oldPath)
+	oldParent := pathParent(oldPath)
+	newParent := pathParent(newPath)
+	otok := b.dir.editToken(oldParent)
+	ntok := b.dir.editToken(newParent)
+	src, srcKnown := b.listedEntry(oldParent, pathBase(oldPath))
 	st := b.Inner.Rename(ctx, oldPath, newPath)
 	if st != proto.FsError_FS_OK {
 		return st
 	}
 	untouched := b.attr.current(oldPath, tok)
+	// Edit the parents' listings BEFORE the subtree invalidations below: those
+	// bump the global prefix generation, which would (conservatively) refuse
+	// every edit token captured before them, these included.
+	b.renameInListings(oldPath, newPath, src, srcKnown, otok, ntok)
 	// #159: a rename moves a whole subtree in one op. Invalidate the full
 	// subtree under BOTH old and new paths across every cache (memory + disk),
 	// not just the two path keys — otherwise descendants like oldPath/.git
@@ -1016,11 +1027,7 @@ func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) pro
 	b.invalidateSubtree(oldPath)
 	b.invalidateSubtree(newPath)
 	b.open.Rename(oldPath, newPath) // open handles follow the file
-	oldParent := pathParent(oldPath)
-	newParent := pathParent(newPath)
-	b.dir.invalidate(oldParent)
-	b.dir.invalidate(newParent)
-	b.attr.invalidate(oldParent) // Rename changes the mtime of both parent dirs
+	b.attr.invalidate(oldParent)    // Rename changes the mtime of both parent dirs
 	b.attr.invalidate(newParent)
 	b.attr.putNegativeReply(oldPath, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -1108,6 +1115,59 @@ func (b *cachedBackend) addToParent(parent string, tok editToken, name string, a
 		return
 	}
 	b.dir.invalidate(parent)
+}
+
+// removeFromParent drops a client-removed child from parent's cached listing in
+// place (dir-completeness), or the whole listing when the edit is refused.
+func (b *cachedBackend) removeFromParent(parent string, tok editToken, name string) {
+	if b.dir.mutate(parent, tok, func(es []backend.DirEntry) []backend.DirEntry {
+		return withoutName(es, name)
+	}) {
+		return
+	}
+	b.dir.invalidate(parent)
+}
+
+// listedEntry returns name's dirent from parent's cached listing, if cached.
+func (b *cachedBackend) listedEntry(parent, name string) (backend.DirEntry, bool) {
+	entries, hit := b.dir.get(parent)
+	if !hit {
+		return backend.DirEntry{}, false
+	}
+	for _, e := range entries {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return backend.DirEntry{}, false
+}
+
+// renameInListings applies a successful rename to the parents' cached
+// listings in place. The moved dirent's Ino/Mode come from the old parent's
+// listing (src, captured before the RPC); when unknown, the new parent's
+// listing can't gain the entry and is dropped. Overwriting an existing target
+// replaces its entry (withEntry matches by name).
+func (b *cachedBackend) renameInListings(oldPath, newPath string, src backend.DirEntry, srcKnown bool, otok, ntok editToken) {
+	oldParent, newParent := pathParent(oldPath), pathParent(newPath)
+	oldName, newName := pathBase(oldPath), pathBase(newPath)
+	moved := src
+	moved.Name = newName
+	if oldParent == newParent {
+		if srcKnown && b.dir.mutate(oldParent, otok, func(es []backend.DirEntry) []backend.DirEntry {
+			return withEntry(withoutName(es, oldName), moved)
+		}) {
+			return
+		}
+		b.dir.invalidate(oldParent)
+		return
+	}
+	b.removeFromParent(oldParent, otok, oldName)
+	if srcKnown && b.dir.mutate(newParent, ntok, func(es []backend.DirEntry) []backend.DirEntry {
+		return withEntry(es, moved)
+	}) {
+		return
+	}
+	b.dir.invalidate(newParent)
 }
 
 // pathParent returns the parent directory portion of p. "" represents the
