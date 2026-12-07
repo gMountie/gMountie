@@ -145,6 +145,34 @@ func NewConfinedLoopbackFileSystem(rootPath string, opts ...ConfinedOption) (*Co
 	return c, nil
 }
 
+// RootChecker is implemented by volume filesystems that pin their root.
+type RootChecker interface {
+	CheckRoot() error
+}
+
+// CheckRoot reports whether the pinned root fd still IS the directory at the
+// configured path (#269). The root is opened once and every op resolves
+// beneath that fd — which keeps a root swapped for a symlink from being
+// followed, but also means a root deleted and recreated (a restore, a
+// remounted backing volume) leaves the volume serving the deleted directory:
+// every op fails until a restart. Readiness surfaces it.
+func (c *ConfinedLoopbackFileSystem) CheckRoot() error {
+	var pinned, now unix.Stat_t
+	if err := unix.Fstat(c.rootFd, &pinned); err != nil {
+		return fmt.Errorf("volume %q: stat pinned root: %w", c.rootPath, err)
+	}
+	if pinned.Nlink == 0 {
+		return fmt.Errorf("volume %q: the served root directory was deleted; restart to serve the path again", c.rootPath)
+	}
+	if err := unix.Stat(c.rootPath, &now); err != nil {
+		return fmt.Errorf("volume %q: %w", c.rootPath, err)
+	}
+	if pinned.Dev != now.Dev || pinned.Ino != now.Ino {
+		return fmt.Errorf("volume %q: the path now names a different directory than the one being served (replaced after startup); restart to serve it", c.rootPath)
+	}
+	return nil
+}
+
 // confinementWarnInterval bounds the escape-attempt Warn rate.
 const confinementWarnInterval = 10 * time.Second
 

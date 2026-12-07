@@ -212,6 +212,28 @@ func (c *AppContext) GetGrpcServices() []grpc.ServiceRegistrar {
 // allVolumePaths returns the roots of every configured volume. Empty when no
 // volumes are configured, which MultiPathReadinessChecker treats as not-ready:
 // a server with no volumes shouldn't pass /readyz.
+// volumeRootCheck verifies each volume still serves the directory at its
+// configured path (see io.RootChecker).
+func volumeRootCheck(cfg *config.Config, appCtx *AppContext) func() error {
+	return func() error {
+		if appCtx == nil || appCtx.VolumeService == nil {
+			return nil
+		}
+		for _, v := range cfg.Volumes {
+			fs, err := appCtx.VolumeService.GetVolumeFileSystem(v.Name)
+			if err != nil {
+				continue
+			}
+			if rc, ok := fs.(io.RootChecker); ok {
+				if err := rc.CheckRoot(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+}
+
 func allVolumePaths(cfg *config.Config) []string {
 	paths := make([]string, 0, len(cfg.Volumes))
 	for _, v := range cfg.Volumes {
@@ -225,7 +247,11 @@ func allVolumePaths(cfg *config.Config) []string {
 // drop it and silently serve the mutating /ops/acl/reload endpoint as plaintext
 // — a missing/invalid keypair fails the build (and thus startup) instead.
 func newOpsServer(cfg *config.Config, appCtx *AppContext, health ops.ServingChecker) (*ops.Server, error) {
-	readiness := ops.MultiPathReadinessChecker{Paths: allVolumePaths(cfg), Health: health}
+	readiness := ops.MultiPathReadinessChecker{
+		Paths:     allVolumePaths(cfg),
+		Health:    health,
+		RootCheck: volumeRootCheck(cfg, appCtx),
+	}
 	srv := ops.NewServer(
 		cfg.Server.Ops.Addr,
 		readiness,
