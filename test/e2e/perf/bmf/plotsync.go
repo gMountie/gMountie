@@ -33,17 +33,21 @@ type SpecDefaults struct {
 // PlotSpec is one plot's declarative definition. Benchmarks are name globs
 // (path.Match syntax, "/"-aware) resolved against the live benchmark list.
 type PlotSpec struct {
-	Title         string   `yaml:"title"`
-	Measure       string   `yaml:"measure"` // measure name (e.g. "throughput")
-	Benchmarks    []string `yaml:"benchmarks"`
-	Branch        string   `yaml:"branch"`  // optional; falls back to defaults
-	Testbed       string   `yaml:"testbed"` // optional; falls back to defaults
-	Window        int64    `yaml:"window"`  // optional; falls back to defaults
-	XAxis         string   `yaml:"x_axis"`  // optional; falls back to defaults
-	LowerValue    bool     `yaml:"lower_value"`
-	UpperValue    bool     `yaml:"upper_value"`
-	LowerBoundary bool     `yaml:"lower_boundary"`
-	UpperBoundary bool     `yaml:"upper_boundary"`
+	Title      string   `yaml:"title"`
+	Measure    string   `yaml:"measure"` // measure name (e.g. "throughput")
+	Benchmarks []string `yaml:"benchmarks"`
+	Branch     string   `yaml:"branch"` // optional; falls back to defaults
+	// Testbed is a name glob (path.Match), optional; falls back to defaults.
+	// Each matching testbed is one line per benchmark — e.g. "github-*" draws
+	// one line per hosted-runner CPU model (the perf testbeds are named after
+	// it, see CPUTestbedSlug) plus the older shared github-ubuntu-latest.
+	Testbed       string `yaml:"testbed"`
+	Window        int64  `yaml:"window"` // optional; falls back to defaults
+	XAxis         string `yaml:"x_axis"` // optional; falls back to defaults
+	LowerValue    bool   `yaml:"lower_value"`
+	UpperValue    bool   `yaml:"upper_value"`
+	LowerBoundary bool   `yaml:"lower_boundary"`
+	UpperBoundary bool   `yaml:"upper_boundary"`
 }
 
 // Spec is the whole plots.yaml document.
@@ -120,7 +124,7 @@ type ResolvedPlot struct {
 	Measure                                              string   // uuid
 	Benchmarks                                           []string // uuids, sorted+deduped
 	Branch                                               string   // uuid
-	Testbed                                              string   // uuid
+	Testbeds                                             []string // uuids, sorted
 	Window                                               int64
 	XAxis                                                string
 	LowerValue, UpperValue, LowerBoundary, UpperBoundary bool
@@ -146,9 +150,9 @@ func Resolve(plots []PlotSpec, nm NameMaps) ([]ResolvedPlot, error) {
 		if !ok {
 			return nil, fmt.Errorf("plot %q: unknown branch %q", p.Title, p.Branch)
 		}
-		testbed, ok := nm.Testbeds[p.Testbed]
-		if !ok {
-			return nil, fmt.Errorf("plot %q: unknown testbed %q", p.Title, p.Testbed)
+		testbeds, err := matchTestbeds(p.Testbed, nm.Testbeds)
+		if err != nil {
+			return nil, fmt.Errorf("plot %q: %w", p.Title, err)
 		}
 
 		uuids := map[string]bool{}
@@ -175,7 +179,7 @@ func Resolve(plots []PlotSpec, nm NameMaps) ([]ResolvedPlot, error) {
 			Measure:       measure,
 			Benchmarks:    sortedKeys(uuids),
 			Branch:        branch,
-			Testbed:       testbed,
+			Testbeds:      testbeds,
 			Window:        p.Window,
 			XAxis:         p.XAxis,
 			LowerValue:    p.LowerValue,
@@ -185,6 +189,30 @@ func Resolve(plots []PlotSpec, nm NameMaps) ([]ResolvedPlot, error) {
 		})
 	}
 	return out, nil
+}
+
+// matchTestbeds returns the sorted uuids of every testbed whose name matches
+// glob. Zero matches is an error, like an unmatched benchmark glob.
+func matchTestbeds(glob string, testbeds map[string]string) ([]string, error) {
+	var names, uuids []string
+	for name := range testbeds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		ok, err := path.Match(glob, name)
+		if err != nil {
+			return nil, fmt.Errorf("bad testbed glob %q: %w", glob, err)
+		}
+		if ok {
+			uuids = append(uuids, testbeds[name])
+		}
+	}
+	if len(uuids) == 0 {
+		return nil, fmt.Errorf("testbed %q matched 0 testbeds; candidates: %s", glob, strings.Join(names, ", "))
+	}
+	sort.Strings(uuids)
+	return uuids, nil
 }
 
 // Plot is a live plot as returned by `bencher plot list/view`, in UUID space.
@@ -379,8 +407,8 @@ func contentDiffers(d ResolvedPlot, a Plot) (string, bool) {
 		return fmt.Sprintf("benchmark set changed (%d->%d)", len(a.Benchmarks), len(d.Benchmarks)), true
 	case !equalSet([]string{d.Branch}, a.Branches):
 		return "branch changed", true
-	case !equalSet([]string{d.Testbed}, a.Testbeds):
-		return "testbed changed", true
+	case !equalSet(d.Testbeds, a.Testbeds):
+		return "testbed set changed", true
 	case d.XAxis != a.XAxis:
 		return fmt.Sprintf("x_axis %q->%q", a.XAxis, d.XAxis), true
 	case d.LowerValue != a.LowerValue || d.UpperValue != a.UpperValue ||

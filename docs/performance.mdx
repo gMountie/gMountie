@@ -32,7 +32,7 @@ For the *why* behind the design — readahead window, write coalescing, the dire
 - **Y axis is what the harness measured** — MB/s for throughput, nanoseconds for latency. The unit is in the chart title.
 - **Two link profiles.** `lan` = full-rate loopback. `wan` = `tc netem` shaping the loopback with realistic internet RTT and bandwidth. The split matters: gMountie's whole reason to exist is the WAN side.
 
-The testbed is a GitHub-hosted runner (`github-ubuntu-latest`; history before December 2026 is from the former dedicated `gmountie-perf-pod` and lives under that testbed on the dashboard, so the charts below start in December 2026 and fill in as runs accrue) — it gives you trend, not absolute headroom on your hardware. Run the [perf suite](https://github.com/gMountie/gMountie/tree/master/test/e2e/perf) on your own host if you want to compare against your own ceiling.
+The benchmarks run on GitHub-hosted runners, which are shared VMs on mixed hardware: the same job lands on different CPU generations and vendors from run to run, and throughput moves with them. Each run is therefore filed under a testbed named after its CPU model (`github-<cpu>`, e.g. `github-intel-xeon-platinum-8573c`), so a trend line never mixes machines; the charts below show the shared `github-ubuntu-latest` testbed (every runner, before that split) and gain per-CPU lines as runs accrue. History before December 2026 is from the former dedicated `gmountie-perf-pod` and lives under that testbed on the dashboard. It gives you trend, not absolute headroom on your hardware. Run the [perf suite](https://github.com/gMountie/gMountie/tree/master/test/e2e/perf) on your own host if you want to compare against your own ceiling.
 
 ## Sequential read throughput (LAN)
 

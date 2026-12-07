@@ -161,8 +161,10 @@ func createPlot(project string, a bmf.Action) {
 		"--window", strconv.FormatInt(d.Window, 10),
 		"--x-axis", d.XAxis,
 		"--branches", d.Branch,
-		"--testbeds", d.Testbed,
 		"--measures", d.Measure,
+	}
+	for _, u := range d.Testbeds {
+		args = append(args, "--testbeds", u)
 	}
 	if d.LowerValue {
 		args = append(args, "--lower-value")

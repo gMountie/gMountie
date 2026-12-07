@@ -12,6 +12,8 @@
 #   EXPECT_BENCHER_VERSION  optional pinned versions; mismatch fails the run
 #   BENCHER      "1" to run bencher upload    (default unset = skip)
 #   BENCHER_PROJECT / BENCHER_TESTBED / BENCHER_BRANCH / GIT_HASH
+#   BENCHER_TESTBED_FROM_CPU  prefix; when set, the testbed is
+#                <prefix>-<cpu-model-slug> (overrides BENCHER_TESTBED)
 #
 # Requires: go, fio, iperf3, ping, tc, ss, and a built perfbmf at $PERFBMF
 # (default: built into $WORKDIR).
@@ -130,7 +132,13 @@ echo "== emit BMF =="
   --out "$WORKDIR/report.bmf.json"
 
 if [ "${BENCHER:-}" = "1" ]; then
-  echo "== bencher run =="
+  # BENCHER_TESTBED_FROM_CPU=<prefix> names the testbed after this machine's
+  # CPU model (<prefix>-<cpu-slug>), so trends never mix hardware: hosted
+  # runners land on different CPUs from run to run.
+  if [ -n "${BENCHER_TESTBED_FROM_CPU:-}" ]; then
+    BENCHER_TESTBED="${BENCHER_TESTBED_FROM_CPU}-$("$PERFBMF" testbed)"
+  fi
+  echo "== bencher run (testbed ${BENCHER_TESTBED}) =="
   bencher run \
     --project "$BENCHER_PROJECT" \
     --branch "${BENCHER_BRANCH:-master}" \

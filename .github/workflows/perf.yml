@@ -6,8 +6,10 @@ name: Perf
 #  - workflow_call:      reused by release.yml's per-release perf job
 #  - schedule:           weekly master trend
 # Runs scripts/perf/run.sh on a GitHub-hosted runner and uploads to Bencher
-# (testbed github-ubuntu-latest). Hosted runners are shared VMs: throughput
-# numbers are a TREND, not a gate. The gated, round-trip-dominated workload
+# under a testbed named after the runner's CPU model (github-<cpu>, e.g.
+# github-intel-xeon-platinum-8573c): hosted runners are shared VMs on mixed
+# hardware, so each trend line stays on one kind of machine. Throughput
+# numbers are still a TREND, not a gate. The gated, round-trip-dominated workload
 # measurements live in workload.yml. Inputs are shared by both triggers and read via the `inputs`
 # context (which GitHub populates for workflow_dispatch and workflow_call alike).
 #
@@ -94,7 +96,9 @@ jobs:
           # already claimed by a project in the personal org; the gMountie-org
           # project (github.com/gMountie/gMountie) got this suffixed slug.
           BENCHER_PROJECT: gmountie-tfkojd8g
-          BENCHER_TESTBED: github-ubuntu-latest
+          # One testbed per CPU model (run.sh: github-<cpu-slug>). History
+          # before this lives under the shared github-ubuntu-latest testbed.
+          BENCHER_TESTBED_FROM_CPU: github
           BENCHER_BRANCH: ${{ inputs.bencher_branch || 'master' }}
           GIT_HASH: ${{ github.sha }}
           # Default count=6/benchtime=3s keeps the full LAN+WAN job to ~30-40 min
