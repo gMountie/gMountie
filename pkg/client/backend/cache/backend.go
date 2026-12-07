@@ -1040,6 +1040,18 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	return proto.FsError_FS_OK
 }
 
+// DeferredRename implements backend.DeferredNamespaceListener.
+func (b *cachedBackend) DeferredRename(oldPath, newPath string) {
+	b.open.Rename(oldPath, newPath)
+	backend.NotifyDeferredRename(b.Inner, oldPath, newPath)
+}
+
+// DeferredUnlink implements backend.DeferredNamespaceListener.
+func (b *cachedBackend) DeferredUnlink(path string) {
+	b.open.Unlink(path)
+	backend.NotifyDeferredUnlink(b.Inner, path)
+}
+
 func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
 	tok := b.attr.token(oldPath)
 	oldParent := pathParent(oldPath)

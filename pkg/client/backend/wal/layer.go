@@ -157,6 +157,16 @@ type Layer struct {
 	// that is about to be unlinked or replaced can be orphaned (#274).
 	synthMu sync.Mutex
 	synth   map[*syntheticHandle]struct{}
+	// nsMu orders handle ops against renames and unlinks (#279). An open
+	// resolves its path and registers the new handle (in open, or the
+	// transport's open paths), and an fd op checks its handle (orphaned?
+	// detached?) and records under the handle's path — directly, or through
+	// a transport drain — all under the read lock; a rename or unlink records
+	// itself and moves, detaches or orphans the handles under the write lock.
+	// Without it, a handle registered or checked just before a racing rename
+	// or unlink recorded its writes under a name that now means nothing, or
+	// another file.
+	nsMu sync.RWMutex
 }
 
 // newSynthetic returns a tracked synthetic handle for path.
@@ -400,6 +410,8 @@ func (l *Layer) readThrough(ctx context.Context, path string, off int64, dest []
 // open), recordDeferred's retry is refused again and there is nowhere left to
 // defer to; write through a transient inner handle instead.
 func (l *Layer) Write(ctx context.Context, fh backend.FileHandle, off int64, data []byte) (uint32, proto.FsError) {
+	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
+	defer l.nsMu.RUnlock()
 	if sh := asSynthetic(fh); sh != nil {
 		if o := sh.orphan.Load(); o != nil {
 			o.writeAt(data, off)
@@ -460,9 +472,22 @@ func (l *Layer) Open(ctx context.Context, path string, flags uint32) (backend.Fi
 			return nil, st
 		}
 	}
+	l.nsMu.RLock()
+	defer l.nsMu.RUnlock()
 	if l.mgr.IsDelegated(path) {
-		_, ok, tombstoned, baseDelta, _ := l.coord.Stat(path)
-		if ok && !tombstoned && !baseDelta {
+		a, ok, tombstoned, baseDelta, _ := l.coord.Stat(path)
+		if ok && !tombstoned && !baseDelta && a != nil && a.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+			// A file open resolved to a name a racing unlink + mkdir now
+			// gives a directory: the file it was resolved for is gone.
+			return nil, proto.FsError_FS_ENOENT
+		}
+		if ok && tombstoned {
+			// The name was unlinked or renamed away by a deferred op that
+			// raced this open (go-fuse resolved the path before it): the
+			// server's object under it is no longer the caller's file.
+			return nil, proto.FsError_FS_ENOENT
+		}
+		if ok && !baseDelta {
 			// Full overlay-created node: inner cannot serve it.
 			return l.newSynthetic(path), proto.FsError_FS_OK
 		}
@@ -474,6 +499,8 @@ func (l *Layer) Open(ctx context.Context, path string, flags uint32) (backend.Fi
 // explicit Fsync handle durability. For all other handles, flush is delegated
 // to inner (transport handles coalesce dirty data there).
 func (l *Layer) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError {
+	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
+	defer l.nsMu.RUnlock()
 	if asSynthetic(fh) != nil {
 		return proto.FsError_FS_OK
 	}
@@ -496,6 +523,8 @@ func (l *Layer) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError 
 // first; the server-side fd fsync then covers it (it syncs the inode,
 // whichever fd wrote the data).
 func (l *Layer) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) proto.FsError {
+	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
+	defer l.nsMu.RUnlock()
 	if sh := asSynthetic(fh); sh != nil {
 		if sh.orphan.Load() != nil {
 			return proto.FsError_FS_OK // unlinked: nothing to make durable
@@ -533,6 +562,8 @@ func (l *Layer) FsyncPath(ctx context.Context, path string, datasync bool) proto
 // or transport handle to close. For all other handles, release is delegated
 // to inner.
 func (l *Layer) Release(ctx context.Context, fh backend.FileHandle) proto.FsError {
+	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
+	defer l.nsMu.RUnlock()
 	if sh := asSynthetic(fh); sh != nil {
 		l.open.Remove(sh.path)
 		l.synthMu.Lock()
@@ -552,6 +583,8 @@ func (l *Layer) Release(ctx context.Context, fh backend.FileHandle) proto.FsErro
 //     handle. Passing the synthetic handle inward failed with EBADF.
 
 func (l *Layer) Allocate(ctx context.Context, fh backend.FileHandle, off, size uint64, mode uint32) proto.FsError {
+	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
+	defer l.nsMu.RUnlock()
 	ih, done, st := l.innerFor(ctx, fh, uint32(syscall.O_WRONLY))
 	if st != proto.FsError_FS_OK {
 		return st
@@ -578,6 +611,8 @@ func (l *Layer) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.A
 }
 
 func (l *Layer) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
+	defer l.nsMu.RUnlock()
 	if sh := asSynthetic(fh); sh != nil {
 		if o := sh.orphan.Load(); o != nil {
 			return o.setAttr(in), proto.FsError_FS_OK
@@ -605,6 +640,8 @@ func (l *Layer) Lseek(ctx context.Context, fh backend.FileHandle, offset uint64,
 }
 
 func (l *Layer) CopyFileRange(ctx context.Context, fhIn backend.FileHandle, offIn uint64, fhOut backend.FileHandle, offOut uint64, length, flags uint64) (uint64, proto.FsError) {
+	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
+	defer l.nsMu.RUnlock()
 	in, doneIn, st := l.innerFor(ctx, fhIn, uint32(syscall.O_RDONLY))
 	if st != proto.FsError_FS_OK {
 		return 0, st
@@ -847,6 +884,8 @@ func (l *Layer) deferOrForward(ctx context.Context, op Op, forward func() proto.
 // an empty base. Open on the same path (e.g. after close+reopen) returns a
 // fresh syntheticHandle for the same overlay-created file.
 func (l *Layer) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
+	l.nsMu.RLock() // see nsMu
+	defer l.nsMu.RUnlock()
 	path := joinPath(parent, name)
 	op := Op{Kind: OpCreate, Path: path, Mode: mode, Flags: flags}
 	switch err := l.recordDeferred(ctx, op); {
@@ -886,10 +925,21 @@ func (l *Layer) Mkdir(ctx context.Context, path string, mode uint32) (*backend.A
 // Unlink records a pending delete for delegated paths. Falls back to inner
 // when the path is not write-delegated.
 func (l *Layer) Unlink(ctx context.Context, path string) proto.FsError {
+	l.nsMu.Lock() // see nsMu
+	defer l.nsMu.Unlock()
 	undo := l.orphanOpenAt(path) // open handles keep the unlinked file (#274)
-	st := l.deferOrForward(ctx, Op{Kind: OpUnlink, Path: path}, func() proto.FsError {
-		return l.Inner.Unlink(ctx, path)
-	})
+	var st proto.FsError
+	switch err := l.recordDeferred(ctx, Op{Kind: OpUnlink, Path: path}); {
+	case err == nil:
+		st = proto.FsError_FS_OK
+		// Inner handles open on the file detach too: the deferred unlink
+		// never reaches them, and the name may be re-created (#279).
+		backend.NotifyDeferredUnlink(l.Inner, path)
+	case stderrors.Is(err, ErrNotDelegated):
+		st = l.Inner.Unlink(ctx, path)
+	default:
+		st = proto.FsError_FS_EIO
+	}
 	if st == proto.FsError_FS_OK {
 		l.open.Unlink(path)
 	} else {
@@ -956,6 +1006,8 @@ func (l *Layer) rmdirAllowed(ctx context.Context, path string) proto.FsError {
 // next flush). recordDeferred passes ErrNotOwned straight through (its loop
 // only parks on ErrNotDelegated while a drain is in flight).
 func (l *Layer) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
+	l.nsMu.Lock() // see nsMu
+	defer l.nsMu.Unlock()
 	// Handles open on a file a plain rename replaces keep it (#274). NOREPLACE
 	// never replaces a file, and EXCHANGE keeps both.
 	undo := func() {}
@@ -979,6 +1031,9 @@ func (l *Layer) rename(ctx context.Context, oldPath, newPath string, flags uint3
 		switch err := l.recordDeferred(ctx, op); {
 		case err == nil:
 			l.open.Rename(oldPath, newPath)
+			// Inner handles follow (or, replaced, detach) as well: the
+			// deferred rename never reaches them (#279).
+			backend.NotifyDeferredRename(l.Inner, oldPath, newPath)
 			return proto.FsError_FS_OK
 		case stderrors.Is(err, ErrNotOwned), stderrors.Is(err, ErrNotDelegated):
 			// Not deferrable: run synchronously below.

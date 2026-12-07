@@ -717,6 +717,18 @@ func (b *BackendClient) Rename(ctx context.Context, oldPath, newPath string, fla
 	return st
 }
 
+// DeferredRename implements backend.DeferredNamespaceListener: handles open
+// under oldPath follow a rename the write cache deferred, like Rename's.
+func (b *BackendClient) DeferredRename(oldPath, newPath string) {
+	if b.open.Rename(oldPath, newPath) > 0 {
+		b.rekeyWriters()
+	}
+}
+
+// DeferredUnlink implements backend.DeferredNamespaceListener: handles open on
+// path detach, like Unlink's.
+func (b *BackendClient) DeferredUnlink(path string) { b.open.Unlink(path) }
+
 // timeToFileTime maps a Go time to the wire FileTime. A nil input yields a
 // nil FileTime — UTIME_OMIT (leave that timestamp unchanged).
 func timeToFileTime(t *time.Time) *proto.FileTime {

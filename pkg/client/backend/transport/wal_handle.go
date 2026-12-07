@@ -307,7 +307,16 @@ func (wh *walHandle) flush(ctx context.Context) proto.FsError {
 	leafFlush := func(ctx context.Context, data []byte, off int64, reqID string) proto.FsError {
 		return wh.b.writeAndFlushImpl(ctx, wh.leaf, data, off, reqID)
 	}
-	st := wh.drain.Drain(ctx, wh.leaf.path.Get(), pendingData, pendingOff, requestID, leafFlush)
+	var st proto.FsError
+	if wh.leaf.path.Detached() {
+		// The handle's file was unlinked or replaced (possibly by an op the
+		// write cache deferred): its name now means nothing or another file,
+		// so nothing may be recorded under it. Write to the handle's own
+		// server fd — the file it actually has open (#279).
+		st = leafFlush(ctx, pendingData, pendingOff, requestID)
+	} else {
+		st = wh.drain.Drain(ctx, wh.leaf.path.Get(), pendingData, pendingOff, requestID, leafFlush)
+	}
 	if st == proto.FsError_FS_OK {
 		wh.markClean(covered)
 	}

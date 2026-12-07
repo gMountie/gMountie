@@ -96,3 +96,11 @@ func (l *layer) Close() error {
 	l.mgr.Close()
 	return l.inner.Close()
 }
+
+// DeferredRename forwards backend.DeferredNamespaceListener to the transport.
+func (l *layer) DeferredRename(oldPath, newPath string) {
+	backend.NotifyDeferredRename(l.inner, oldPath, newPath)
+}
+
+// DeferredUnlink forwards backend.DeferredNamespaceListener to the transport.
+func (l *layer) DeferredUnlink(path string) { backend.NotifyDeferredUnlink(l.inner, path) }
