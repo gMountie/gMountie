@@ -90,20 +90,20 @@ type CacheConfig struct {
 	// AttrTTL is the per-entry lifetime for positive attribute cache hits.
 	// Zero disables time-based expiry for this tier (entries live until
 	// invalidated by Subscribe push or a mutating op).
-	AttrTTL time.Duration `mapstructure:"attr_ttl"`
+	AttrTTL time.Duration `mapstructure:"attr_ttl" validate:"gte=0"`
 	// DirTTL is the per-entry lifetime for directory listing cache hits.
 	// Zero disables time-based expiry for this tier.
-	DirTTL time.Duration `mapstructure:"dir_ttl"`
+	DirTTL time.Duration `mapstructure:"dir_ttl" validate:"gte=0"`
 	// NegativeTTL is the per-entry lifetime for negative attribute cache
 	// entries (paths that returned ENOENT). Zero disables time-based
 	// expiry for this tier.
-	NegativeTTL time.Duration `mapstructure:"negative_ttl"`
+	NegativeTTL time.Duration `mapstructure:"negative_ttl" validate:"gte=0"`
 	// XAttrTTL is the per-entry lifetime for cached xattr-name lists. Zero
 	// disables time-based expiry for this tier.
-	XAttrTTL time.Duration `mapstructure:"xattr_ttl"`
+	XAttrTTL time.Duration `mapstructure:"xattr_ttl" validate:"gte=0"`
 	// StatFsTTL is the lifetime for cached StatFs (free-space) results. Zero
 	// disables StatFs caching (every statfs becomes a round-trip).
-	StatFsTTL time.Duration `mapstructure:"statfs_ttl"`
+	StatFsTTL time.Duration `mapstructure:"statfs_ttl" validate:"gte=0"`
 }
 
 // defaultCacheConfig returns a CacheConfig seeded entirely from the

@@ -81,6 +81,10 @@ func reason(fe validator.FieldError) string {
 		return "is required"
 	case "ip":
 		return "must be a valid IP address (e.g. 0.0.0.0 to listen on all interfaces, or 127.0.0.1)"
+	case "hostname_rfc1123|ip", "ip|hostname_rfc1123", "hostname|ip":
+		// The usual slip is host:port in an address field: the port has its
+		// own setting (#271).
+		return fmt.Sprintf("must be a hostname or IP address, without a port (got %q; set the port separately, e.g. server.port)", fmt.Sprint(fe.Value()))
 	case "hostname_port":
 		return "must be host:port (e.g. 127.0.0.1:9090)"
 	case "oneof":

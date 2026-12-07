@@ -83,3 +83,14 @@ func (s *CredentialsSuite) TestResolveConfiguredPassword_CommandFails() {
 	_, err := resolveConfiguredPassword(context.Background(), v)
 	s.Error(err)
 }
+
+// TestEOFExplainsHowToProvideAPassword (#271): with no password configured
+// and stdin not a terminal (systemd, scripts), the prompt hit EOF and the user
+// saw a bare "Error: EOF".
+func (s *CredentialsSuite) TestEOFExplainsHowToProvideAPassword() {
+	s.T().Setenv("GMOUNTIE_AUTH_PASSWORD", "")
+	_, err := resolvePassword("", strings.NewReader(""), &bytes.Buffer{})
+	s.Require().Error(err)
+	s.NotEqual("EOF", err.Error())
+	s.Contains(err.Error(), "GMOUNTIE_AUTH_PASSWORD")
+}

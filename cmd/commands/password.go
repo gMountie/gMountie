@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,6 +62,9 @@ func resolvePassword(flagValue string, in io.Reader, prompt io.Writer) (string, 
 	}
 	read := makePasswordReader(in, prompt)
 	pw, err := read("Password: ")
+	if errors.Is(err, io.EOF) {
+		pw, err = "", nil // nothing to read (stdin not a terminal): same as an empty answer
+	}
 	if err != nil {
 		return "", err
 	}
