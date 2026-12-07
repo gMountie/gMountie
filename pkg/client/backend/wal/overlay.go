@@ -565,6 +565,22 @@ func (ov *Overlay) applyRemoveXAttr(op Op) {
 // the authoritative target (a SetAttr truncate/extend). If FATTR_SIZE is NOT
 // set, the final file size = max(base.Size, attr.Size) — write intervals may
 // extend beyond the base EOF; attr.Size reflects only the pending data extent.
+// SnapshotFile returns a private copy of an overlay-created regular file at
+// path — its attrs and pending bytes — for handles that outlive its name
+// (orphanFile). ok is false when the overlay does not fully own the file
+// (base-delta / flushed / tombstoned / not a regular file).
+func (ov *Overlay) SnapshotFile(path string) (*orphanFile, bool) {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	n, exists := ov.nodes[path]
+	if !exists || n.tomb || n.baseDelta || n.mode&syscall.S_IFMT != syscall.S_IFREG {
+		return nil, false
+	}
+	o := &orphanFile{attr: *n.attr(), data: n.data.clone()}
+	o.data.Truncate(int64(o.attr.Size))
+	return o, true
+}
+
 func (ov *Overlay) Stat(path string) (attr *backend.Attr, ok bool, tombstoned bool, baseDelta bool, valid uint32) {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()

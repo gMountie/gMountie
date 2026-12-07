@@ -1259,19 +1259,32 @@ func (s *LayerSuite) TestWriteAfterRenameOfOpenFileRecordsNewPath() {
 // TestWriteToReplacedOpenFileIsStale: a file replaced by a rename while open
 // must not record its writes by path — they would land in the file that
 // replaced it.
-func (s *LayerSuite) TestWriteToReplacedOpenFileIsStale() {
+func (s *LayerSuite) TestWriteToReplacedOpenFileKeepsPrivateCopy() {
 	s.grant("dir")
 	_, err := s.fs.Mkdir(s.ctx, "dir", 0o40755)
 	s.Require().Equal(proto.FsError_FS_OK, err)
 
 	victim, _, st := s.layer.Create(s.ctx, "dir", "f", 0, 0o644)
 	s.Require().Equal(proto.FsError_FS_OK, st)
-	_, _, st = s.layer.Create(s.ctx, "dir", "tmp", 0, 0o644)
+	_, err = s.layer.Write(s.ctx, victim, 0, []byte("old"))
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	tmp, _, st := s.layer.Create(s.ctx, "dir", "tmp", 0, 0o644)
 	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, err = s.layer.Write(s.ctx, tmp, 0, []byte("new"))
+	s.Require().Equal(proto.FsError_FS_OK, err)
 	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "dir/tmp", "dir/f", 0))
 
-	_, st = s.layer.Write(s.ctx, victim, 0, []byte("x"))
-	s.Equal(proto.FsError_FS_ESTALE, st)
+	// The replaced file stays usable through its fd (#274): its writes go to
+	// its private copy, never to the file that now owns the name.
+	_, st = s.layer.Write(s.ctx, victim, 3, []byte("+"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	buf := make([]byte, 8)
+	n, st := s.layer.Read(s.ctx, victim, 0, buf)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal("old+", string(buf[:n]))
+	n, st = s.layer.Read(s.ctx, tmp, 0, buf)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal("new", string(buf[:n]), "the file now named dir/f is untouched")
 }
 
 // TestUnlinkMkdirRmdirKeepsBaseFileHidden: a server file is unlinked, a
