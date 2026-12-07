@@ -376,8 +376,35 @@ func (b *cachedBackend) statFromInner(ctx context.Context, p string) (*backend.A
 func (b *cachedBackend) Lookup(ctx context.Context, parent, name string) (*backend.Attr, proto.FsError) {
 	full := joinPath(parent, name)
 	return b.cachedAttrLookup(ctx, full, func() (*backend.Attr, proto.FsError) {
+		if b.absentFromListing(parent, name) {
+			b.rec.CacheHitInc("memory", "dir_negative")
+			return nil, proto.FsError_FS_ENOENT
+		}
 		return b.lookupFromInner(ctx, parent, name, full)
 	})
+}
+
+// absentFromListing reports whether parent's cached listing is complete and
+// servable without revalidation — exactly ListDir's gate — and has no entry
+// called name. Such a listing proves the name doesn't exist, so the kernel's
+// pre-create LOOKUP of a new name costs no RPC. A listing is complete after a
+// full ListDir or this client's own Mkdir, and local mutations keep it so by
+// editing it in place; remote events only ever drop it. No negative attr is
+// written: the listing stays the single source of truth.
+func (b *cachedBackend) absentFromListing(parent, name string) bool {
+	entries, hit, stamp := b.dir.lookup(parent)
+	if !hit {
+		return false
+	}
+	if !b.validity.trusted(stamp) && (b.oracle == nil || !b.oracle.IsDelegated(parent)) {
+		return false
+	}
+	for i := range entries {
+		if entries[i].Name == name {
+			return false
+		}
+	}
+	return true
 }
 
 // lookupFromInner fetches from inner and populates the attr cache.

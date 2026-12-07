@@ -1327,3 +1327,47 @@ func (s *CachedBackendTestSuite) TestStaleRemoteDeleteDoesNotHideNewerLocalCreat
 	s.Require().Equal(proto.FsError_FS_OK, st, "a stale delete must not hide the newer local create")
 	s.Equal(uint64(31), got.Ino)
 }
+
+// --- dir-completeness: absent names answered from complete listings ---
+
+func (s *CachedBackendTestSuite) TestLookupAbsentInListingIsLocalENOENT() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 1}})
+	// No inner Lookup expectation: the strict mock proves there is no RPC.
+	a, st := s.b.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+	s.Assert().Nil(a)
+}
+
+func (s *CachedBackendTestSuite) TestLookupPresentNameEvictedAttrGoesToServer() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 1}})
+	s.inner.EXPECT().Lookup(mock.Anything, "/d", "a").Return(&backend.Attr{Ino: 1}, proto.FsError_FS_OK).Once()
+	a, st := s.b.Lookup(context.Background(), "/d", "a")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Assert().Equal(uint64(1), a.Ino)
+}
+
+func (s *CachedBackendTestSuite) TestLookupNoListingGoesToServer() {
+	s.inner.EXPECT().Lookup(mock.Anything, "/d", "zz").Return(nil, proto.FsError_FS_ENOENT).Once()
+	_, st := s.b.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestLookupUntrustedListingGoesToServer() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "a"}}, 0)
+	inner.EXPECT().Lookup(mock.Anything, "/d", "zz").Return(nil, proto.FsError_FS_ENOENT).Once()
+	_, st := be.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestLookupDelegatedParentLocalENOENT() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	o := newFakeOracle()
+	o.delegated["/d"] = true
+	be.oracle = o
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "a"}}, 0)
+	_, st := be.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
