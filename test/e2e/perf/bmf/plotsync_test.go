@@ -96,7 +96,7 @@ func (s *PlotSyncSuite) TestResolveExpandsGlobsAndNames() {
 	s.Equal([]string{"br1", "br2"}, got[0].Benchmarks)
 	s.Equal("m-thru", got[0].Measure)
 	s.Equal("branch-master", got[0].Branch)
-	s.Equal("tb-pod", got[0].Testbed)
+	s.Equal([]string{"tb-pod"}, got[0].Testbeds)
 }
 
 func (s *PlotSyncSuite) TestResolveDedupesOverlappingGlobs() {
@@ -129,12 +129,37 @@ func (s *PlotSyncSuite) TestResolveUnknownMeasureIsError() {
 	s.Contains(err.Error(), "unknown measure")
 }
 
+// TestResolveTestbedGlob: a testbed glob draws one line per matching testbed —
+// the per-CPU-model perf testbeds plus the older shared one — and an unmatched
+// glob is an error, like an unmatched benchmark glob.
+func (s *PlotSyncSuite) TestResolveTestbedGlob() {
+	nm := s.maps()
+	nm.Testbeds = map[string]string{
+		"github-ubuntu-latest":             "tb-shared",
+		"github-intel-xeon-platinum-8573c": "tb-8573c",
+		"github-amd-epyc-9v74":             "tb-epyc",
+		"gmountie-perf-pod":                "tb-pod",
+	}
+	plots := []PlotSpec{{
+		Title: "Seq LAN", Measure: "throughput", Benchmarks: []string{"Seq*MiB/lan"},
+		Branch: "master", Testbed: "github-*",
+	}}
+	got, err := Resolve(plots, nm)
+	s.Require().NoError(err)
+	s.Equal([]string{"tb-8573c", "tb-epyc", "tb-shared"}, got[0].Testbeds, "every github-* testbed, sorted; not the pod")
+
+	plots[0].Testbed = "nope-*"
+	_, err = Resolve(plots, nm)
+	s.Require().Error(err)
+	s.Contains(err.Error(), "matched 0 testbeds")
+}
+
 // --- planner ---
 
 func (s *PlotSyncSuite) desired() ResolvedPlot {
 	return ResolvedPlot{
 		Title: "P", Measure: "m1", Benchmarks: []string{"a", "b"},
-		Branch: "br", Testbed: "tb", Window: 100, XAxis: "date_time",
+		Branch: "br", Testbeds: []string{"tb"}, Window: 100, XAxis: "date_time",
 	}
 }
 
@@ -142,7 +167,7 @@ func (s *PlotSyncSuite) live(d ResolvedPlot) Plot {
 	return Plot{
 		UUID: "old", Title: d.Title, Measures: []string{d.Measure},
 		Benchmarks: append([]string(nil), d.Benchmarks...),
-		Branches:   []string{d.Branch}, Testbeds: []string{d.Testbed},
+		Branches:   []string{d.Branch}, Testbeds: d.Testbeds,
 		Window: d.Window, XAxis: d.XAxis,
 	}
 }
@@ -195,6 +220,17 @@ func (s *PlotSyncSuite) TestPlanRecreateOnMeasureXAxisAndFlags() {
 	fChanged := s.live(d)
 	fChanged.UpperBoundary = true // desired has it false
 	s.Equal(Recreate, Plan([]ResolvedPlot{d}, []Plot{fChanged}, false)[0].Kind)
+}
+
+// A new CPU-model testbed joining the glob changes the plot's testbed set,
+// which `plot update` cannot change: the plot is recreated.
+func (s *PlotSyncSuite) TestPlanRecreateOnTestbedSetChange() {
+	d := s.desired()
+	a := s.live(d)
+	d.Testbeds = []string{"tb", "tb-new-cpu"}
+	actions := Plan([]ResolvedPlot{d}, []Plot{a}, false)
+	s.Equal(Recreate, actions[0].Kind)
+	s.Contains(actions[0].Reason, "testbed set changed")
 }
 
 func (s *PlotSyncSuite) TestPlanUpdateMetaOnWindowOnly() {

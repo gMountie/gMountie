@@ -1,6 +1,7 @@
 // Command perfbmf is the CLI front-end for the bmf library. Subcommands:
 //
 //	perfbmf cpuprobe
+//	perfbmf testbed
 //	    Run a fixed-duration compute loop; print ops/sec as a bare number.
 //	perfbmf substrate --cpu N --fio f.json \
 //	    --iperf-lan f.json --ping-lan f.txt \
@@ -27,11 +28,13 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: perfbmf <cpuprobe|substrate|emit|plots> ...")
+		fail("usage: perfbmf <cpuprobe|testbed|substrate|emit|plots> ...")
 	}
 	switch os.Args[1] {
 	case "cpuprobe":
 		cpuprobe()
+	case "testbed":
+		testbed()
 	case "substrate":
 		substrate(os.Args[2:])
 	case "emit":
@@ -41,6 +44,18 @@ func main() {
 	default:
 		fail("unknown subcommand %q", os.Args[1])
 	}
+}
+
+// testbed prints a Bencher-testbed-safe slug of this machine's CPU model (see
+// bmf.CPUTestbedSlug), so each hardware kind gets its own trend line.
+func testbed() {
+	f, err := os.Open("/proc/cpuinfo")
+	if err != nil {
+		fmt.Println(bmf.CPUTestbedSlug(""))
+		return
+	}
+	defer func() { _ = f.Close() }()
+	fmt.Println(bmf.CPUTestbedSlug(bmf.CPUModel(f)))
 }
 
 // cpuprobe runs a deterministic integer workload for ~2s and prints ops/sec.

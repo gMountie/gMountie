@@ -446,9 +446,19 @@ December 2026; its history stays in Bencher under that testbed.
 **Bencher data model:**
 
 - **Project:** `gmountie-tfkojd8g`
-- **Testbed:** `github-ubuntu-latest` (before December 2026: `gmountie-perf-pod`,
-  the retired self-hosted runner). A substrate change gets a **new testbed** so
-  it is an explicit series break, not a silent step in the data.
+- **Testbed:** one per hosted-runner CPU model, `github-<cpu-slug>` (e.g.
+  `github-intel-xeon-platinum-8573c`; `perfbmf testbed` derives the slug from
+  `/proc/cpuinfo`, `run.sh` applies it via `BENCHER_TESTBED_FROM_CPU`). Hosted
+  runners land on different CPUs from run to run (a 1.5–3× spread on the
+  metadata micro-benchmarks alone), so a line per CPU keeps every trend on one
+  kind of machine. Earlier runs are under the shared `github-ubuntu-latest`,
+  and before December 2026 under `gmountie-perf-pod`, the retired self-hosted
+  runner. The workload suite stays on `github-ubuntu-latest`: round-trip counts
+  are hardware-independent and its PR gate uses that testbed's thresholds. A
+  substrate change gets a **new testbed** so it is an explicit series break,
+  not a silent step in the data. The dashboard plots select testbeds by glob
+  (`github-*` in `scripts/perf/plots.yaml`), so a new CPU joins on the next
+  `task perf:plots:sync`.
 - **Branch:** `master` — passed explicitly to `bencher run` (`--branch master`)
   so the over-time series accumulates on one Branch. The current release tag
   annotates each datapoint via `--hash $GITHUB_SHA`.

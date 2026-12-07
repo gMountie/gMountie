@@ -21,7 +21,10 @@
 
 defaults:
   branch: master
-  testbed: github-ubuntu-latest
+  # A glob: one line per hosted-runner CPU model (perf.yml names each testbed
+  # github-<cpu-slug>, so a line never mixes hardware) plus the shared
+  # github-ubuntu-latest, which holds the history from before that.
+  testbed: "github-*"
   window: 315360000 # ~10y in seconds: keep the full history on every plot
   x_axis: date_time
 
@@ -90,6 +93,8 @@ plots:
   - title: Workload round trips (RPCs)
     measure: rpcs
     benchmarks: ["workload/*/*"]
+    testbed: github-ubuntu-latest # round trips are hardware-independent: one shared testbed (PR gate)
   - title: Workload time until durable (ms)
     measure: durable_ms
     benchmarks: ["workload/*/*"]
+    testbed: github-ubuntu-latest # round trips are hardware-independent: one shared testbed (PR gate)
