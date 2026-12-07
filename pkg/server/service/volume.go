@@ -364,7 +364,7 @@ func (s *VolumeServiceImpl) BindIdentity(ctx context.Context, volume string, cal
 		// the server's own user, with no identity layer. Best-effort resolve so
 		// attr-returning handlers can still populate Owner names.
 		id, _ := s.resolveIdentity(ctx, volume, caller) // swallow error; zero Identity is safe
-		return entry.fs, id, nil
+		return entry.fs, processIdentity(id), nil
 	}
 	id, err := s.resolveIdentity(ctx, volume, caller)
 	if err != nil {
@@ -440,7 +440,33 @@ func (s *VolumeServiceImpl) executorWorkers() int {
 // ResolveIdentity resolves the request's server-side identity for a volume.
 // It is the exported counterpart of resolveIdentity, for use by the WhoAmI handler.
 func (s *VolumeServiceImpl) ResolveIdentity(ctx context.Context, volume string, caller *Caller) (Identity, error) {
-	return s.resolveIdentity(ctx, volume, caller)
+	id, err := s.resolveIdentity(ctx, volume, caller)
+	if err != nil {
+		return id, err
+	}
+	if !identityEnforceable() {
+		id = processIdentity(id)
+	}
+	return id, nil
+}
+
+// processIdentity replaces a mapped identity's ids with the server process's
+// own: when the server can't change thread credentials (not root), every op
+// really runs as its own user, so that is who owns what it creates. Reporting
+// the mapped identity instead (e.g. squash → nobody) made the client render
+// the volume as owned by someone else, and default_permissions then denied the
+// mounting user its own volume (#272). Principal and Mode are kept.
+func processIdentity(id Identity) Identity {
+	uid, gid := uint32(syscall.Geteuid()), uint32(syscall.Getegid())
+	gids := []uint32{gid}
+	if groups, err := syscall.Getgroups(); err == nil {
+		for _, g := range groups {
+			if uint32(g) != gid {
+				gids = append(gids, uint32(g))
+			}
+		}
+	}
+	return Identity{Principal: id.Principal, Uid: uid, Gid: gid, Gids: gids, Mode: id.Mode}
 }
 
 // identityEnforceable reports whether the process can change thread credentials
