@@ -682,7 +682,7 @@ func (b *BackendClient) Unlink(ctx context.Context, path string) proto.FsError {
 }
 
 // Rename moves a file/directory.
-func (b *BackendClient) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
+func (b *BackendClient) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
 	res, st := mutatePath(b, ctx, "Rename",
 		func(ctx context.Context, requestID string) (*proto.RenameReply, error) {
 			return b.client.Fs().Rename(ctx, &proto.RenameRequest{
@@ -690,6 +690,7 @@ func (b *BackendClient) Rename(ctx context.Context, oldPath, newPath string) pro
 				Caller:     callerFromCtx(ctx),
 				OldName:    oldPath,
 				NewName:    newPath,
+				Flags:      flags,
 				SessionId:  b.client.SessionID(),
 				RequestId:  requestID,
 				Delegation: b.delegationReq(),
@@ -703,7 +704,13 @@ func (b *BackendClient) Rename(ctx context.Context, oldPath, newPath string) pro
 		// Handles open under the old name now live at the new one: an fd
 		// reopen after a server restart, and the per-path writer drains,
 		// must follow the file.
-		if b.open.Rename(oldPath, newPath) > 0 {
+		var moved int
+		if flags == backend.RenameExchange {
+			moved = b.open.Exchange(oldPath, newPath)
+		} else {
+			moved = b.open.Rename(oldPath, newPath)
+		}
+		if moved > 0 {
 			b.rekeyWriters()
 		}
 	}

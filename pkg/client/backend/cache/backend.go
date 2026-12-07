@@ -1039,18 +1039,31 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	return proto.FsError_FS_OK
 }
 
-func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
+func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
 	tok := b.attr.token(oldPath)
 	oldParent := pathParent(oldPath)
 	newParent := pathParent(newPath)
 	otok := b.dir.editToken(oldParent)
 	ntok := b.dir.editToken(newParent)
 	src, srcKnown := b.listedEntry(oldParent, pathBase(oldPath))
-	st := b.Inner.Rename(ctx, oldPath, newPath)
+	st := b.Inner.Rename(ctx, oldPath, newPath, flags)
 	if st != proto.FsError_FS_OK {
 		b.dir.invalidate(oldParent) // the op may have run server-side (see mutationFailed)
 		b.dir.invalidate(newParent)
 		return st
+	}
+	if flags == backend.RenameExchange {
+		// Both names still exist, each now naming the other's file: drop
+		// everything cached under either (no in-place listing edit, no
+		// negative entry — neither name disappeared).
+		b.invalidateSubtree(oldPath)
+		b.invalidateSubtree(newPath)
+		b.dir.invalidate(oldParent)
+		b.dir.invalidate(newParent)
+		b.open.Exchange(oldPath, newPath)
+		b.attr.invalidate(oldParent)
+		b.attr.invalidate(newParent)
+		return proto.FsError_FS_OK
 	}
 	untouched := b.attr.current(oldPath, tok)
 	// Edit the parents' listings BEFORE the subtree invalidations below: those

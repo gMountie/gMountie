@@ -112,6 +112,51 @@ func (r *RpcServerImpl) statAttrsAndEmit(ctx context.Context, fs pathfs.FileSyst
 // oldName (their later fd-op events and arbitration must name the new path)
 // and emits the rename event for oldName→newName with the new path's fresh
 // version.
+// renameat2(2) flags accepted on the wire (Linux values).
+const (
+	renameNoReplace = 1 // RENAME_NOREPLACE
+	renameExchange  = 2 // RENAME_EXCHANGE
+)
+
+// exchangeSentinel is a path no client can name (NUL is not a valid path
+// byte): the open-file table swaps two names through it.
+const exchangeSentinel = "\x00exchange"
+
+// renameFlagsEmit applies a flagged rename (#262). NOREPLACE behaves like a
+// rename when it succeeds. EXCHANGE swaps the two names: open files and both
+// names' events are swapped/emitted both ways so every client drops both.
+// Unknown or combined flags are refused with EINVAL — never silently run as
+// an overwriting rename.
+func (r *RpcServerImpl) renameFlagsEmit(ctx context.Context, fs pathfs.FileSystem, volume string, op PathOp, fctx *fuse.Context) fuse.Status {
+	if op.Flags != renameNoReplace && op.Flags != renameExchange {
+		return fuse.EINVAL
+	}
+	rf, ok := fs.(serverio.RenameFlagger)
+	if !ok {
+		return fuse.EINVAL
+	}
+	if op.Flags == renameNoReplace {
+		return r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() fuse.Status {
+			return rf.RenameFlags(op.OldName, op.NewName, op.Flags, fctx)
+		})
+	}
+	s := rf.RenameFlags(op.OldName, op.NewName, op.Flags, fctx)
+	if s != fuse.OK {
+		return s
+	}
+	if r.sessions != nil {
+		r.sessions.RenameOpenFiles(volume, op.OldName, exchangeSentinel)
+		r.sessions.RenameOpenFiles(volume, op.NewName, op.OldName)
+		r.sessions.RenameOpenFiles(volume, exchangeSentinel, op.NewName)
+	}
+	if r.bus.HasSubscribers(volume) {
+		sid := sessionIDFromContext(ctx)
+		r.bus.EmitRename(volume, op.OldName, op.NewName, versionAfter(ctx, fs, op.NewName, op.Caller), sid)
+		r.bus.EmitRename(volume, op.NewName, op.OldName, versionAfter(ctx, fs, op.OldName, op.Caller), sid)
+	}
+	return fuse.OK
+}
+
 func (r *RpcServerImpl) renameEmit(ctx context.Context, fs pathfs.FileSystem, volume, oldName, newName string, caller *proto.Caller, op func() fuse.Status) fuse.Status {
 	s := op()
 	if s == fuse.OK && r.sessions != nil {

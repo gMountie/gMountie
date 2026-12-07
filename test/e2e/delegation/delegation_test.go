@@ -80,7 +80,7 @@ func (cs *clientStack) MkdirFresh(ctx context.Context, parent string) (proto.FsE
 
 // Rename issues a Rename via the layered backend.
 func (cs *clientStack) Rename(ctx context.Context, old, newp string) proto.FsError {
-	return cs.be.Rename(ctx, old, newp)
+	return cs.be.Rename(ctx, old, newp, 0)
 }
 
 // WriteAndFlushInto opens path for writing, writes data, then flushes —

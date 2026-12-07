@@ -607,8 +607,8 @@ func (s *CachedBackendTestSuite) TestRenameInvalidatesBothPaths() {
 	s.b.data.put("/a", 0, []byte("aa"))
 	s.b.data.put("/b", 0, []byte("bb"))
 	s.b.dir.put("", []backend.DirEntry{})
-	s.inner.EXPECT().Rename(mock.Anything, "/a", "/b").Return(proto.FsError_FS_OK).Once()
-	st := s.b.Rename(context.Background(), "/a", "/b")
+	s.inner.EXPECT().Rename(mock.Anything, "/a", "/b", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	st := s.b.Rename(context.Background(), "/a", "/b", 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	// /a now negative-cached.
 	_, hitA, posA := s.b.attr.get("/a")
@@ -630,8 +630,8 @@ func (s *CachedBackendTestSuite) TestRenameInvalidatesOldParentAttr() {
 	// Rename from "src/a" to "src/b" (same parent): old-parent attr must be
 	// invalidated because the rename changes the parent directory's mtime.
 	s.b.attr.putPositive("src", &backend.Attr{Ino: 10})
-	s.inner.EXPECT().Rename(mock.Anything, "src/a", "src/b").Return(proto.FsError_FS_OK).Once()
-	st := s.b.Rename(context.Background(), "src/a", "src/b")
+	s.inner.EXPECT().Rename(mock.Anything, "src/a", "src/b", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	st := s.b.Rename(context.Background(), "src/a", "src/b", 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	_, oldParentHit, _ := s.b.attr.get("src")
 	s.Assert().False(oldParentHit, "old parent attr must be invalidated on Rename")
@@ -640,8 +640,8 @@ func (s *CachedBackendTestSuite) TestRenameInvalidatesOldParentAttr() {
 func (s *CachedBackendTestSuite) TestRenameInvalidatesNewParentAttr() {
 	// Rename across directories: new-parent attr must also be invalidated.
 	s.b.attr.putPositive("dst", &backend.Attr{Ino: 20})
-	s.inner.EXPECT().Rename(mock.Anything, "src/a", "dst/a").Return(proto.FsError_FS_OK).Once()
-	st := s.b.Rename(context.Background(), "src/a", "dst/a")
+	s.inner.EXPECT().Rename(mock.Anything, "src/a", "dst/a", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	st := s.b.Rename(context.Background(), "src/a", "dst/a", 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	_, newParentHit, _ := s.b.attr.get("dst")
 	s.Assert().False(newParentHit, "new parent attr must be invalidated on Rename")
@@ -1166,8 +1166,8 @@ func (s *CachedBackendTestSuite) TestRenameInvalidatesDescendantsAcrossDiskTier(
 	be.attr.st.removeKey("d/.git") // re-evict the copy the loader just promoted
 
 	// Rename the ancestor directory away (the server op succeeds).
-	inner.EXPECT().Rename(mock.Anything, "d", "trash").Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, be.Rename(context.Background(), "d", "trash"))
+	inner.EXPECT().Rename(mock.Anything, "d", "trash", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, be.Rename(context.Background(), "d", "trash", 0))
 
 	// The descendant must be gone from BOTH tiers — no phantom resurrection from
 	// disk when "d" is later recreated.
@@ -1279,8 +1279,8 @@ func (s *CachedBackendTestSuite) TestAllocateCollapseInvalidatesWholeFile() {
 // write left the renamed file's cached chunks (and size) stale.
 func (s *CachedBackendTestSuite) TestWriteAfterRenameInvalidatesNewPath() {
 	h, innerH := s.openCachedHandle("/a")
-	s.inner.EXPECT().Rename(mock.Anything, "/a", "/b").Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/a", "/b"))
+	s.inner.EXPECT().Rename(mock.Anything, "/a", "/b", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/a", "/b", 0))
 	s.Equal("/b", h.Path())
 
 	s.b.data.put("/b", 0, []byte("OLD!"))
@@ -1485,8 +1485,8 @@ func (s *CachedBackendTestSuite) TestRmdirRemovesFromParentListing() {
 
 func (s *CachedBackendTestSuite) TestRenameSameParentMovesEntry() {
 	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 5, Mode: 0o100644}})
-	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b").Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b"))
+	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b", 0))
 	listing, hit := s.b.dir.get("/d")
 	s.Require().True(hit)
 	s.Assert().Equal([]backend.DirEntry{{Name: "b", Ino: 5, Mode: 0o100644}}, listing)
@@ -1494,8 +1494,8 @@ func (s *CachedBackendTestSuite) TestRenameSameParentMovesEntry() {
 
 func (s *CachedBackendTestSuite) TestRenameOverwriteReplacesTargetEntry() {
 	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 5}, {Name: "b", Ino: 6}})
-	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b").Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b"))
+	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b", 0))
 	listing, hit := s.b.dir.get("/d")
 	s.Require().True(hit)
 	s.Assert().Equal([]backend.DirEntry{{Name: "b", Ino: 5}}, listing)
@@ -1504,8 +1504,8 @@ func (s *CachedBackendTestSuite) TestRenameOverwriteReplacesTargetEntry() {
 func (s *CachedBackendTestSuite) TestRenameAcrossParentsMovesEntry() {
 	s.b.dir.put("/x", []backend.DirEntry{{Name: "a", Ino: 5}})
 	s.b.dir.put("/y", []backend.DirEntry{})
-	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a").Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a"))
+	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a", 0))
 	x, xHit := s.b.dir.get("/x")
 	s.Require().True(xHit)
 	s.Assert().Empty(x)
@@ -1516,8 +1516,8 @@ func (s *CachedBackendTestSuite) TestRenameAcrossParentsMovesEntry() {
 
 func (s *CachedBackendTestSuite) TestRenameUnknownSourceInvalidatesNewParent() {
 	s.b.dir.put("/y", []backend.DirEntry{})
-	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a").Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a"))
+	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a", 0))
 	_, yHit := s.b.dir.get("/y")
 	s.Assert().False(yHit)
 }

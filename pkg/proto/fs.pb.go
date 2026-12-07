@@ -2493,14 +2493,17 @@ func (x *RmdirReply) GetGrant() *DelegationGrant {
 }
 
 type RenameRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Volume        string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
-	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller,proto3" json:"caller,omitempty"`
-	OldName       string                 `protobuf:"bytes,3,opt,name=old_name,json=oldName,proto3" json:"old_name,omitempty"`
-	NewName       string                 `protobuf:"bytes,4,opt,name=new_name,json=newName,proto3" json:"new_name,omitempty"`
-	RequestId     string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	SessionId     string                 `protobuf:"bytes,6,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Delegation    *DelegationRequest     `protobuf:"bytes,7,opt,name=delegation,proto3" json:"delegation,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Volume     string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
+	Caller     *Caller                `protobuf:"bytes,2,opt,name=caller,proto3" json:"caller,omitempty"`
+	OldName    string                 `protobuf:"bytes,3,opt,name=old_name,json=oldName,proto3" json:"old_name,omitempty"`
+	NewName    string                 `protobuf:"bytes,4,opt,name=new_name,json=newName,proto3" json:"new_name,omitempty"`
+	RequestId  string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	SessionId  string                 `protobuf:"bytes,6,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Delegation *DelegationRequest     `protobuf:"bytes,7,opt,name=delegation,proto3" json:"delegation,omitempty"`
+	// flags are renameat2(2) flags (Linux values): RENAME_NOREPLACE (1) and
+	// RENAME_EXCHANGE (2). Any other bit is refused with EINVAL. 0 = rename(2).
+	Flags         uint32 `protobuf:"varint,8,opt,name=flags,proto3" json:"flags,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2582,6 +2585,13 @@ func (x *RenameRequest) GetDelegation() *DelegationRequest {
 		return x.Delegation
 	}
 	return nil
+}
+
+func (x *RenameRequest) GetFlags() uint32 {
+	if x != nil {
+		return x.Flags
+	}
+	return 0
 }
 
 type RenameReply struct {
@@ -4128,7 +4138,7 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\n" +
 	"RmdirReply\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12/\n" +
-	"\x05grant\x18\x02 \x01(\v2\x19.gmountie.DelegationGrantR\x05grant\"\x82\x02\n" +
+	"\x05grant\x18\x02 \x01(\v2\x19.gmountie.DelegationGrantR\x05grant\"\x98\x02\n" +
 	"\rRenameRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
 	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x19\n" +
@@ -4140,7 +4150,8 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"session_id\x18\x06 \x01(\tR\tsessionId\x12;\n" +
 	"\n" +
 	"delegation\x18\a \x01(\v2\x1b.gmountie.DelegationRequestR\n" +
-	"delegation\"i\n" +
+	"delegation\x12\x14\n" +
+	"\x05flags\x18\b \x01(\rR\x05flags\"i\n" +
 	"\vRenameReply\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12/\n" +
 	"\x05grant\x18\x02 \x01(\v2\x19.gmountie.DelegationGrantR\x05grant\"\x82\x02\n" +

@@ -428,6 +428,26 @@ func (c *ConfinedLoopbackFileSystem) Rename(oldName, newName string, _ *fuse.Con
 	return fuse.OK
 }
 
+// RenameFlags is Rename with renameat2(2) flags: RENAME_NOREPLACE (atomic
+// "fail if the target exists") and RENAME_EXCHANGE (atomically swap the two
+// names). Same confinement as Rename: both parents resolve beneath the root.
+func (c *ConfinedLoopbackFileSystem) RenameFlags(oldName, newName string, flags uint32, _ *fuse.Context) fuse.Status {
+	oldParent, oldLeaf, err := c.confinedResolve(oldName)
+	if err != nil {
+		return errnoToStatus(err)
+	}
+	defer func() { _ = unix.Close(oldParent) }()
+	newParent, newLeaf, err := c.confinedResolve(newName)
+	if err != nil {
+		return errnoToStatus(err)
+	}
+	defer func() { _ = unix.Close(newParent) }()
+	if err := unix.Renameat2(oldParent, oldLeaf, newParent, newLeaf, uint(flags)); err != nil {
+		return errnoToStatus(err)
+	}
+	return fuse.OK
+}
+
 // Symlink creates a symlink at linkName pointing at value. The value string is
 // stored verbatim — confinement enforcement happens at resolve time (any
 // traversal through the link goes through resolveBeneath, which has

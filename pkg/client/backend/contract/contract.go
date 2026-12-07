@@ -149,13 +149,39 @@ func RunBackendContract(t *testing.T, name string, newBackend func() backend.Fil
 		require.Equal(t, proto.FsError_FS_OK, st)
 		require.Equal(t, proto.FsError_FS_OK, b.Release(ctx, fh))
 
-		require.Equal(t, proto.FsError_FS_OK, b.Rename(ctx, "ren-old.txt", "ren-new.txt"))
+		require.Equal(t, proto.FsError_FS_OK, b.Rename(ctx, "ren-old.txt", "ren-new.txt", 0))
 
 		_, st = b.Stat(ctx, "ren-old.txt")
 		assert.Equal(t, proto.FsError_FS_ENOENT, st, "old path gone after rename")
 		a, st := b.Stat(ctx, "ren-new.txt")
 		require.Equal(t, proto.FsError_FS_OK, st, "new path present after rename")
 		assert.Equal(t, uint64(len(payload)), a.Size, "contents survive rename")
+	})
+
+	t.Run(name+"/RenameFlags", func(t *testing.T) {
+		mk := func(p, data string) {
+			fh, _, st := b.Create(ctx, "", p, uint32(0), 0o644)
+			require.Equal(t, proto.FsError_FS_OK, st)
+			_, st = b.Write(ctx, fh, 0, []byte(data))
+			require.Equal(t, proto.FsError_FS_OK, st)
+			require.Equal(t, proto.FsError_FS_OK, b.Release(ctx, fh))
+		}
+		size := func(p string) uint64 {
+			a, st := b.Stat(ctx, p)
+			require.Equal(t, proto.FsError_FS_OK, st, p)
+			return a.Size
+		}
+		mk("xa.txt", "A")
+		mk("xb.txt", "BB")
+		require.Equal(t, proto.FsError_FS_OK, b.Rename(ctx, "xa.txt", "xb.txt", backend.RenameExchange), "exchange")
+		assert.Equal(t, uint64(2), size("xa.txt"), "exchange swaps: xa now holds xb's data")
+		assert.Equal(t, uint64(1), size("xb.txt"))
+		assert.Equal(t, proto.FsError_FS_EEXIST, b.Rename(ctx, "xa.txt", "xb.txt", backend.RenameNoReplace), "noreplace onto existing")
+		assert.Equal(t, uint64(1), size("xb.txt"), "noreplace left the target intact")
+		require.Equal(t, proto.FsError_FS_OK, b.Rename(ctx, "xa.txt", "xc.txt", backend.RenameNoReplace), "noreplace to a fresh name")
+		assert.Equal(t, uint64(2), size("xc.txt"))
+		assert.Equal(t, proto.FsError_FS_EINVAL, b.Rename(ctx, "xb.txt", "xc.txt", 4), "unsupported flag (RENAME_WHITEOUT)")
+		assert.Equal(t, uint64(1), size("xb.txt"), "a refused flag changes nothing")
 	})
 
 	t.Run(name+"/UnlinkRemoves", func(t *testing.T) {

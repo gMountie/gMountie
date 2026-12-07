@@ -69,6 +69,7 @@ type PathOp struct {
 	Path    string
 	OldName string // rename only
 	NewName string // rename only
+	Flags   uint32 // rename only: renameat2 flags (RENAME_NOREPLACE / RENAME_EXCHANGE)
 
 	Mode   uint32 // Mkdir
 	Target string // Symlink: link target
@@ -141,6 +142,9 @@ func (r *RpcServerImpl) applyPathOp(
 		return PathOpResult{Status: s}
 
 	case opRename:
+		if op.Flags != 0 {
+			return PathOpResult{Status: r.renameFlagsEmit(ctx, fs, volume, op, fctx)}
+		}
 		s := r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() fuse.Status {
 			return fs.Rename(op.OldName, op.NewName, fctx)
 		})

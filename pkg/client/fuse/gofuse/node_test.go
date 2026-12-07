@@ -439,7 +439,7 @@ func (s *NodeAdapterTestSuite) TestRootUnlink() {
 // --- Rename ---
 
 func (s *NodeAdapterTestSuite) TestRootRename_RootToRoot() {
-	s.backend.EXPECT().Rename(mock.Anything, "a.txt", "b.txt").Return(proto.FsError_FS_OK)
+	s.backend.EXPECT().Rename(mock.Anything, "a.txt", "b.txt", uint32(0)).Return(proto.FsError_FS_OK)
 	errno := rootAs[fs.NodeRenamer](s).Rename(context.Background(), "a.txt", s.root, "b.txt", 0)
 	s.Assert().Equal(syscall.Errno(0), errno)
 }
@@ -448,7 +448,7 @@ func (s *NodeAdapterTestSuite) TestRootRename_RootToNode() {
 	// Look up a child to get a real gMountieNode InodeEmbedder, then
 	// rename root/"a.txt" -> sub/"b.txt" and verify the path computed.
 	sub := s.childNode("sub", 5)
-	s.backend.EXPECT().Rename(mock.Anything, "a.txt", "sub/b.txt").Return(proto.FsError_FS_OK)
+	s.backend.EXPECT().Rename(mock.Anything, "a.txt", "sub/b.txt", uint32(0)).Return(proto.FsError_FS_OK)
 	errno := rootAs[fs.NodeRenamer](s).Rename(context.Background(), "a.txt", sub, "b.txt", 0)
 	s.Assert().Equal(syscall.Errno(0), errno)
 }

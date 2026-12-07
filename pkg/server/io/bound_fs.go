@@ -384,6 +384,24 @@ func (r *resolverBoundFS) Rename(oldName string, newName string, context *fuse.C
 	return st
 }
 
+// RenameFlagger is implemented by filesystems that support renameat2 flags.
+type RenameFlagger interface {
+	RenameFlags(oldName, newName string, flags uint32, context *fuse.Context) fuse.Status
+}
+
+// RenameFlags implements RenameFlagger under the bound identity.
+func (r *resolverBoundFS) RenameFlags(oldName, newName string, flags uint32, context *fuse.Context) fuse.Status {
+	rf, ok := r.FileSystem.(RenameFlagger)
+	if !ok {
+		return fuse.EINVAL
+	}
+	var st fuse.Status
+	if rs := r.runAs(func(*Identity) { st = rf.RenameFlags(oldName, newName, flags, context) }); !rs.Ok() {
+		return rs
+	}
+	return st
+}
+
 func (r *resolverBoundFS) Rmdir(name string, context *fuse.Context) fuse.Status {
 	var st fuse.Status
 	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Rmdir(name, context) }); !rs.Ok() {

@@ -145,10 +145,10 @@ func (s *StalenessSuite) TestRenameOverClearsDiskChunks() {
 	s.Require().NoError(err)
 	s.Require().True(ok, "precondition: chunk persisted")
 
-	s.inner.EXPECT().Rename(mock.Anything, "tmp", "a").Return(proto.FsError_FS_OK).Once()
-	s.inner.EXPECT().Rename(mock.Anything, "d", "e").Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, be.Rename(context.Background(), "tmp", "a"))
-	s.Require().Equal(proto.FsError_FS_OK, be.Rename(context.Background(), "d", "e"))
+	s.inner.EXPECT().Rename(mock.Anything, "tmp", "a", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.inner.EXPECT().Rename(mock.Anything, "d", "e", uint32(0)).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, be.Rename(context.Background(), "tmp", "a", 0))
+	s.Require().Equal(proto.FsError_FS_OK, be.Rename(context.Background(), "d", "e", 0))
 
 	_, ok, err = p.GetChunkRef("a", 0)
 	s.Require().NoError(err)

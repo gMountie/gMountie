@@ -333,6 +333,9 @@ message RenameRequest {
   string request_id = 5;
   string session_id = 6;
   DelegationRequest delegation = 7;
+  // flags are renameat2(2) flags (Linux values): RENAME_NOREPLACE (1) and
+  // RENAME_EXCHANGE (2). Any other bit is refused with EINVAL. 0 = rename(2).
+  uint32 flags = 8;
 }
 
 message RenameReply {

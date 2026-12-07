@@ -113,8 +113,8 @@ func (p *PassthroughBackend) Rmdir(ctx context.Context, path string) proto.FsErr
 func (p *PassthroughBackend) Unlink(ctx context.Context, path string) proto.FsError {
 	return p.Inner.Unlink(ctx, path)
 }
-func (p *PassthroughBackend) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
-	return p.Inner.Rename(ctx, oldPath, newPath)
+func (p *PassthroughBackend) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
+	return p.Inner.Rename(ctx, oldPath, newPath, flags)
 }
 func (p *PassthroughBackend) Readlink(ctx context.Context, path string) (string, proto.FsError) {
 	return p.Inner.Readlink(ctx, path)
