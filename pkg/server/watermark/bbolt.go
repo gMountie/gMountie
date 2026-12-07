@@ -1,6 +1,8 @@
 package watermark
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"time"
 
@@ -124,13 +126,26 @@ func (s *bboltStore) RevokeGen(k Key, gen uint64) error {
 
 // NextGen atomically increments GenHi for k and returns the new value.
 // The update is committed durably before return.  gen=0 is never returned
-// (GenHi starts at 0; first call returns 1).
+// (the first call for a key returns a random base + 1, see randomGenBase).
 func (s *bboltStore) NextGen(k Key) (uint64, error) {
 	var next uint64
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		r, err := getRecord(tx, k)
 		if err != nil {
 			return err
+		}
+		if r.GenHi == 0 {
+			// First gen of this key: start from a random base, so gens are
+			// unique across servers, not just within one. A WAL identity
+			// (same client cache dir) that meets a second server would
+			// otherwise collide on gen 1, and that server's Apply — which
+			// only accepts gens it holds for the identity — would take
+			// the first server's pending ops as its own.
+			base, err := randomGenBase()
+			if err != nil {
+				return err
+			}
+			r.GenHi = base
 		}
 		r.GenHi++
 		next = r.GenHi
@@ -176,4 +191,14 @@ func (s *bboltStore) LoadGrants() ([]Grant, error) {
 // Close closes the underlying bbolt database.
 func (s *bboltStore) Close() error {
 	return errors.Wrap(s.db.Close(), "close watermark bbolt")
+}
+
+// randomGenBase returns a random starting point for a key's gens: below 2^62,
+// so gens stay exact through JSON (watermark records) and never wrap.
+func randomGenBase() (uint64, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 0, errors.Wrap(err, "random gen base")
+	}
+	return binary.BigEndian.Uint64(b[:]) >> 2, nil
 }
