@@ -2,7 +2,7 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
-## [v0.34.0-alpha.5] — 2026-12-07
+## [v0.35.0-alpha.0] — 2026-12-07
 
 **Breaking — upgrade the client and the server together.** New RPCs (fd-based `FGetAttr`/`FSetAttr`, rename flags) mean an older client or server can't use the fixes below. On macOS, **FUSE-T is no longer supported**: install [macFUSE](https://macfuse.io). The `fuse.provider` and `fuse.fuset_backend` config keys are removed, and a client config that still sets either one fails to load — delete those lines.
 
