@@ -503,8 +503,8 @@ func (s *CachedBackendTestSuite) TestMkdirPrimesAttrCacheFromReply() {
 	s.Assert().Equal(uint64(21), cached.Ino)
 }
 
-// TestSymlinkBumpsParentAndPrimes: #158 — the parent listing is invalidated (a
-// new dirent) but the parent attr is refreshed in place (symlink create doesn't
+// TestSymlinkBumpsParentAndPrimes: #158 — the parent listing gains the link in
+// place (dir-completeness) and the parent attr is refreshed in place (symlink create doesn't
 // change parent nlink), and the reply attrs prime the link's attr entry — a
 // follow-up Stat is a zero-RPC hit (absence proof via the strict mock).
 func (s *CachedBackendTestSuite) TestSymlinkBumpsParentAndPrimes() {
@@ -519,8 +519,9 @@ func (s *CachedBackendTestSuite) TestSymlinkBumpsParentAndPrimes() {
 	pa, parentHit, _ := s.b.attr.get("/d")
 	s.Require().True(parentHit) // parent attr kept (bumped, not evicted)
 	s.Assert().Greater(pa.Mtime, uint64(1000))
-	_, dirHit := s.b.dir.get("/d")
-	s.Assert().False(dirHit) // parent listing invalidated
+	listing, dirHit := s.b.dir.get("/d")
+	s.Require().True(dirHit) // parent listing edited in place, not dropped
+	s.Assert().Equal([]backend.DirEntry{{Name: "lnk", Ino: 31, Mode: 0o120777}}, listing)
 
 	cached, st2 := s.b.Stat(context.Background(), "/d/lnk")
 	s.Require().Equal(proto.FsError_FS_OK, st2)
@@ -553,9 +554,10 @@ func (s *CachedBackendTestSuite) TestRmdirInvalidatesAndNegativesPath() {
 	// Own dir listing dropped.
 	_, dirHit := s.b.dir.get("/d")
 	s.Assert().False(dirHit)
-	// Parent listing dropped.
-	_, parentDirHit := s.b.dir.get("")
-	s.Assert().False(parentDirHit)
+	// Parent listing edited in place: d removed.
+	parentListing, parentDirHit := s.b.dir.get("")
+	s.Require().True(parentDirHit)
+	s.Assert().Empty(parentListing)
 }
 
 func (s *CachedBackendTestSuite) TestRmdirInvalidatesParentAttr() {
@@ -582,9 +584,10 @@ func (s *CachedBackendTestSuite) TestUnlinkInvalidatesAndNegativesPath() {
 	s.Assert().False(pos)
 	// Data dropped.
 	s.Assert().Nil(s.b.data.get("/f", 0))
-	// Parent listing invalidated.
-	_, dirHit := s.b.dir.get("")
-	s.Assert().False(dirHit)
+	// Parent listing edited in place: f removed.
+	listing, dirHit := s.b.dir.get("")
+	s.Require().True(dirHit)
+	s.Assert().Empty(listing)
 }
 
 func (s *CachedBackendTestSuite) TestUnlinkInvalidatesParentAttr() {
@@ -617,7 +620,8 @@ func (s *CachedBackendTestSuite) TestRenameInvalidatesBothPaths() {
 	// Data on both dropped.
 	s.Assert().Nil(s.b.data.get("/a", 0))
 	s.Assert().Nil(s.b.data.get("/b", 0))
-	// Parent dir invalidated.
+	// Source /a not in the cached parent listing: its Ino/Mode are unknown, so
+	// the listing can't gain /b and is dropped.
 	_, dirHit := s.b.dir.get("")
 	s.Assert().False(dirHit)
 }
@@ -1326,4 +1330,290 @@ func (s *CachedBackendTestSuite) TestStaleRemoteDeleteDoesNotHideNewerLocalCreat
 	got, st := s.b.Stat(context.Background(), "a/d")
 	s.Require().Equal(proto.FsError_FS_OK, st, "a stale delete must not hide the newer local create")
 	s.Equal(uint64(31), got.Ino)
+}
+
+// --- dir-completeness: absent names answered from complete listings ---
+
+func (s *CachedBackendTestSuite) TestLookupAbsentInListingIsLocalENOENT() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 1}})
+	// No inner Lookup expectation: the strict mock proves there is no RPC.
+	a, st := s.b.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+	s.Assert().Nil(a)
+}
+
+func (s *CachedBackendTestSuite) TestLookupPresentNameEvictedAttrGoesToServer() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 1}})
+	s.inner.EXPECT().Lookup(mock.Anything, "/d", "a").Return(&backend.Attr{Ino: 1}, proto.FsError_FS_OK).Once()
+	a, st := s.b.Lookup(context.Background(), "/d", "a")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Assert().Equal(uint64(1), a.Ino)
+}
+
+func (s *CachedBackendTestSuite) TestLookupNoListingGoesToServer() {
+	s.inner.EXPECT().Lookup(mock.Anything, "/d", "zz").Return(nil, proto.FsError_FS_ENOENT).Once()
+	_, st := s.b.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestLookupUntrustedListingGoesToServer() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "a"}}, 0)
+	inner.EXPECT().Lookup(mock.Anything, "/d", "zz").Return(nil, proto.FsError_FS_ENOENT).Once()
+	_, st := be.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestLookupDelegatedParentLocalENOENT() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	o := newFakeOracle()
+	o.delegated["/d"] = true
+	be.oracle = o
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "a"}}, 0)
+	_, st := be.Lookup(context.Background(), "/d", "zz")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+// --- dir-completeness: additive mutations keep the parent listing ---
+
+func (s *CachedBackendTestSuite) createReturning(parent, name string, a *backend.Attr) {
+	innerH := iomocks.NewMockFileHandle(s.T())
+	innerH.EXPECT().Unwrap().Return(innerH).Maybe()
+	s.inner.EXPECT().Create(mock.Anything, parent, name, mock.Anything, mock.Anything).
+		Return(innerH, a, proto.FsError_FS_OK).Once()
+}
+
+func (s *CachedBackendTestSuite) TestCreateAddsToParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	s.createReturning("/d", "f", &backend.Attr{Ino: 9, Mode: 0o100644})
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "f", Ino: 9, Mode: 0o100644}}, listing)
+	// The next new name in the same dir is still answered locally.
+	_, st = s.b.Lookup(context.Background(), "/d", "g")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestCreateNilAttrsInvalidatesParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	s.createReturning("/d", "f", nil)
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit := s.b.dir.get("/d")
+	s.Assert().False(hit)
+}
+
+func (s *CachedBackendTestSuite) TestCreateEditRefusedAfterRemoteInvalidate() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	innerH := iomocks.NewMockFileHandle(s.T())
+	innerH.EXPECT().Unwrap().Return(innerH).Maybe()
+	s.inner.EXPECT().Create(mock.Anything, "/d", "f", mock.Anything, mock.Anything).
+		Run(func(context.Context, string, string, uint32, uint32) {
+			s.b.dir.invalidate("/d")                // a push event lands mid-RPC
+			s.b.dir.put("/d", []backend.DirEntry{}) // and a refetch re-caches
+		}).
+		Return(innerH, &backend.Attr{Ino: 9, Mode: 0o100644}, proto.FsError_FS_OK).Once()
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	listing, _ := s.b.dir.get("/d")
+	s.Assert().NotContains(names(listing), "f", "an invalidated listing must not be edited")
+}
+
+func (s *CachedBackendTestSuite) TestMkdirSeedsEmptyListing() {
+	epoch := s.b.validity.currentEpoch()
+	s.inner.EXPECT().Mkdir(mock.Anything, "/d/sub", mock.Anything).
+		Return(&backend.Attr{Ino: 5, Mode: 0o40755}, proto.FsError_FS_OK).Once()
+	_, st := s.b.Mkdir(context.Background(), "/d/sub", 0o755)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	listing, hit, stamp := s.b.dir.lookup("/d/sub")
+	s.Require().True(hit)
+	s.Assert().Empty(listing)
+	s.Assert().Equal(epoch, stamp)
+	_, st = s.b.Lookup(context.Background(), "/d/sub", "x")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestMkdirEmptyListingRefusedAfterInvalidate() {
+	s.inner.EXPECT().Mkdir(mock.Anything, "/d/sub", mock.Anything).
+		Run(func(context.Context, string, uint32) { s.b.dir.invalidate("/d/sub") }).
+		Return(&backend.Attr{Ino: 5, Mode: 0o40755}, proto.FsError_FS_OK).Once()
+	_, st := s.b.Mkdir(context.Background(), "/d/sub", 0o755)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit := s.b.dir.get("/d/sub")
+	s.Assert().False(hit)
+}
+
+func (s *CachedBackendTestSuite) TestMkdirAddsToParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	s.inner.EXPECT().Mkdir(mock.Anything, "/d/sub", mock.Anything).
+		Return(&backend.Attr{Ino: 5, Mode: 0o40755}, proto.FsError_FS_OK).Once()
+	_, st := s.b.Mkdir(context.Background(), "/d/sub", 0o755)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "sub", Ino: 5, Mode: 0o40755}}, listing)
+}
+
+// --- dir-completeness: removals and renames keep listings ---
+
+func (s *CachedBackendTestSuite) TestUnlinkRemovesFromParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 1}, {Name: "b", Ino: 2}})
+	s.inner.EXPECT().Unlink(mock.Anything, "/d/a").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Unlink(context.Background(), "/d/a"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]string{"b"}, names(listing))
+	_, st := s.b.Lookup(context.Background(), "/d", "a")
+	s.Assert().Equal(proto.FsError_FS_ENOENT, st)
+}
+
+func (s *CachedBackendTestSuite) TestRmdirRemovesFromParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "s", Ino: 3}})
+	s.b.dir.put("/d/s", []backend.DirEntry{})
+	s.inner.EXPECT().Rmdir(mock.Anything, "/d/s").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rmdir(context.Background(), "/d/s"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Empty(listing)
+	_, ownHit := s.b.dir.get("/d/s")
+	s.Assert().False(ownHit)
+}
+
+func (s *CachedBackendTestSuite) TestRenameSameParentMovesEntry() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 5, Mode: 0o100644}})
+	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "b", Ino: 5, Mode: 0o100644}}, listing)
+}
+
+func (s *CachedBackendTestSuite) TestRenameOverwriteReplacesTargetEntry() {
+	s.b.dir.put("/d", []backend.DirEntry{{Name: "a", Ino: 5}, {Name: "b", Ino: 6}})
+	s.inner.EXPECT().Rename(mock.Anything, "/d/a", "/d/b").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/d/a", "/d/b"))
+	listing, hit := s.b.dir.get("/d")
+	s.Require().True(hit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "b", Ino: 5}}, listing)
+}
+
+func (s *CachedBackendTestSuite) TestRenameAcrossParentsMovesEntry() {
+	s.b.dir.put("/x", []backend.DirEntry{{Name: "a", Ino: 5}})
+	s.b.dir.put("/y", []backend.DirEntry{})
+	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a"))
+	x, xHit := s.b.dir.get("/x")
+	s.Require().True(xHit)
+	s.Assert().Empty(x)
+	y, yHit := s.b.dir.get("/y")
+	s.Require().True(yHit)
+	s.Assert().Equal([]backend.DirEntry{{Name: "a", Ino: 5}}, y)
+}
+
+func (s *CachedBackendTestSuite) TestRenameUnknownSourceInvalidatesNewParent() {
+	s.b.dir.put("/y", []backend.DirEntry{})
+	s.inner.EXPECT().Rename(mock.Anything, "/x/a", "/y/a").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Rename(context.Background(), "/x/a", "/y/a"))
+	_, yHit := s.b.dir.get("/y")
+	s.Assert().False(yHit)
+}
+
+// TestListDirAfterLocalEditFetchesFromServer: a listing kept complete by a
+// local edit still answers absent-name lookups, but ListDir refetches it —
+// only a server listing carries the per-entry attrs + xattr names that make
+// the follow-up `ls -la` (per-file listxattr) free.
+func (s *CachedBackendTestSuite) TestListDirAfterLocalEditFetchesFromServer() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	s.createReturning("/d", "f", &backend.Attr{Ino: 9, Mode: 0o100644})
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	_, st = s.b.Lookup(context.Background(), "/d", "g") // still local
+	s.Require().Equal(proto.FsError_FS_ENOENT, st)
+
+	fetched := []backend.DirEntryPlus{{DirEntry: backend.DirEntry{Name: "f", Ino: 9}}}
+	s.inner.EXPECT().ListDir(mock.Anything, "/d").Return(fetched, proto.FsError_FS_OK).Once()
+	got, st := s.b.ListDir(context.Background(), "/d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Assert().Len(got, 1)
+	// The refetched listing is a plain server listing: served from cache now.
+	_, st = s.b.ListDir(context.Background(), "/d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+}
+
+// TestListDirOfFreshMkdirFetchesFromServer: the known-empty listing Mkdir
+// seeds is likewise local-only for ListDir.
+func (s *CachedBackendTestSuite) TestListDirOfFreshMkdirFetchesFromServer() {
+	s.inner.EXPECT().Mkdir(mock.Anything, "/d/sub", mock.Anything).
+		Return(&backend.Attr{Ino: 5, Mode: 0o40755}, proto.FsError_FS_OK).Once()
+	_, st := s.b.Mkdir(context.Background(), "/d/sub", 0o755)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.inner.EXPECT().ListDir(mock.Anything, "/d/sub").Return(nil, proto.FsError_FS_OK).Once()
+	_, st = s.b.ListDir(context.Background(), "/d/sub")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+}
+
+// --- dir-completeness: review fixes ---
+
+// TestUnlinkUntrustedListingDropped: an edit never keeps an untrusted listing
+// alive — a later revalidation could re-trust it against a newer dir attr.
+func (s *CachedBackendTestSuite) TestUnlinkUntrustedListingDropped() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "w"}}, 0)
+	inner.EXPECT().Unlink(mock.Anything, "/d/w").Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, be.Unlink(context.Background(), "/d/w"))
+	_, hit := be.dir.get("/d")
+	s.Assert().False(hit)
+}
+
+// TestRevalidateDoesNotRetrustListingFromOtherEpoch: a dir attr and listing
+// fetched in different epochs may disagree (an event lost between them), so
+// an unchanged attr must not re-trust the listing.
+func (s *CachedBackendTestSuite) TestRevalidateDoesNotRetrustListingFromOtherEpoch() {
+	inner := iomocks.NewMockFileSystemBackend(s.T())
+	be := newUnverifiedBackend(s.T(), inner)
+	stale := be.validity.currentEpoch() - 2
+	other := be.validity.currentEpoch() - 1
+	be.dir.putAt("/d", []backend.DirEntry{{Name: "w"}}, stale)
+	be.attr.putPositiveIf("/d", &backend.Attr{Ino: 1, Version: 2}, other, be.attr.token("/d"))
+	inner.EXPECT().GetAttrIfChanged(mock.Anything, "/d", uint64(2)).Return(nil, true, proto.FsError_FS_OK).Once()
+	fresh := []backend.DirEntryPlus{{DirEntry: backend.DirEntry{Name: "w"}}, {DirEntry: backend.DirEntry{Name: "y"}}}
+	inner.EXPECT().ListDir(mock.Anything, "/d").Return(fresh, proto.FsError_FS_OK).Once()
+	got, st := be.ListDir(context.Background(), "/d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Assert().Len(got, 2)
+}
+
+// TestCreateFailureInvalidatesParentListing: a failed create may still have
+// run on the server (ambiguous retry), so the listing can't keep asserting
+// the name is absent.
+func (s *CachedBackendTestSuite) TestCreateFailureInvalidatesParentListing() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	s.inner.EXPECT().Create(mock.Anything, "/d", "f", mock.Anything, mock.Anything).
+		Return(nil, nil, proto.FsError_FS_EIO).Once()
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_EIO, st)
+	_, hit := s.b.dir.get("/d")
+	s.Assert().False(hit)
+}
+
+// TestCreateEditRefusedWhenChildTouched: something else changed d/f during the
+// create RPC (a concurrent same-name op); reply order isn't server order, so
+// the edit is refused.
+func (s *CachedBackendTestSuite) TestCreateEditRefusedWhenChildTouched() {
+	s.b.dir.put("/d", []backend.DirEntry{})
+	innerH := iomocks.NewMockFileHandle(s.T())
+	innerH.EXPECT().Unwrap().Return(innerH).Maybe()
+	s.inner.EXPECT().Create(mock.Anything, "/d", "f", mock.Anything, mock.Anything).
+		Run(func(context.Context, string, string, uint32, uint32) { s.b.attr.invalidate("/d/f") }).
+		Return(innerH, &backend.Attr{Ino: 9, Mode: 0o100644}, proto.FsError_FS_OK).Once()
+	_, _, st := s.b.Create(context.Background(), "/d", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, hit := s.b.dir.get("/d")
+	s.Assert().False(hit)
 }

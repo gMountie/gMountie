@@ -271,6 +271,12 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(path)
 	dirTok := b.dir.token(path)
+	// A listing is re-trusted by an unchanged dir attr only if both were
+	// fetched or revalidated in the same epoch: within one epoch every change
+	// event reached both, so they agree; across epochs an event may have been
+	// lost between them (the listing older than the attr it'd be judged by).
+	_, _, _, attrStamp := b.attr.lookup(path)
+	dirStamp, dirCached := b.dir.stamp(path)
 	attrs, notMod, st := b.Inner.GetAttrIfChanged(ctx, path, cachedVersion)
 	if st != proto.FsError_FS_OK && st != proto.FsError_FS_ENOENT {
 		b.rec.CacheRevalidationInc("error")
@@ -280,7 +286,11 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 		// Unchanged: the cached attr (and a listing for a dir path) is trusted
 		// for the rest of this epoch.
 		b.attr.restamp(path, epoch, tok)
-		b.dir.restamp(path, epoch, dirTok)
+		if dirCached && dirStamp == attrStamp {
+			b.dir.restamp(path, epoch, dirTok)
+		} else if dirCached {
+			b.dir.invalidate(path)
+		}
 		b.rec.CacheRevalidationInc("not_modified")
 		return revalidateResult{notModified: true, epoch: epoch}
 	}
@@ -376,8 +386,36 @@ func (b *cachedBackend) statFromInner(ctx context.Context, p string) (*backend.A
 func (b *cachedBackend) Lookup(ctx context.Context, parent, name string) (*backend.Attr, proto.FsError) {
 	full := joinPath(parent, name)
 	return b.cachedAttrLookup(ctx, full, func() (*backend.Attr, proto.FsError) {
+		if b.absentFromListing(parent, name) {
+			b.rec.CacheHitInc("memory", "dir_negative")
+			return nil, proto.FsError_FS_ENOENT
+		}
 		return b.lookupFromInner(ctx, parent, name, full)
 	})
+}
+
+// absentFromListing reports whether parent's cached listing is complete and
+// passes ListDir's trust gate, and has no entry called name. Unlike ListDir it
+// also serves local (edited or mkdir-seeded) listings: they are complete, just
+// not carrying the priming a server listing brings. Such a listing proves the name doesn't exist, so the kernel's
+// pre-create LOOKUP of a new name costs no RPC. A listing is complete after a
+// full ListDir or this client's own Mkdir, and local mutations keep it so by
+// editing it in place; remote events only ever drop it. No negative attr is
+// written: the listing stays the single source of truth.
+func (b *cachedBackend) absentFromListing(parent, name string) bool {
+	entries, hit, stamp := b.dir.lookup(parent)
+	if !hit {
+		return false
+	}
+	if !b.validity.trusted(stamp) && (b.oracle == nil || !b.oracle.IsDelegated(parent)) {
+		return false
+	}
+	for i := range entries {
+		if entries[i].Name == name {
+			return false
+		}
+	}
+	return true
 }
 
 // lookupFromInner fetches from inner and populates the attr cache.
@@ -395,7 +433,7 @@ func (b *cachedBackend) lookupFromInner(ctx context.Context, parent, name, full 
 }
 
 func (b *cachedBackend) ListDir(ctx context.Context, p string) ([]backend.DirEntryPlus, proto.FsError) {
-	if entries, hit, stamp := b.dir.lookup(p); hit {
+	if entries, hit, stamp := b.dir.lookupFetched(p); hit {
 		// Gate on validity: a listing fetched or revalidated this epoch is
 		// trusted; otherwise revalidate the directory's own attr. A delegated
 		// path skips revalidation for the same reason as cachedAttrLookup.
@@ -415,7 +453,7 @@ func (b *cachedBackend) ListDir(ctx context.Context, p string) ([]backend.DirEnt
 			case r.notModified:
 				// Directory attr unchanged; listing is still valid.
 				// Re-fetch from dir cache (revalidate may not have changed it).
-				if entries2, hit2 := b.dir.get(p); hit2 {
+				if entries2, hit2, _ := b.dir.lookupFetched(p); hit2 {
 					return plusFromEntries(entries2), proto.FsError_FS_OK
 				}
 				// Dir cache was evicted in the meantime; fall through to inner.
@@ -680,13 +718,15 @@ func (b *cachedBackend) Access(ctx context.Context, p string, mode uint32) proto
 func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(linkPath)
+	parent := pathParent(linkPath)
+	ptok := b.dir.editToken(parent)
 	a, st := b.Inner.Symlink(ctx, target, linkPath)
 	if st != proto.FsError_FS_OK {
+		b.dir.invalidate(parent) // the op may have run server-side (see mutationFailed)
 		return nil, st
 	}
 	untouched := b.attr.current(linkPath, tok)
-	parent := pathParent(linkPath)
-	b.dir.invalidate(parent)
+	b.addToParent(parent, ptok, pathBase(linkPath), a, untouched)
 	b.attr.bumpParentEntryAdded(parent) // #158: symlink create doesn't change parent nlink (see Create)
 	b.attr.invalidate(linkPath)
 	b.access.invalidate(linkPath)
@@ -787,12 +827,14 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 	full := joinPath(parent, name)
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(full)
+	ptok := b.dir.editToken(parent)
 	h, a, st := b.Inner.Create(ctx, parent, name, flags, mode)
 	if st != proto.FsError_FS_OK {
+		b.dir.invalidate(parent) // the op may have run server-side (see mutationFailed)
 		return nil, nil, st
 	}
 	untouched := b.attr.current(full, tok)
-	b.dir.invalidate(parent)
+	b.addToParent(parent, ptok, name, a, untouched)
 	// #158: refresh the parent's mtime/ctime instead of evicting it. Adding a
 	// regular-file entry doesn't change the parent's mode/uid/gid (what
 	// default_permissions checks) or nlink, so the cached parent stays correct
@@ -909,19 +951,25 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 
 // --- Path-level mutating ops ---
 
-// Mkdir invalidates the parent (new dirent bumps its mtime) and primes the
-// attr cache from the reply attrs (like Create); nil attrs (server stat
-// failed) just drop any negative-cached entry so the next Stat refetches.
+// Mkdir adds the new dirent to the parent's listing in place, invalidates the
+// parent attr (nlink/mtime changed), seeds an empty listing for the new dir
+// (known empty: dir-completeness), and primes the attr cache from the reply
+// attrs (like Create); nil attrs (server stat failed) just drop any
+// negative-cached entry so the next Stat refetches.
 func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(p)
+	parent := pathParent(p)
+	ptok := b.dir.editToken(parent)
+	ctok := b.dir.token(p) // a push for p/x racing the RPC must veto "empty"
 	a, st := b.Inner.Mkdir(ctx, p, mode)
 	if st != proto.FsError_FS_OK {
+		b.dir.invalidate(parent) // the op may have run server-side (see mutationFailed)
 		return nil, st
 	}
 	untouched := b.attr.current(p, tok)
-	parent := pathParent(p)
-	b.dir.invalidate(parent)
+	b.addToParent(parent, ptok, pathBase(p), a, untouched)
+	b.dir.putEmptyIf(p, epoch, ctok)
 	b.attr.invalidate(parent)
 	b.attr.invalidate(p) // drop any negative-cached entry for the just-created path
 	b.access.invalidate(p)
@@ -931,8 +979,11 @@ func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*back
 
 func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	tok := b.attr.token(p)
+	parent := pathParent(p)
+	ptok := b.dir.editToken(parent)
 	st := b.Inner.Rmdir(ctx, p)
 	if st != proto.FsError_FS_OK {
+		b.dir.invalidate(parent) // the op may have run server-side (see mutationFailed)
 		return st
 	}
 	untouched := b.attr.current(p, tok)
@@ -940,8 +991,7 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	b.access.invalidate(p)
 	b.getxattr.invalidate(p)
 	b.dir.invalidate(p)
-	parent := pathParent(p)
-	b.dir.invalidate(parent)
+	b.removeFromParent(parent, ptok, pathBase(p), untouched)
 	b.attr.invalidate(parent) // Rmdir changes the parent's mtime
 	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -949,8 +999,11 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 
 func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	tok := b.attr.token(p)
+	parent := pathParent(p)
+	ptok := b.dir.editToken(parent)
 	st := b.Inner.Unlink(ctx, p)
 	if st != proto.FsError_FS_OK {
+		b.dir.invalidate(parent) // the op may have run server-side (see mutationFailed)
 		return st
 	}
 	untouched := b.attr.current(p, tok)
@@ -959,8 +1012,7 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	b.getxattr.invalidate(p)
 	b.data.invalidatePath(p)
 	b.open.Unlink(p)
-	parent := pathParent(p)
-	b.dir.invalidate(parent)
+	b.removeFromParent(parent, ptok, pathBase(p), untouched)
 	b.attr.invalidate(parent) // Unlink changes the parent's mtime
 	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -968,11 +1020,22 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 
 func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) proto.FsError {
 	tok := b.attr.token(oldPath)
+	oldParent := pathParent(oldPath)
+	newParent := pathParent(newPath)
+	otok := b.dir.editToken(oldParent)
+	ntok := b.dir.editToken(newParent)
+	src, srcKnown := b.listedEntry(oldParent, pathBase(oldPath))
 	st := b.Inner.Rename(ctx, oldPath, newPath)
 	if st != proto.FsError_FS_OK {
+		b.dir.invalidate(oldParent) // the op may have run server-side (see mutationFailed)
+		b.dir.invalidate(newParent)
 		return st
 	}
 	untouched := b.attr.current(oldPath, tok)
+	// Edit the parents' listings BEFORE the subtree invalidations below: those
+	// bump the global prefix generation, which would (conservatively) refuse
+	// every edit token captured before them, these included.
+	b.renameInListings(oldPath, newPath, src, srcKnown && untouched, otok, ntok)
 	// #159: a rename moves a whole subtree in one op. Invalidate the full
 	// subtree under BOTH old and new paths across every cache (memory + disk),
 	// not just the two path keys — otherwise descendants like oldPath/.git
@@ -982,11 +1045,7 @@ func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string) pro
 	b.invalidateSubtree(oldPath)
 	b.invalidateSubtree(newPath)
 	b.open.Rename(oldPath, newPath) // open handles follow the file
-	oldParent := pathParent(oldPath)
-	newParent := pathParent(newPath)
-	b.dir.invalidate(oldParent)
-	b.dir.invalidate(newParent)
-	b.attr.invalidate(oldParent) // Rename changes the mtime of both parent dirs
+	b.attr.invalidate(oldParent)    // Rename changes the mtime of both parent dirs
 	b.attr.invalidate(newParent)
 	b.attr.putNegativeReply(oldPath, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -1054,6 +1113,96 @@ func joinPath(parent, name string) string {
 		return name
 	}
 	return parent + "/" + name
+}
+
+// pathBase returns the final component of p (its name in pathParent(p)'s
+// listing).
+func pathBase(p string) string {
+	return p[strings.LastIndex(p, "/")+1:]
+}
+
+// Failed mutations (mutationFailed): every path-mutating wrapper drops the
+// parent listing(s) on a non-OK status. A failure is not proof the op didn't
+// run — the transport surfaces an error after an ambiguous retry, and this
+// client's own mutations are never echoed back — so a listing that asserts
+// absence (or presence) of the name can no longer be trusted.
+
+// listingServable is ListDir's trust gate for parent's listing, as an epoch
+// predicate for dirCache.mutate: an edit never keeps an untrusted listing
+// alive (a later revalidation could re-trust it against a newer dir attr).
+func (b *cachedBackend) listingServable(parent string) func(uint64) bool {
+	return func(epoch uint64) bool {
+		return b.validity.trusted(epoch) || (b.oracle != nil && b.oracle.IsDelegated(parent))
+	}
+}
+
+// addToParent records a client-created child in parent's cached listing in
+// place, so the listing stays complete (dir-completeness): the next new name
+// in parent is still answered locally. Nil reply attrs (no Ino/Mode for the
+// dirent), a touched child path (something else changed it during the RPC —
+// reply order is not server order), or a refused edit (the listing was
+// invalidated since tok, is untrusted, or isn't cached) drop the listing.
+func (b *cachedBackend) addToParent(parent string, tok editToken, name string, a *backend.Attr, untouched bool) {
+	if a != nil && untouched && b.dir.mutate(parent, tok, b.listingServable(parent), func(es []backend.DirEntry) []backend.DirEntry {
+		return withEntry(es, backend.DirEntry{Ino: a.Ino, Mode: a.Mode, Name: name})
+	}) {
+		return
+	}
+	b.dir.invalidate(parent)
+}
+
+// removeFromParent drops a client-removed child from parent's cached listing in
+// place (dir-completeness), or the whole listing when the edit is refused or
+// the child path was touched during the RPC.
+func (b *cachedBackend) removeFromParent(parent string, tok editToken, name string, untouched bool) {
+	if untouched && b.dir.mutate(parent, tok, b.listingServable(parent), func(es []backend.DirEntry) []backend.DirEntry {
+		return withoutName(es, name)
+	}) {
+		return
+	}
+	b.dir.invalidate(parent)
+}
+
+// listedEntry returns name's dirent from parent's cached listing, if cached.
+func (b *cachedBackend) listedEntry(parent, name string) (backend.DirEntry, bool) {
+	entries, hit := b.dir.get(parent)
+	if !hit {
+		return backend.DirEntry{}, false
+	}
+	for _, e := range entries {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return backend.DirEntry{}, false
+}
+
+// renameInListings applies a successful rename to the parents' cached
+// listings in place. The moved dirent's Ino/Mode come from the old parent's
+// listing (src, captured before the RPC); when unknown, the new parent's
+// listing can't gain the entry and is dropped. Overwriting an existing target
+// replaces its entry (withEntry matches by name).
+func (b *cachedBackend) renameInListings(oldPath, newPath string, src backend.DirEntry, srcKnown bool, otok, ntok editToken) {
+	oldParent, newParent := pathParent(oldPath), pathParent(newPath)
+	oldName, newName := pathBase(oldPath), pathBase(newPath)
+	moved := src
+	moved.Name = newName
+	if oldParent == newParent {
+		if srcKnown && b.dir.mutate(oldParent, otok, b.listingServable(oldParent), func(es []backend.DirEntry) []backend.DirEntry {
+			return withEntry(withoutName(es, oldName), moved)
+		}) {
+			return
+		}
+		b.dir.invalidate(oldParent)
+		return
+	}
+	b.removeFromParent(oldParent, otok, oldName, srcKnown)
+	if srcKnown && b.dir.mutate(newParent, ntok, b.listingServable(newParent), func(es []backend.DirEntry) []backend.DirEntry {
+		return withEntry(es, moved)
+	}) {
+		return
+	}
+	b.dir.invalidate(newParent)
 }
 
 // pathParent returns the parent directory portion of p. "" represents the

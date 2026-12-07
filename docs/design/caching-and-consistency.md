@@ -77,10 +77,55 @@ corresponds to a `fuse.Attr`. Keyed by path string. Entries carry an
 Caches the `[]io.DirEntry` result of `ListDir`. Keyed by directory path.
 
 - **TTL:** 5 minutes (`cache.dir_ttl`). Same policy as attr.
-- **Population:** read-through on `ListDir` miss.
-- **Invalidation:** when the directory's parent is mutated (file creation,
-  deletion, rename, mkdir, rmdir under that parent), and on Subscribe events
-  affecting paths under the directory.
+- **Population:** read-through on `ListDir` miss; and an **empty** listing for
+  a directory this client just created with `Mkdir` (known empty).
+- **Local mutations edit it in place.** A successful `Create`, `Symlink`,
+  `Mkdir`, `Unlink`, `Rmdir` or `Rename` adds, removes or moves the dirent in
+  the parent's cached listing instead of dropping it (see §5). The listing
+  keeps its trust epoch; an edit never upgrades trust.
+- **Invalidation:** on Subscribe events affecting the directory or its
+  children (events only ever *drop* a listing, never edit it: they carry no
+  ordering relative to this client's own ops), and on any local mutation
+  whose in-place edit is refused (below).
+- **Completeness.** A cached listing is *complete*: it was a full `ListDir` or
+  a known-empty `Mkdir`, and every later local change was applied to it, so
+  it answers absence too — see §2.5.
+- **Local listings are not served to `ListDir`.** A listing seeded by `Mkdir`
+  or edited in place is marked *local* (persisted with the entry). It answers
+  absent-name lookups, but `ListDir` treats it as a miss and fetches a server
+  listing — only that carries the per-entry attrs and xattr names that keep
+  the follow-up `ls -la` (one `listxattr` per file) free. So a create burst
+  followed by `ls` costs one `ReadDir`, as before.
+
+**Edit race rules.** A mutation captures an *edit token* for the parent before
+its RPC (the parent's invalidation generation plus a per-stripe count of
+edit-originated generation bumps). After the RPC succeeds, the edit applies
+only if every generation bump since the token came from another local edit —
+any push invalidation, local invalidation or subtree invalidation refuses it,
+and the caller drops the listing instead. The edit itself bumps the
+generation, so a `ListDir` that sampled the server before the mutation cannot
+insert its stale listing afterwards. Edits are serialized under one mutex
+and claim the next generation with a compare-and-swap, so an invalidation
+racing the edit fails it rather than being absorbed. The cached listing also
+carries the generation it was inserted under, and is edited only if every
+bump since then was an edit too: an invalidation that has bumped the
+generation but not yet removed the entry cannot have it edited back to life.
+An edit applies only to a listing that is currently trusted (or delegated) —
+keeping an untrusted listing alive would let a later revalidation re-trust it.
+It is also refused when the child path's attr was touched during the RPC
+(reply order is not server order). Nil reply attrs (no ino/mode for the
+dirent) or a rename source missing from the old parent's listing also fall
+back to dropping the listing. A **failed** mutation drops the parent
+listing(s) too: the transport can report an error after an ambiguous retry
+whose op did run, and a client's own mutations are never echoed back.
+
+**Re-trusting a listing.** `GetAttrIfChanged` on a directory re-trusts its
+cached listing only when the listing and the dir attr carry the same epoch
+stamp: within one epoch every change event reached both, so they agree;
+across epochs an event may have been lost between the two fetches. Otherwise
+the listing is dropped and refetched. A rename
+edits the parents *before* its subtree invalidations, whose global prefix bump
+would otherwise refuse the edit.
 - **Persistence:** yes — gob-encoded `persistedDir{Entries, ExpiresAt}` in
   the `dir` bbolt bucket.
 
@@ -151,23 +196,34 @@ return immediately without hitting the server.
   because a negative entry masking a freshly-created file is more surprising
   to users than a stale positive entry.
 - **Population:** when `Stat` or `Lookup` returns `ENOENT`; also when a
-  local `Unlink`, `Rmdir`, or `Rename(src→dest, src side)` succeeds; also
-  when a Subscribe DELETED or RENAMED event arrives.
+  local `Unlink`, `Rmdir`, or `Rename(src→dest, src side)` succeeds. Subscribe
+  DELETED / RENAMED events only invalidate: an event may be delivered after
+  this client's newer re-create of the same path, and a negative entry would
+  then hide the new file.
 - **Invalidation:** on `Create`, `Mkdir`, or a `Rename` into that path; also
   on TTL expiry.
 - **Persistence:** no. Negative entries are memory-only. A restart defaults to
   a fresh pass to the server for previously-negative paths.
 
-**Pre-create lookups — a known bulk-create cost.** Tools that create many files
-(`cp -a`, `npm install`, `tar -x`) issue one negative `LOOKUP` per new file: the
-kernel resolves the destination name before the `Create`, and that first-time
-lookup of a not-yet-existing path is necessarily a server round-trip (ENOENT),
-one per created file. The negative cache cannot absorb it — the path has never
-been seen. This (not getxattr, which is fully absorbed above) is the dominant
-*reducible* metadata round-trip of a WAN `npm install`. Serving these from a
-*known-complete* directory — one the client just created empty via `Mkdir` or
-fully enumerated via `ReadDir`, so an absent child resolves to ENOENT locally —
-is a tracked future optimisation (roadmap: dir-completeness negative caching).
+**Absence from complete listings (pre-create lookups).** Tools that create many
+files (`cp -a`, `npm install`, `tar -x`) make the kernel resolve each new name
+before its `Create` — a first-time lookup of a never-seen path, which the
+per-path negative cache cannot absorb. Instead, a `Lookup` that misses the attr
+cache is answered `ENOENT` locally when the parent's cached listing is complete
+(§2.2), servable without revalidation by exactly `ListDir`'s gate (trusted in
+the current epoch, or the parent is delegated), and lacks the name. Creating
+files in a directory the client just made, or into one it has listed, then
+costs no per-file lookup round trip. No negative attr entry is written; the
+listing is the single source of truth. A name present in the listing whose
+attr was evicted still goes to the server, never to `ENOENT`.
+
+Staleness is never worse than `ls`: a local `ENOENT` is given only when a
+`ListDir` at that moment would serve the same listing without the name. With
+Subscribe disabled (TTL-only trust), that means an absence answer can be up to
+`cache.dir_ttl` old, rather than `cache.negative_ttl` — the same bound `ls`
+already has. After a Subscribe reconnect, listings from the previous epoch are
+untrusted, so absent-name lookups go to the server until the directory is
+listed again.
 
 ### 2.6 Write-through semantics
 
@@ -432,23 +488,28 @@ read is preferable to a stale-data bug.
 | `Write(fh, off, data)` | Data chunks overlapping `[off, off+len(data))` for `fh.path`; attr for `fh.path` (mtime and size may change) |
 | `SetAttr(path, in)` | When `in.Valid` includes a size change: **all** data chunks for `path` (conservative drop, success or failure — size applies first server-side). Attr for `path` is re-primed from the reply's final attrs on success, invalidated otherwise |
 | `Allocate(fh, off, size, mode)` | Data chunks overlapping `[off, off+size)` for `fh.path`; attr for `fh.path` (size may grow) |
-| `Create(parent, name, ...)` | Dir for `parent`; attr for `parent` (mtime changes); drops any negative attr for `joinPath(parent, name)` |
-| `Mkdir(path, mode)` | Dir for `path`'s parent; attr for parent; drops any negative attr for `path` |
-| `Unlink(path)` | Attr + all data for `path`; dir for `path`'s parent; **adds** negative attr for `path` |
-| `Rmdir(path)` | Attr + dir for `path`; dir for `path`'s parent; adds negative attr for `path` |
-| `Rename(old, new)` | Attr + data for both `old` and `new`; dir for both parents; adds negative attr for `old`; drops any negative attr for `new` |
+| `Create(parent, name, ...)` | Parent listing **edited** (dirent added from the reply ino/mode); attr for `parent` mtime bumped in place; drops any negative attr for `joinPath(parent, name)` |
+| `Symlink(target, path)` | Parent listing edited (dirent added); parent attr bumped in place; attr for `path` primed from the reply |
+| `Mkdir(path, mode)` | Parent listing edited (dirent added); attr for parent; drops any negative attr for `path`; **seeds an empty listing** for `path` |
+| `Unlink(path)` | Attr + all data for `path`; parent listing edited (dirent removed); **adds** negative attr for `path` |
+| `Rmdir(path)` | Attr + dir for `path`; parent listing edited (dirent removed); adds negative attr for `path` |
+| `Rename(old, new)` | Attr + data for both subtrees; parent listings edited (dirent moved, an overwritten target replaced); adds negative attr for `old`; drops any negative attr for `new` |
 | `SetXAttr(path, attr, ...)` / `RemoveXAttr(path, attr)` | XAttr names + attr for `path`, on success only. An xattr write changes the inode's ctime, so the cached attr version is stale too |
 | `Release(fh)` / `Flush(fh)` / `Fsync(fh)` | Nothing (no observable state change beyond what `Write` already invalidated) |
 | `SetLk` / `SetLkw` / `GetLk` | Nothing (lock state is not cached) |
+
+A listing edit that is refused (§2.2 race rules), or that lacks the dirent's
+ino/mode, drops the listing instead — the pre-dir-completeness behaviour.
 
 Read-only ops (`Stat`, `Lookup`, `ListDir`, `Read`, `ListXAttr`, `Access`,
 `StatFs`, `Open`) **populate** the cache on a miss; they never invalidate.
 (`GetXAttr` is read-only but a pure pass-through — values are not cached.)
 
-Invalidation is symmetric between local mutations and Subscribe events: both
-paths call the same `invalidateAttr` / `invalidateData` / `invalidateDir`
-methods on the sub-caches. The only difference is that Subscribe events arrive
-asynchronously from a different client's mutations.
+Local mutations and Subscribe events share the same invalidation methods on
+the sub-caches, with one asymmetry: a local mutation may *edit* a directory
+listing in place (it knows exactly what it changed, and in what order
+relative to its own other ops), while a Subscribe event — asynchronous, from
+another client, unordered against this client's ops — only ever *drops* it.
 
 ## 6. Persistence layer
 
