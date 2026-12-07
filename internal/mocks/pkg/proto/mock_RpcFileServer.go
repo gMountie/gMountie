@@ -243,6 +243,142 @@ func (_c *MockRpcFileServer_Create_Call) RunAndReturn(run func(context1 context.
 	return _c
 }
 
+// FGetAttr provides a mock function for the type MockRpcFileServer
+func (_mock *MockRpcFileServer) FGetAttr(context1 context.Context, fGetAttrRequest *proto.FGetAttrRequest) (*proto.FGetAttrReply, error) {
+	ret := _mock.Called(context1, fGetAttrRequest)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FGetAttr")
+	}
+
+	var r0 *proto.FGetAttrReply
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FGetAttrRequest) (*proto.FGetAttrReply, error)); ok {
+		return returnFunc(context1, fGetAttrRequest)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FGetAttrRequest) *proto.FGetAttrReply); ok {
+		r0 = returnFunc(context1, fGetAttrRequest)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*proto.FGetAttrReply)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *proto.FGetAttrRequest) error); ok {
+		r1 = returnFunc(context1, fGetAttrRequest)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRpcFileServer_FGetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FGetAttr'
+type MockRpcFileServer_FGetAttr_Call struct {
+	*mock.Call
+}
+
+// FGetAttr is a helper method to define mock.On call
+//   - context1 context.Context
+//   - fGetAttrRequest *proto.FGetAttrRequest
+func (_e *MockRpcFileServer_Expecter) FGetAttr(context1 interface{}, fGetAttrRequest interface{}) *MockRpcFileServer_FGetAttr_Call {
+	return &MockRpcFileServer_FGetAttr_Call{Call: _e.mock.On("FGetAttr", context1, fGetAttrRequest)}
+}
+
+func (_c *MockRpcFileServer_FGetAttr_Call) Run(run func(context1 context.Context, fGetAttrRequest *proto.FGetAttrRequest)) *MockRpcFileServer_FGetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *proto.FGetAttrRequest
+		if args[1] != nil {
+			arg1 = args[1].(*proto.FGetAttrRequest)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRpcFileServer_FGetAttr_Call) Return(fGetAttrReply *proto.FGetAttrReply, err error) *MockRpcFileServer_FGetAttr_Call {
+	_c.Call.Return(fGetAttrReply, err)
+	return _c
+}
+
+func (_c *MockRpcFileServer_FGetAttr_Call) RunAndReturn(run func(context1 context.Context, fGetAttrRequest *proto.FGetAttrRequest) (*proto.FGetAttrReply, error)) *MockRpcFileServer_FGetAttr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FSetAttr provides a mock function for the type MockRpcFileServer
+func (_mock *MockRpcFileServer) FSetAttr(context1 context.Context, fSetAttrRequest *proto.FSetAttrRequest) (*proto.FSetAttrReply, error) {
+	ret := _mock.Called(context1, fSetAttrRequest)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FSetAttr")
+	}
+
+	var r0 *proto.FSetAttrReply
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FSetAttrRequest) (*proto.FSetAttrReply, error)); ok {
+		return returnFunc(context1, fSetAttrRequest)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *proto.FSetAttrRequest) *proto.FSetAttrReply); ok {
+		r0 = returnFunc(context1, fSetAttrRequest)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*proto.FSetAttrReply)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *proto.FSetAttrRequest) error); ok {
+		r1 = returnFunc(context1, fSetAttrRequest)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRpcFileServer_FSetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FSetAttr'
+type MockRpcFileServer_FSetAttr_Call struct {
+	*mock.Call
+}
+
+// FSetAttr is a helper method to define mock.On call
+//   - context1 context.Context
+//   - fSetAttrRequest *proto.FSetAttrRequest
+func (_e *MockRpcFileServer_Expecter) FSetAttr(context1 interface{}, fSetAttrRequest interface{}) *MockRpcFileServer_FSetAttr_Call {
+	return &MockRpcFileServer_FSetAttr_Call{Call: _e.mock.On("FSetAttr", context1, fSetAttrRequest)}
+}
+
+func (_c *MockRpcFileServer_FSetAttr_Call) Run(run func(context1 context.Context, fSetAttrRequest *proto.FSetAttrRequest)) *MockRpcFileServer_FSetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *proto.FSetAttrRequest
+		if args[1] != nil {
+			arg1 = args[1].(*proto.FSetAttrRequest)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRpcFileServer_FSetAttr_Call) Return(fSetAttrReply *proto.FSetAttrReply, err error) *MockRpcFileServer_FSetAttr_Call {
+	_c.Call.Return(fSetAttrReply, err)
+	return _c
+}
+
+func (_c *MockRpcFileServer_FSetAttr_Call) RunAndReturn(run func(context1 context.Context, fSetAttrRequest *proto.FSetAttrRequest) (*proto.FSetAttrReply, error)) *MockRpcFileServer_FSetAttr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Flush provides a mock function for the type MockRpcFileServer
 func (_mock *MockRpcFileServer) Flush(context1 context.Context, flushRequest *proto.FlushRequest) (*proto.FlushReply, error) {
 	ret := _mock.Called(context1, flushRequest)

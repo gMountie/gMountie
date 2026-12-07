@@ -33,6 +33,8 @@ const (
 	RpcFile_Allocate_FullMethodName      = "/gmountie.RpcFile/Allocate"
 	RpcFile_CopyFileRange_FullMethodName = "/gmountie.RpcFile/CopyFileRange"
 	RpcFile_Lseek_FullMethodName         = "/gmountie.RpcFile/Lseek"
+	RpcFile_FGetAttr_FullMethodName      = "/gmountie.RpcFile/FGetAttr"
+	RpcFile_FSetAttr_FullMethodName      = "/gmountie.RpcFile/FSetAttr"
 )
 
 // RpcFileClient is the client API for RpcFile service.
@@ -53,6 +55,8 @@ type RpcFileClient interface {
 	Allocate(ctx context.Context, in *AllocateRequest, opts ...grpc.CallOption) (*AllocateReply, error)
 	CopyFileRange(ctx context.Context, in *CopyFileRangeRequest, opts ...grpc.CallOption) (*CopyFileRangeReply, error)
 	Lseek(ctx context.Context, in *LseekRequest, opts ...grpc.CallOption) (*LseekReply, error)
+	FGetAttr(ctx context.Context, in *FGetAttrRequest, opts ...grpc.CallOption) (*FGetAttrReply, error)
+	FSetAttr(ctx context.Context, in *FSetAttrRequest, opts ...grpc.CallOption) (*FSetAttrReply, error)
 }
 
 type rpcFileClient struct {
@@ -215,6 +219,26 @@ func (c *rpcFileClient) Lseek(ctx context.Context, in *LseekRequest, opts ...grp
 	return out, nil
 }
 
+func (c *rpcFileClient) FGetAttr(ctx context.Context, in *FGetAttrRequest, opts ...grpc.CallOption) (*FGetAttrReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FGetAttrReply)
+	err := c.cc.Invoke(ctx, RpcFile_FGetAttr_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rpcFileClient) FSetAttr(ctx context.Context, in *FSetAttrRequest, opts ...grpc.CallOption) (*FSetAttrReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FSetAttrReply)
+	err := c.cc.Invoke(ctx, RpcFile_FSetAttr_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RpcFileServer is the server API for RpcFile service.
 // All implementations must embed UnimplementedRpcFileServer
 // for forward compatibility.
@@ -233,6 +257,8 @@ type RpcFileServer interface {
 	Allocate(context.Context, *AllocateRequest) (*AllocateReply, error)
 	CopyFileRange(context.Context, *CopyFileRangeRequest) (*CopyFileRangeReply, error)
 	Lseek(context.Context, *LseekRequest) (*LseekReply, error)
+	FGetAttr(context.Context, *FGetAttrRequest) (*FGetAttrReply, error)
+	FSetAttr(context.Context, *FSetAttrRequest) (*FSetAttrReply, error)
 	mustEmbedUnimplementedRpcFileServer()
 }
 
@@ -284,6 +310,12 @@ func (UnimplementedRpcFileServer) CopyFileRange(context.Context, *CopyFileRangeR
 }
 func (UnimplementedRpcFileServer) Lseek(context.Context, *LseekRequest) (*LseekReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Lseek not implemented")
+}
+func (UnimplementedRpcFileServer) FGetAttr(context.Context, *FGetAttrRequest) (*FGetAttrReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method FGetAttr not implemented")
+}
+func (UnimplementedRpcFileServer) FSetAttr(context.Context, *FSetAttrRequest) (*FSetAttrReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method FSetAttr not implemented")
 }
 func (UnimplementedRpcFileServer) mustEmbedUnimplementedRpcFileServer() {}
 func (UnimplementedRpcFileServer) testEmbeddedByValue()                 {}
@@ -540,6 +572,42 @@ func _RpcFile_Lseek_Handler(srv interface{}, ctx context.Context, dec func(inter
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RpcFile_FGetAttr_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FGetAttrRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RpcFileServer).FGetAttr(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RpcFile_FGetAttr_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RpcFileServer).FGetAttr(ctx, req.(*FGetAttrRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RpcFile_FSetAttr_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FSetAttrRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RpcFileServer).FSetAttr(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RpcFile_FSetAttr_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RpcFileServer).FSetAttr(ctx, req.(*FSetAttrRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RpcFile_ServiceDesc is the grpc.ServiceDesc for RpcFile service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -594,6 +662,14 @@ var RpcFile_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Lseek",
 			Handler:    _RpcFile_Lseek_Handler,
+		},
+		{
+			MethodName: "FGetAttr",
+			Handler:    _RpcFile_FGetAttr_Handler,
+		},
+		{
+			MethodName: "FSetAttr",
+			Handler:    _RpcFile_FSetAttr_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

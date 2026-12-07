@@ -411,6 +411,148 @@ func (_c *MockFileSystemBackend_Create_Call) RunAndReturn(run func(ctx context.C
 	return _c
 }
 
+// FGetAttr provides a mock function for the type MockFileSystemBackend
+func (_mock *MockFileSystemBackend) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	ret := _mock.Called(ctx, fh)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FGetAttr")
+	}
+
+	var r0 *backend.Attr
+	var r1 proto.FsError
+	if returnFunc, ok := ret.Get(0).(func(context.Context, backend.FileHandle) (*backend.Attr, proto.FsError)); ok {
+		return returnFunc(ctx, fh)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, backend.FileHandle) *backend.Attr); ok {
+		r0 = returnFunc(ctx, fh)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*backend.Attr)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, backend.FileHandle) proto.FsError); ok {
+		r1 = returnFunc(ctx, fh)
+	} else {
+		r1 = ret.Get(1).(proto.FsError)
+	}
+	return r0, r1
+}
+
+// MockFileSystemBackend_FGetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FGetAttr'
+type MockFileSystemBackend_FGetAttr_Call struct {
+	*mock.Call
+}
+
+// FGetAttr is a helper method to define mock.On call
+//   - ctx context.Context
+//   - fh backend.FileHandle
+func (_e *MockFileSystemBackend_Expecter) FGetAttr(ctx interface{}, fh interface{}) *MockFileSystemBackend_FGetAttr_Call {
+	return &MockFileSystemBackend_FGetAttr_Call{Call: _e.mock.On("FGetAttr", ctx, fh)}
+}
+
+func (_c *MockFileSystemBackend_FGetAttr_Call) Run(run func(ctx context.Context, fh backend.FileHandle)) *MockFileSystemBackend_FGetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 backend.FileHandle
+		if args[1] != nil {
+			arg1 = args[1].(backend.FileHandle)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystemBackend_FGetAttr_Call) Return(attr *backend.Attr, fsError proto.FsError) *MockFileSystemBackend_FGetAttr_Call {
+	_c.Call.Return(attr, fsError)
+	return _c
+}
+
+func (_c *MockFileSystemBackend_FGetAttr_Call) RunAndReturn(run func(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError)) *MockFileSystemBackend_FGetAttr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FSetAttr provides a mock function for the type MockFileSystemBackend
+func (_mock *MockFileSystemBackend) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	ret := _mock.Called(ctx, fh, in)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FSetAttr")
+	}
+
+	var r0 *backend.Attr
+	var r1 proto.FsError
+	if returnFunc, ok := ret.Get(0).(func(context.Context, backend.FileHandle, backend.SetAttrIn) (*backend.Attr, proto.FsError)); ok {
+		return returnFunc(ctx, fh, in)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, backend.FileHandle, backend.SetAttrIn) *backend.Attr); ok {
+		r0 = returnFunc(ctx, fh, in)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*backend.Attr)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, backend.FileHandle, backend.SetAttrIn) proto.FsError); ok {
+		r1 = returnFunc(ctx, fh, in)
+	} else {
+		r1 = ret.Get(1).(proto.FsError)
+	}
+	return r0, r1
+}
+
+// MockFileSystemBackend_FSetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FSetAttr'
+type MockFileSystemBackend_FSetAttr_Call struct {
+	*mock.Call
+}
+
+// FSetAttr is a helper method to define mock.On call
+//   - ctx context.Context
+//   - fh backend.FileHandle
+//   - in backend.SetAttrIn
+func (_e *MockFileSystemBackend_Expecter) FSetAttr(ctx interface{}, fh interface{}, in interface{}) *MockFileSystemBackend_FSetAttr_Call {
+	return &MockFileSystemBackend_FSetAttr_Call{Call: _e.mock.On("FSetAttr", ctx, fh, in)}
+}
+
+func (_c *MockFileSystemBackend_FSetAttr_Call) Run(run func(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn)) *MockFileSystemBackend_FSetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 backend.FileHandle
+		if args[1] != nil {
+			arg1 = args[1].(backend.FileHandle)
+		}
+		var arg2 backend.SetAttrIn
+		if args[2] != nil {
+			arg2 = args[2].(backend.SetAttrIn)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystemBackend_FSetAttr_Call) Return(attr *backend.Attr, fsError proto.FsError) *MockFileSystemBackend_FSetAttr_Call {
+	_c.Call.Return(attr, fsError)
+	return _c
+}
+
+func (_c *MockFileSystemBackend_FSetAttr_Call) RunAndReturn(run func(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError)) *MockFileSystemBackend_FSetAttr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Flush provides a mock function for the type MockFileSystemBackend
 func (_mock *MockFileSystemBackend) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError {
 	ret := _mock.Called(ctx, fh)

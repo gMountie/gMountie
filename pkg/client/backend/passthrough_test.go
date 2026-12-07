@@ -61,6 +61,8 @@ var wantMethods = []string{
 	"Close",
 	"CopyFileRange",
 	"Create",
+	"FGetAttr",
+	"FSetAttr",
 	"Flush",
 	"Fsync",
 	"FsyncPath",
