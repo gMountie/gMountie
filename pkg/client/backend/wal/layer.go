@@ -157,6 +157,14 @@ type Layer struct {
 	// that is about to be unlinked or replaced can be orphaned (#274).
 	synthMu sync.Mutex
 	synth   map[*syntheticHandle]struct{}
+	// nsMu orders opens against renames and unlinks (#279). An open resolves
+	// its path and registers the new handle (in open, or the transport's
+	// open paths) under the read lock; a rename or unlink records itself and
+	// moves or detaches the registered handles under the write lock. Without
+	// it, a handle opened on a name a concurrent rename or unlink just
+	// recorded was registered too late to follow it, and its writes were
+	// recorded under a name that now means nothing, or another file.
+	nsMu sync.RWMutex
 }
 
 // newSynthetic returns a tracked synthetic handle for path.
@@ -460,9 +468,17 @@ func (l *Layer) Open(ctx context.Context, path string, flags uint32) (backend.Fi
 			return nil, st
 		}
 	}
+	l.nsMu.RLock()
+	defer l.nsMu.RUnlock()
 	if l.mgr.IsDelegated(path) {
 		_, ok, tombstoned, baseDelta, _ := l.coord.Stat(path)
-		if ok && !tombstoned && !baseDelta {
+		if ok && tombstoned {
+			// The name was unlinked or renamed away by a deferred op that
+			// raced this open (go-fuse resolved the path before it): the
+			// server's object under it is no longer the caller's file.
+			return nil, proto.FsError_FS_ENOENT
+		}
+		if ok && !baseDelta {
 			// Full overlay-created node: inner cannot serve it.
 			return l.newSynthetic(path), proto.FsError_FS_OK
 		}
@@ -845,6 +861,8 @@ func (l *Layer) deferOrForward(ctx context.Context, op Op, forward func() proto.
 // an empty base. Open on the same path (e.g. after close+reopen) returns a
 // fresh syntheticHandle for the same overlay-created file.
 func (l *Layer) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
+	l.nsMu.RLock() // see nsMu
+	defer l.nsMu.RUnlock()
 	path := joinPath(parent, name)
 	op := Op{Kind: OpCreate, Path: path, Mode: mode, Flags: flags}
 	switch err := l.recordDeferred(ctx, op); {
@@ -884,10 +902,21 @@ func (l *Layer) Mkdir(ctx context.Context, path string, mode uint32) (*backend.A
 // Unlink records a pending delete for delegated paths. Falls back to inner
 // when the path is not write-delegated.
 func (l *Layer) Unlink(ctx context.Context, path string) proto.FsError {
+	l.nsMu.Lock() // see nsMu
+	defer l.nsMu.Unlock()
 	undo := l.orphanOpenAt(path) // open handles keep the unlinked file (#274)
-	st := l.deferOrForward(ctx, Op{Kind: OpUnlink, Path: path}, func() proto.FsError {
-		return l.Inner.Unlink(ctx, path)
-	})
+	var st proto.FsError
+	switch err := l.recordDeferred(ctx, Op{Kind: OpUnlink, Path: path}); {
+	case err == nil:
+		st = proto.FsError_FS_OK
+		// Inner handles open on the file detach too: the deferred unlink
+		// never reaches them, and the name may be re-created (#279).
+		backend.NotifyDeferredUnlink(l.Inner, path)
+	case stderrors.Is(err, ErrNotDelegated):
+		st = l.Inner.Unlink(ctx, path)
+	default:
+		st = proto.FsError_FS_EIO
+	}
 	if st == proto.FsError_FS_OK {
 		l.open.Unlink(path)
 	} else {
@@ -954,6 +983,8 @@ func (l *Layer) rmdirAllowed(ctx context.Context, path string) proto.FsError {
 // next flush). recordDeferred passes ErrNotOwned straight through (its loop
 // only parks on ErrNotDelegated while a drain is in flight).
 func (l *Layer) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
+	l.nsMu.Lock() // see nsMu
+	defer l.nsMu.Unlock()
 	// Handles open on a file a plain rename replaces keep it (#274). NOREPLACE
 	// never replaces a file, and EXCHANGE keeps both.
 	undo := func() {}
@@ -977,6 +1008,9 @@ func (l *Layer) rename(ctx context.Context, oldPath, newPath string, flags uint3
 		switch err := l.recordDeferred(ctx, op); {
 		case err == nil:
 			l.open.Rename(oldPath, newPath)
+			// Inner handles follow (or, replaced, detach) as well: the
+			// deferred rename never reaches them (#279).
+			backend.NotifyDeferredRename(l.Inner, oldPath, newPath)
 			return proto.FsError_FS_OK
 		case stderrors.Is(err, ErrNotOwned), stderrors.Is(err, ErrNotDelegated):
 			// Not deferrable: run synchronously below.

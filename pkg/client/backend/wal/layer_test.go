@@ -1482,3 +1482,33 @@ func (s *LayerSuite) TestDeferredXattrValueOwnsItsBytes() {
 	}
 	s.Equal("v1", string(logged), "value recorded in the log (what the flush replays)")
 }
+
+// nsRecorder is an inner backend that records deferred-namespace notifications.
+type nsRecorder struct {
+	backend.FileSystemBackend
+	events []string
+}
+
+func (r *nsRecorder) DeferredRename(o, n string) { r.events = append(r.events, "rename "+o+" "+n) }
+func (r *nsRecorder) DeferredUnlink(p string)    { r.events = append(r.events, "unlink "+p) }
+
+// TestDeferredNamespaceOpsNotifyInner (#279): the renames and unlinks the WAL
+// defers are announced to the inner layers, whose open handles must follow
+// them; synchronous ones reach the inner layers as calls instead.
+func (s *LayerSuite) TestDeferredNamespaceOpsNotifyInner() {
+	rec := &nsRecorder{FileSystemBackend: s.fs}
+	s.layer = wal.NewLayer(rec, s.mgr, s.coord)
+	for _, n := range []string{"server", "sync"} {
+		_, _, st := s.fs.Create(s.ctx, "", n, uint32(syscall.O_WRONLY), 0o644)
+		s.Require().Equal(proto.FsError_FS_OK, st)
+	}
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "sync")) // not delegated: an inner call
+	s.Empty(rec.events, "a synchronous unlink reaches the inner layers as a call")
+
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "."})
+	_, _, st := s.layer.Create(s.ctx, "", "a", uint32(syscall.O_WRONLY), 0o644) // overlay-owned
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Rename(s.ctx, "a", "b", 0)) // deferred
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.Unlink(s.ctx, "server"))    // deferred
+	s.Equal([]string{"rename a b", "unlink server"}, rec.events)
+}

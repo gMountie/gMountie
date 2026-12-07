@@ -143,3 +143,28 @@ func (o *OpenPaths) Unlink(path string) {
 		}
 	}
 }
+
+// DeferredNamespaceListener is implemented by layers below the write cache
+// whose open handles track LivePaths. The write cache tells them about the
+// renames and unlinks it defers — those never reach them as calls — so their
+// handles follow the file, or detach from a name that now means another file,
+// exactly as for a synchronous op (#279). A layer that implements it forwards
+// the call to the layer below.
+type DeferredNamespaceListener interface {
+	DeferredRename(oldPath, newPath string)
+	DeferredUnlink(path string)
+}
+
+// NotifyDeferredRename tells b (if it listens) about a deferred rename.
+func NotifyDeferredRename(b FileSystemBackend, oldPath, newPath string) {
+	if l, ok := b.(DeferredNamespaceListener); ok {
+		l.DeferredRename(oldPath, newPath)
+	}
+}
+
+// NotifyDeferredUnlink tells b (if it listens) about a deferred unlink.
+func NotifyDeferredUnlink(b FileSystemBackend, path string) {
+	if l, ok := b.(DeferredNamespaceListener); ok {
+		l.DeferredUnlink(path)
+	}
+}

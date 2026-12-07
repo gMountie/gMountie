@@ -144,3 +144,40 @@ func (s *WriteDrainWiringSuite) TestWithWriteDrain_UnsetUsesWireDefault() {
 func TestWriteDrainWiringSuite(t *testing.T) {
 	suite.Run(t, new(WriteDrainWiringSuite))
 }
+
+// flushPending buffers data on h and expects it on the wire via WriteAndFlush.
+func (s *WriteDrainWiringSuite) flushPending(h *walHandle, data string) proto.FsError {
+	s.fileClient.EXPECT().WriteAndFlush(mock.Anything,
+		mock.MatchedBy(func(r *proto.WriteAndFlushRequest) bool { return string(r.Data) == data }),
+		mock.Anything,
+	).Return(&proto.WriteAndFlushReply{Status: proto.FsError_FS_OK, Written: uint32(len(data))}, nil).Once()
+	h.markDirty()
+	h.coalescer.Append([]byte(data), 0)
+	return h.flush(context.Background())
+}
+
+// TestDeferredRenameMovesOpenHandles (#279): a rename the write cache deferred
+// moves open handles' paths, so their writes are recorded under the new name.
+func (s *WriteDrainWiringSuite) TestDeferredRenameMovesOpenHandles() {
+	h := s.newHandle("d/f", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	s.backend.open.Add(h.leaf.path)
+	s.backend.DeferredRename("d", "e")
+	s.Require().Equal(proto.FsError_FS_OK, s.flushPending(h, "x"))
+	s.Equal("e/f", s.drain.captPath)
+}
+
+// TestDeferredUnlinkDetachesOpenHandles (#279): after a deferred unlink, or a
+// deferred rename onto the name, an open handle's writes go to its own server
+// fd and are never recorded under a name that now means another file.
+func (s *WriteDrainWiringSuite) TestDeferredUnlinkDetachesOpenHandles() {
+	unlinked := s.newHandle("f", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	replaced := s.newHandle("g", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	s.backend.open.Add(unlinked.leaf.path)
+	s.backend.open.Add(replaced.leaf.path)
+	s.backend.DeferredUnlink("f")
+	s.backend.DeferredRename("tmp", "g")
+
+	s.Require().Equal(proto.FsError_FS_OK, s.flushPending(unlinked, "1"))
+	s.Require().Equal(proto.FsError_FS_OK, s.flushPending(replaced, "2"))
+	s.False(s.drain.called, "a detached handle's write is never recorded by path")
+}
