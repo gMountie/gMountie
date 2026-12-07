@@ -781,8 +781,10 @@ func (l *Layer) Access(ctx context.Context, path string, mode uint32) proto.FsEr
 func (l *Layer) recordDeferred(ctx context.Context, op Op) error {
 	for {
 		err := l.coord.RecordOp(op)
-		if !stderrors.Is(err, ErrNotDelegated) {
-			return err // admitted, ErrNotOwned, or append failure
+		if !stderrors.Is(err, ErrNotDelegated) || stderrors.Is(err, ErrQuarantined) {
+			// admitted, ErrNotOwned, append failure, or a poisoned path —
+			// final: the caller writes it synchronously (#296)
+			return err
 		}
 		delegated, draining := l.mgr.AdmissionState(op.Path)
 		switch {
