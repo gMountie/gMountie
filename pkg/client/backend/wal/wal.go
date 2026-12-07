@@ -36,6 +36,7 @@
 package wal
 
 import (
+	"bytes"
 	"context"
 	stderrors "errors"
 	"sync"
@@ -345,6 +346,13 @@ func (c *Coordinator) RecordOp(op Op) error {
 		return ErrNotOwned
 	}
 	op.Gen = c.mgr.GenFor(op.Path)
+	// The op outlives this call (the log persists it, the overlay keeps it),
+	// but its byte slices are the caller's: go-fuse reuses a request buffer
+	// for the next request. Own copies of them — a deferred setxattr's value
+	// used to alias it, so the next request rewrote the pending value and the
+	// flush replayed someone else's bytes.
+	op.Data = bytes.Clone(op.Data)
+	op.XattrValue = bytes.Clone(op.XattrValue)
 	if _, err := c.log.Append(op); err != nil {
 		return errors.Wrap(err, "wal RecordOp")
 	}
