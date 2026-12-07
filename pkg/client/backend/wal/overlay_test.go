@@ -1,6 +1,7 @@
 package wal_test
 
 import (
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -184,7 +185,7 @@ func (s *OverlaySuite) TestWriteThenReadMergeOverlaysBytes() {
 	ov.Apply(s.writeOp("file.txt", 0, []byte("hello")))
 
 	base := []byte("XXXXX")
-	out := ov.ReadMerge("file.txt", 0, base)
+	out := ov.ReadMerge("file.txt", 0, base, 1<<20)
 	s.Equal([]byte("hello"), out)
 }
 
@@ -201,7 +202,7 @@ func (s *OverlaySuite) TestByteRangeOverlay() {
 		base[i] = 'B'
 	}
 
-	out := ov.ReadMerge("file.txt", 0, base)
+	out := ov.ReadMerge("file.txt", 0, base, 1<<20)
 	s.Len(out, 100) // same length as base (pending is within base)
 	// bytes [0,10) must come from base
 	s.Equal(base[:10], out[:10], "prefix should be from base")
@@ -217,7 +218,7 @@ func (s *OverlaySuite) TestReadMergePendingWritePastEOFExtends() {
 	ov.Apply(s.writeOp("file.txt", 50, []byte("tail")))
 
 	base := make([]byte, 10) // base is only 10 bytes
-	out := ov.ReadMerge("file.txt", 0, base)
+	out := ov.ReadMerge("file.txt", 0, base, 1<<20)
 	s.GreaterOrEqual(len(out), 54, "result should extend to cover pending write")
 	s.Equal([]byte("tail"), out[50:54])
 }
@@ -233,10 +234,10 @@ func (s *OverlaySuite) TestFullCreateTruncateExtendReadsZeros() {
 	ov.Apply(s.setAttrSizeOp("file.txt", 10))
 	ov.Apply(s.renameOp("file.txt", "moved.txt"))
 
-	out := ov.ReadMerge("moved.txt", 0, nil)
+	out := ov.ReadMerge("moved.txt", 0, nil, 1<<20)
 	s.Equal(append([]byte("hello"), make([]byte, 5)...), out)
-	s.Equal([]byte{0, 0}, ov.ReadMerge("moved.txt", 8, nil))
-	s.Empty(ov.ReadMerge("moved.txt", 10, nil))
+	s.Equal([]byte{0, 0}, ov.ReadMerge("moved.txt", 8, nil, 1<<20))
+	s.Empty(ov.ReadMerge("moved.txt", 10, nil, 1<<20))
 }
 
 // TestBaseDeltaTruncateDiscardsBaseTail: a shrinking truncate of a server file
@@ -246,14 +247,14 @@ func (s *OverlaySuite) TestBaseDeltaTruncateDiscardsBaseTail() {
 	base := []byte("0123456789")
 
 	ov.Apply(s.setAttrSizeOp("file.txt", 4))
-	s.Equal([]byte("0123"), ov.ReadMerge("file.txt", 0, base))
+	s.Equal([]byte("0123"), ov.ReadMerge("file.txt", 0, base, 1<<20))
 
 	ov.Apply(s.setAttrSizeOp("file.txt", 8))
-	s.Equal([]byte("0123\x00\x00\x00\x00"), ov.ReadMerge("file.txt", 0, base))
+	s.Equal([]byte("0123\x00\x00\x00\x00"), ov.ReadMerge("file.txt", 0, base, 1<<20))
 
 	ov.Apply(s.writeOp("file.txt", 6, []byte("ab")))
-	s.Equal([]byte("0123\x00\x00ab"), ov.ReadMerge("file.txt", 0, base))
-	s.Equal([]byte("\x00ab"), ov.ReadMerge("file.txt", 5, base[5:]))
+	s.Equal([]byte("0123\x00\x00ab"), ov.ReadMerge("file.txt", 0, base, 1<<20))
+	s.Equal([]byte("\x00ab"), ov.ReadMerge("file.txt", 5, base[5:], 1<<20))
 }
 
 // TestBaseDeltaTruncateExtendPastBaseEOF: extending a server file pads zeros
@@ -261,7 +262,7 @@ func (s *OverlaySuite) TestBaseDeltaTruncateDiscardsBaseTail() {
 func (s *OverlaySuite) TestBaseDeltaTruncateExtendPastBaseEOF() {
 	ov := s.newOverlay()
 	ov.Apply(s.setAttrSizeOp("file.txt", 6))
-	s.Equal([]byte("abc\x00\x00\x00"), ov.ReadMerge("file.txt", 0, []byte("abc")))
+	s.Equal([]byte("abc\x00\x00\x00"), ov.ReadMerge("file.txt", 0, []byte("abc"), 1<<20))
 }
 
 // TestInodeNumbersNeverCollide: overlay inode numbers live in a range no real
@@ -306,7 +307,7 @@ func (s *OverlaySuite) TestCreatedNodesCarryTheServerOwner() {
 func (s *OverlaySuite) TestReadMergeNoPendingReturnsBase() {
 	ov := s.newOverlay()
 	base := []byte("unchanged")
-	out := ov.ReadMerge("file.txt", 0, base)
+	out := ov.ReadMerge("file.txt", 0, base, 1<<20)
 	s.Equal(base, out, "no pending state → return base unchanged")
 }
 
@@ -610,7 +611,7 @@ func (s *OverlaySuite) TestSetAttrSizeTruncatesData() {
 	// ReadMerge on a base of 10 bytes should see the truncation — the pending
 	// data slice was cut to 5 bytes.
 	base := []byte("XXXXXXXXXX") // 10 bytes base
-	out := ov.ReadMerge("file.txt", 0, base)
+	out := ov.ReadMerge("file.txt", 0, base, 1<<20)
 	// The overlaid bytes are only 0-5; bytes [5,10) come from base.
 	s.Equal([]byte("01234"), out[:5])
 }
@@ -700,7 +701,7 @@ func (s *OverlaySuite) TestBaseDeltaReadMergeOverlaysBytes() {
 	ov.Apply(s.writeOp("basefile.txt", 5, []byte("XYZ")))
 
 	base := []byte("0123456789")
-	out := ov.ReadMerge("basefile.txt", 0, base)
+	out := ov.ReadMerge("basefile.txt", 0, base, 1<<20)
 	s.Equal([]byte("01234XYZ89"), out)
 }
 
@@ -822,7 +823,7 @@ func (s *OverlaySuite) TestConcurrentApplyAndRead() {
 			ov.Stat("concurrent.txt")
 			ov.Has("concurrent.txt")
 			ov.Paths()
-			ov.ReadMerge("concurrent.txt", 0, []byte("base"))
+			ov.ReadMerge("concurrent.txt", 0, []byte("base"), 1<<20)
 			ov.ListMerge("", nil)
 		}
 	}
@@ -849,3 +850,39 @@ func bytes10to20() []byte {
 // Ensure time is imported (used by future attrs).
 var _ = time.Now
 var _ = strings.HasPrefix
+
+// TestHugeTruncateExtendStaysSparse (#276): extending a deferred file to 1 TiB
+// must not materialise it (it OOM-killed the client), and reads are bounded by
+// the caller's limit, not the file size.
+func (s *OverlaySuite) TestHugeTruncateExtendStaysSparse() {
+	ov := s.newOverlay()
+	ov.Apply(s.createOp("img", 0o100644))
+	ov.Apply(s.writeOp("img", 0, []byte("head")))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	ov.Apply(s.setAttrSizeOp("img", 1<<40))
+	ov.Apply(s.writeOp("img", 1<<39, []byte("mid")))
+	s.Equal([]byte("head"), ov.ReadMerge("img", 0, nil, 4))
+	s.Equal([]byte("mid\x00"), ov.ReadMerge("img", 1<<39, nil, 4))
+	s.Equal(make([]byte, 4), ov.ReadMerge("img", 1<<40-4, nil, 64), "tail zeros, short at EOF")
+	runtime.ReadMemStats(&after)
+	s.Less(int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(64<<20), "1 TiB extend must stay sparse")
+	attr, ok, _, _, _ := ov.Stat("img")
+	s.Require().True(ok)
+	s.Equal(uint64(1<<40), attr.Size)
+}
+
+// TestHugeBaseDeltaExtendReadIsBounded (#276): a server file extended by a
+// deferred truncate — reads near offset 0 must not allocate up to the new EOF.
+func (s *OverlaySuite) TestHugeBaseDeltaExtendReadIsBounded() {
+	ov := s.newOverlay()
+	ov.Apply(s.setAttrSizeOp("big", 1<<40))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	out := ov.ReadMerge("big", 0, []byte("base"), 8)
+	runtime.ReadMemStats(&after)
+	s.Equal([]byte("base\x00\x00\x00\x00"), out)
+	s.Less(int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(64<<20))
+}

@@ -297,7 +297,7 @@ func (l *Layer) Read(ctx context.Context, fh backend.FileHandle, off int64, dest
 			// handle, merging any still-pending bytes on top.
 			return l.readThrough(ctx, spath, off, dest)
 		}
-		merged := l.coord.ReadMerge(spath, off, nil)
+		merged := l.coord.ReadMerge(spath, off, nil, len(dest))
 		copied := copy(dest, merged)
 		return copied, proto.FsError_FS_OK
 	}
@@ -309,7 +309,7 @@ func (l *Layer) Read(ctx context.Context, fh backend.FileHandle, off int64, dest
 			return 0, ferr
 		}
 		// Merge pending bytes over the base slice.
-		merged := l.coord.ReadMerge(path, off, dest[:n])
+		merged := l.coord.ReadMerge(path, off, dest[:n], len(dest))
 		// merged may be longer than dest if pending data extends beyond base.
 		copied := copy(dest, merged)
 		return copied, proto.FsError_FS_OK
@@ -330,7 +330,7 @@ func (l *Layer) readThrough(ctx context.Context, path string, off int64, dest []
 	if ferr != proto.FsError_FS_OK && ferr != proto.FsError_FS_ENOENT {
 		return 0, ferr
 	}
-	merged := l.coord.ReadMerge(path, off, dest[:n])
+	merged := l.coord.ReadMerge(path, off, dest[:n], len(dest))
 	return copy(dest, merged), proto.FsError_FS_OK
 }
 

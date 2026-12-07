@@ -946,7 +946,7 @@ func (s *WalE2ESuite) TestStartupRecovery_RebuildAndReplay() {
 	// Assert (a): overlay reflects the seeded ops immediately, before any server flush.
 	r.True(freshOverlay.Has("recovery/crash-dir"), "overlay must have crashed mkdir")
 	r.True(freshOverlay.Has("recovery/crash-dir/data.txt"), "overlay must have crashed create")
-	merged := freshOverlay.ReadMerge("recovery/crash-dir/data.txt", 0, nil)
+	merged := freshOverlay.ReadMerge("recovery/crash-dir/data.txt", 0, nil, 1<<20)
 	r.Equal([]byte("survivor"), merged, "overlay ReadMerge must return the crashed write bytes")
 
 	// Server must NOT have the directory yet — ops are still only in the overlay.

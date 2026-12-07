@@ -73,8 +73,9 @@ type overlayNode struct {
 	// version is bumped on each mutation (cheap revalidation support).
 	version uint64
 
-	// data holds pending file bytes. Not all bytes are pending — see intervals.
-	data []byte
+	// data holds pending file bytes, sparsely (#276). Not all bytes are
+	// pending — see intervals.
+	data sparseBuf
 
 	// intervals is the sorted, coalesced list of byte ranges that are pending.
 	// Only bytes covered by an interval override base; bytes outside fall through.
@@ -143,11 +144,11 @@ func (n *overlayNode) size() uint64 {
 	// For files: the highest byte covered by any interval, or len(data).
 	if len(n.intervals) > 0 {
 		last := n.intervals[len(n.intervals)-1]
-		if last.end > int64(len(n.data)) {
+		if last.end > n.data.Len() {
 			return uint64(last.end)
 		}
 	}
-	return uint64(len(n.data))
+	return uint64(n.data.Len())
 }
 
 func (n *overlayNode) touch() {
@@ -407,12 +408,7 @@ func (ov *Overlay) applyWrite(op Op) {
 
 	start := op.Offset
 	end := start + int64(len(op.Data))
-	if end > int64(len(n.data)) {
-		grown := make([]byte, end)
-		copy(grown, n.data)
-		n.data = grown
-	}
-	copy(n.data[start:end], op.Data)
+	n.data.WriteAt(op.Data, start)
 	n.addInterval(start, end)
 	n.touch()
 	// NOTE: a plain write does NOT set FATTR_SIZE in n.valid. For base-delta
@@ -480,14 +476,9 @@ func (ov *Overlay) applySetAttr(op Op) {
 	}
 	if op.Valid&backend.FATTR_SIZE != 0 {
 		newSize := int64(op.Size)
-		// Grow or shrink n.data to the target size.
-		if newSize > int64(len(n.data)) {
-			grown := make([]byte, newSize)
-			copy(grown, n.data)
-			n.data = grown
-		} else {
-			n.data = n.data[:newSize]
-		}
+		// Grow or shrink to the target size — sparsely: an extend allocates
+		// nothing (a dense grow OOM-killed the client on `truncate -s 100G`).
+		n.data.Truncate(newSize)
 		n.clampIntervals(newSize)
 		if n.baseDelta && (n.baseLimit < 0 || newSize < n.baseLimit) {
 			n.baseLimit = newSize
@@ -810,8 +801,9 @@ func (ov *Overlay) ListMerge(dirPath string, base []backend.DirEntryPlus) []back
 
 // ReadMerge overlays pending state for path over the base byte slice, the
 // inner read of [off, off+len(base)) (short at the base EOF). It returns base
-// unchanged when path has no pending state. The result may run past the
-// caller's buffer; callers copy what fits.
+// unchanged when path has no pending state, and at most limit bytes otherwise
+// (the caller's buffer size): a deferred file can be huge and sparse, so the
+// merge must never build more than the caller can take (#276).
 //
 //   - Full-create node: the overlay holds every byte of the file (n.data,
 //     zero-filled wherever nothing was written, including a truncate-extend);
@@ -820,7 +812,7 @@ func (ov *Overlay) ListMerge(dirPath string, base []backend.DirEntryPlus) []back
 //     zeros from there up to the file's logical end, pending write intervals on
 //     top. The logical end is the overlay size when a truncate set it
 //     (FATTR_SIZE), else max(base end, last write end).
-func (ov *Overlay) ReadMerge(path string, off int64, base []byte) []byte {
+func (ov *Overlay) ReadMerge(path string, off int64, base []byte, limit int) []byte {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()
 
@@ -829,10 +821,12 @@ func (ov *Overlay) ReadMerge(path string, off int64, base []byte) []byte {
 		return base
 	}
 	if !n.baseDelta {
-		if off >= int64(len(n.data)) {
+		if off >= n.data.Len() {
 			return []byte{}
 		}
-		return append([]byte(nil), n.data[off:]...)
+		out := make([]byte, min(n.data.Len()-off, int64(limit)))
+		n.data.ReadAt(out, off)
+		return out
 	}
 	if len(n.intervals) == 0 && n.baseLimit < 0 {
 		return base
@@ -849,6 +843,7 @@ func (ov *Overlay) ReadMerge(path string, off int64, base []byte) []byte {
 	for _, r := range n.intervals {
 		end = max(end, r.end)
 	}
+	end = min(end, off+int64(limit))
 	if end <= off {
 		return []byte{}
 	}
@@ -857,7 +852,7 @@ func (ov *Overlay) ReadMerge(path string, off int64, base []byte) []byte {
 	for _, r := range n.intervals {
 		lo, hi := max(r.start, off), min(r.end, end)
 		if lo < hi {
-			copy(out[lo-off:hi-off], n.data[lo:hi])
+			n.data.ReadAt(out[lo-off:hi-off], lo)
 		}
 	}
 	return out

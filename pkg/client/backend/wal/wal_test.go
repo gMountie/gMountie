@@ -100,7 +100,7 @@ func (s *CoordinatorSuite) TestDrain_DelegatedPath_LoggedAndOverlayApplied_WireN
 
 	// Overlay must reflect the write.
 	s.Assert().True(s.overlay.Has(path), "overlay must have pending state for the path")
-	merged := s.overlay.ReadMerge(path, 0, make([]byte, len(pending)))
+	merged := s.overlay.ReadMerge(path, 0, make([]byte, len(pending)), 1<<20)
 	s.Assert().Equal(pending, merged, "overlay ReadMerge must return the pending bytes")
 }
 
@@ -260,7 +260,7 @@ func (s *CoordinatorSuite) TestReadAccessors_PassThroughToOverlay() {
 	s.Assert().False(s.coord.Has("sub/other.txt"))
 
 	// ReadMerge
-	merged := s.coord.ReadMerge("sub/file.txt", 0, make([]byte, 11))
+	merged := s.coord.ReadMerge("sub/file.txt", 0, make([]byte, 11), 1<<20)
 	s.Assert().Equal([]byte("coordinator"), merged)
 
 	// Stat — a write to a path not previously created by the overlay produces a
