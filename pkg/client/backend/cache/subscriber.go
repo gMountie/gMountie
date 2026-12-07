@@ -26,7 +26,6 @@ type subscribeBackendOps interface {
 	invalidateDir(path string)
 	invalidateXAttr(path string)
 	invalidateSubtree(path string)
-	putNegative(path string)
 	// notifyRemote forwards an applied change to the registered listener
 	// (the FUSE adapter's kernel-cache invalidation). No-op without one.
 	notifyRemote(change backend.RemoteChange)
@@ -168,7 +167,11 @@ func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
 		// server-side recursive delete). Drop the whole subtree so a stale
 		// descendant can't resurface if the path is recreated (issue #159).
 		c.cache.invalidateSubtree(ev.Path)
-		c.cache.putNegative(ev.Path)
+		// Invalidate only — never record "does not exist" here. Events carry
+		// no order relative to this client's own operations: a peer's delete
+		// can arrive after this client recreated the path (its own create is
+		// never echoed back), and a negative entry then hid the newer file
+		// for the negative TTL. The next lookup asks the server instead.
 		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteDeleted, Path: ev.Path})
 	case proto.SubscribeEvent_RENAMED:
 		c.rec.SubscribeEventReceivedInc("renamed")
@@ -176,7 +179,7 @@ func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
 			c.invalidatePathAndParent(p)
 			c.cache.invalidateSubtree(p) // a renamed directory moves its whole subtree (issue #159)
 		}
-		c.cache.putNegative(ev.Path)
+		// No negative entry for the old name, for the same reason as DELETED.
 		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteRenamed, Path: ev.Path, NewPath: ev.NewPath})
 	case proto.SubscribeEvent_HEARTBEAT:
 		c.rec.SubscribeEventReceivedInc("heartbeat")

@@ -202,9 +202,6 @@ func (b *cachedBackend) SetRemoteChangeListener(l backend.RemoteChangeListener) 
 	b.onRemote.Store(&l)
 }
 
-func (a *subscribeBackendAdapter) putNegative(p string) {
-	a.b.attr.putNegativeAt(p, a.b.validity.currentEpoch()) // server-pushed truth
-}
 func (a *subscribeBackendAdapter) invalidateSubtree(p string) { a.b.invalidateSubtree(p) }
 
 // InvalidateSubtree is the exported entry point for the delegation.CacheInvalidator
