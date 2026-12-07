@@ -7,6 +7,7 @@ import (
 	"time"
 
 	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
+	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 
 	"github.com/stretchr/testify/suite"
@@ -46,14 +47,29 @@ func (s *DeleteDurabilitySuite) cacheCfg() clientconfig.CacheConfig {
 // then remounts the same volume against the same on-disk cache and asserts the
 // deleted subtree is gone — not resurrected from stale persisted cache.
 func (s *DeleteDurabilitySuite) TestDeleteSurvivesBusyUnmountRemount() {
+	s.deleteSurvivesBusyUnmountRemount(false)
+}
+
+// TestDeleteSurvivesBusyUnmountRemountWAL: the same with write caching on,
+// where the rm -rf is deferred in the client's log when the busy (lazy)
+// unmount starts — the teardown must flush it before a remount can attach.
+func (s *DeleteDurabilitySuite) TestDeleteSurvivesBusyUnmountRemountWAL() {
+	s.deleteSurvivesBusyUnmountRemount(true)
+}
+
+func (s *DeleteDurabilitySuite) deleteSurvivesBusyUnmountRemount(wal bool) {
 	const volName = "delete-durability"
 	serverDataDir := s.T().TempDir()
 
-	ctx, err := utils.NewAppTestingContext(
+	opts := []utils.TestOptions{
 		utils.WithBasicAuth("test", "test"),
 		utils.WithExistingVolume(volName, serverDataDir),
 		utils.WithCache(s.cacheCfg()),
-	)
+	}
+	if wal {
+		opts = append(opts, utils.WithClientWAL(), utils.WithDelegationPolicy(serverconfig.DelegationPolicyExclusive))
+	}
+	ctx, err := utils.NewAppTestingContext(opts...)
 	s.Require().NoError(err)
 	s.Require().NoError(ctx.Start())
 	defer ctx.Close() //nolint:errcheck
@@ -88,7 +104,22 @@ func (s *DeleteDurabilitySuite) TestDeleteSurvivesBusyUnmountRemount() {
 
 	// The delete that must stick. RemoveAll returning nil is the success the
 	// report observed before the tree came back.
+	if wal {
+		// Flush the creates so the tree exists on the server; the delete
+		// below is then the deferred op the busy teardown must deliver.
+		f, err := os.Open(sibling)
+		s.Require().NoError(err)
+		s.Require().NoError(f.Sync())
+		s.Require().NoError(f.Close())
+		_, err = os.Stat(filepath.Join(serverDataDir, "probe", "big.bin"))
+		s.Require().NoError(err, "the tree is on the server before the delete")
+	}
+
 	s.Require().NoError(os.RemoveAll(probe))
+	if wal {
+		_, err := os.Stat(filepath.Join(serverDataDir, "probe"))
+		s.Require().NoError(err, "write caching must have deferred the delete (the test needs it pending at unmount)")
+	}
 
 	// Tear the mount down while the fd is still open (busy → lazy), then release
 	// the fd so the teardown can finish and the cache LOCK drops.
@@ -113,6 +144,8 @@ func (s *DeleteDurabilitySuite) TestDeleteSurvivesBusyUnmountRemount() {
 	entries2, err := os.ReadDir(mp2)
 	s.Require().NoError(err)
 	s.False(containsName(entries2, "probe"), "the deleted tree must not reappear in the parent listing")
+	_, statErr = os.Stat(filepath.Join(serverDataDir, "probe"))
+	s.Truef(os.IsNotExist(statErr), "probe/ must be gone on the server too, got: %v", statErr)
 }
 
 func containsName(entries []os.DirEntry, name string) bool {

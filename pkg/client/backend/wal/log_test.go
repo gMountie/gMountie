@@ -1,6 +1,7 @@
 package wal_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -355,4 +356,39 @@ func (s *LogSuite) TestPendingCountersTrackAppendTruncateAndReopen() {
 	s.Equal(int64(1), l.PendingOps(), "seeded from the log on reopen")
 	s.Equal(int64(3), l.PendingBytes())
 	s.Equal(seq2, l.LastSeq())
+}
+
+// TestNonUTF8NamesRoundTrip (#263): names that aren't valid UTF-8 come back
+// byte-exact from the log and the quarantine (encoding/json would replace the
+// invalid bytes with U+FFFD); valid names keep the plain format.
+func (s *LogSuite) TestNonUTF8NamesRoundTrip() {
+	l, err := wal.Open(filepath.Join(s.dir, "wal.db"))
+	s.Require().NoError(err)
+	defer func() { _ = l.Close() }()
+	op := wal.Op{Kind: wal.OpRename, Path: "d/bad\xff", NewPath: "d\xfe/x", XattrName: "user.\xc3", Data: []byte{0xff}}
+	_, err = l.Append(op)
+	s.Require().NoError(err)
+	ops, err := l.Replay(0)
+	s.Require().NoError(err)
+	s.Require().Len(ops, 1)
+	s.Equal(op.Path, ops[0].Path)
+	s.Equal(op.NewPath, ops[0].NewPath)
+	s.Equal(op.XattrName, ops[0].XattrName)
+
+	qpath := filepath.Join(s.dir, wal.QuarantineFile)
+	q, err := wal.OpenQuarantine(qpath)
+	s.Require().NoError(err)
+	s.Require().NoError(q.Add([]wal.QuarantinedOp{{Op: op, Reason: "refused"}}))
+	entries, err := wal.ReadQuarantine(qpath)
+	s.Require().NoError(err)
+	s.Require().Len(entries, 1)
+	s.Equal(op.Path, entries[0].Op.Path)
+	reopened, err := wal.OpenQuarantine(qpath)
+	s.Require().NoError(err)
+	s.True(reopened.Covers("d/bad\xff"))
+
+	plain, err := json.Marshal(wal.Op{Kind: wal.OpCreate, Path: "ok/ü"})
+	s.Require().NoError(err)
+	s.NotContains(string(plain), "PathB", "valid names keep the plain log format")
+	s.Contains(string(plain), `"Path":"ok/ü"`)
 }

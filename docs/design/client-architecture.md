@@ -28,15 +28,14 @@ pkg/client/
   └─ contract/          — RunBackendContract conformance harness
 
   fuse/
-  ├─ gofuse/            — go-fuse v2 fs.Node* adapters (Linux)
-  └─ cgofs/             — cgofuse adapters (macOS/FUSE-T/macFUSE)
+  └─ gofuse/            — go-fuse v2 fs.Node* adapters (Linux and macOS/macFUSE)
 
   mount/
     params.go           — MountParams, negotiateMountParams
     single.go           — SingleVolumeMounter: stack assembly + FUSE mount
 ```
 
-The presentation split is one-way: `fuse/{gofuse,cgofs}` consume
+The presentation split is one-way: `fuse/gofuse` consumes
 `backend.FileSystemBackend`; they have no knowledge of which layers are in the
 stack below them.
 
@@ -51,7 +50,7 @@ implements this interface and wraps an `inner FileSystemBackend`. The stack
 assembled at mount time is:
 
 ```
-fuse/{gofuse,cgofs}  (presentation — one-way consumer)
+fuse/gofuse          (presentation — one-way consumer)
         ↓
 identity             (uid/gid rewrite)
         ↓

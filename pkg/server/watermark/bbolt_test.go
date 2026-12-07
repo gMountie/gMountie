@@ -205,3 +205,19 @@ func (s *StoreSuite) TestNextGenNoFalseFenceAcrossRestart() {
 		s.NotEqual(newGen, rg, "new post-restart gen must not appear in RevokedGens")
 	}
 }
+
+// TestGrantRootSurvivesNonUTF8 (#263): a grant on a directory whose path is not
+// valid UTF-8 is restored byte-exact after a restart.
+func (s *StoreSuite) TestGrantRootSurvivesNonUTF8() {
+	st := s.open()
+	g := Grant{Volume: "vol", Root: "proj/bad\xff", Principal: "alice", Epoch: "e", Gen: 3}
+	s.Require().NoError(st.SaveGrants("vol", []Grant{g}))
+	s.Require().NoError(st.Close())
+
+	st = s.open()
+	defer func() { s.Require().NoError(st.Close()) }()
+	got, err := st.LoadGrants()
+	s.Require().NoError(err)
+	s.Require().Len(got, 1)
+	s.Equal(g.Root, got[0].Root)
+}

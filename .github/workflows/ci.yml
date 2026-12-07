@@ -189,17 +189,11 @@ jobs:
         with:
           version: 3.51.1
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      # protoc is the one unpinned variable in proto generation (the Go
-      # plugins are pinned via go.mod's tool block), so install the exact
-      # release the committed stubs were generated with (see the
-      # "protoc vX.Y.Z" header in pkg/proto/*.pb.go) and verify its digest.
-      - name: Install pinned protoc
-        run: |
-          curl -fsSL -o /tmp/protoc.zip \
-            https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protoc-21.12-linux-x86_64.zip
-          echo "3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8  /tmp/protoc.zip" | sha256sum -c -
-          sudo unzip -o -q /tmp/protoc.zip -d /usr/local bin/protoc 'include/*'
-          protoc --version
+      # protoc is the one variable in proto generation outside go.mod (the Go
+      # plugins are pinned via its tool block). `task gen:grpc` installs the
+      # exact, digest-verified release from the Taskfile (setup:protoc) — the
+      # one the committed stubs were generated with (their "protoc vX.Y.Z"
+      # header).
       - name: Install pinned protoc plugins
         # Installs go.mod's `tool (...)` block (protoc-gen-go, protoc-gen-go-grpc).
         run: go install tool
@@ -216,26 +210,10 @@ jobs:
           }
 
   build-nocgo:
-    # Guard the no-cgo Linux build invariant: the cgofuse adapter files are
-    # gated //go:build darwin || cgofuse so they must never leak into the
-    # default CGO_ENABLED=0 build. Fails immediately if a new file is missing
-    # the build tag.
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: 'go.mod'
-          cache-dependency-path: 'go.sum'
-      - name: Verify no-cgo Linux build
-        run: CGO_ENABLED=0 go build ./...
-
-  cgofs-conformance:
-    # Build and run the cgofuse adapter suites on Linux with libfuse-dev.
-    # The suites call adapter methods directly — they do not mount — so only
-    # the FUSE2 headers are needed (no FUSE device, no kext).
+    # The client is cgo-free on every platform (go-fuse: the kernel FUSE driver
+    # on Linux, macFUSE on darwin), so the darwin client is cross-compiled and
+    # vetted here — no macOS runner. The server is Linux-only; darwin covers the
+    # client entry points and the packages it ships.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -245,42 +223,16 @@ jobs:
         with:
           go-version-file: 'go.mod'
           cache-dependency-path: 'go.sum'
-      - name: Install libfuse (FUSE2 headers for cgofuse)
-        run: sudo apt-get update && sudo apt-get install -y libfuse-dev
-      - name: Run cgofs adapter suites (no mount)
-        run: CGO_ENABLED=1 go test -tags cgofuse ./pkg/client/fuse/cgofs/... -v
-
-  macos-build:
-    # Build the darwin client with cgo on a real macOS runner. The cgofuse
-    # adapter is selected by the darwin build tag (establish_cgofuse.go is
-    # //go:build darwin || cgofuse), so no explicit tag is needed — cmd/...
-    # pulls it in automatically on darwin. The macFUSE kext cannot load in
-    # the CI sandbox (SIP), but headers are present after the brew install,
-    # which is sufficient to prove the build compiles end-to-end.
-    runs-on: macos-latest
-    # 30m (was 15m): `brew install --cask macfuse` alone intermittently takes
-    # >10 min on GitHub's macOS runners; at 15m the job was cancelled several
-    # times, which blocks the release gate (it needs a fully green CI run).
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: 'go.mod'
-          cache-dependency-path: 'go.sum'
-      - name: Install macFUSE
-        run: brew install --cask macfuse
-      - name: Build darwin client (cgo)
-        run: CGO_ENABLED=1 go build ./cmd/...
-
-  # NOTE: the old `build-darwin` cross-compile guard (GOOS=darwin CGO_ENABLED=0
-  # on ubuntu) was removed: the darwin client now selects the cgofuse adapter
-  # (establish_cgofuse.go is //go:build darwin || cgofuse), which requires cgo +
-  # the FUSE headers, so darwin can no longer be cross-compiled from Linux. The
-  # `macos-build` job above builds the darwin client with cgo on a real macOS
-  # runner, which also catches any Linux-only syscall leaking into the darwin
-  # build.
+      - name: Verify no-cgo Linux build
+        run: CGO_ENABLED=0 go build ./...
+      - name: Cross-compile + vet the darwin client (no cgo)
+        run: |
+          for arch in amd64 arm64; do
+            echo "== darwin/${arch} =="
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$arch go build -o /dev/null ./cmd/...
+          done
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./cmd/... ./pkg/client/mount/ ./pkg/client/fuse/...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -c -o /dev/null ./pkg/client/mount/
 
   chart:
     # Lint the Helm chart and check what each ci/*-values.yaml renders

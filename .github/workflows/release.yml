@@ -26,83 +26,8 @@ permissions:
 
 jobs:
 
-  # Build the macOS client on a real Mac: it selects the cgofuse adapter, which
-  # needs cgo + the FUSE headers, so it can't be cross-compiled on the Linux
-  # release runner. Archives match goreleaser's linux naming; the release job
-  # downloads them and goreleaser folds them into the single checksums.txt and
-  # the release via the extra_files globs in .goreleaser.yaml.
-  darwin-binaries:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v7
-      with:
-        fetch-depth: 0
-        fetch-tags: true
-
-    - name: Setup Go
-      uses: actions/setup-go@v7
-      with:
-        go-version-file: 'go.mod'
-
-    - name: Install macFUSE (FUSE headers for the cgofuse build)
-      run: brew install --cask macfuse
-
-    - name: Install svu
-      run: go install github.com/caarlos0/svu@v1.12.0
-
-    - name: Build + archive darwin binaries
-      env:
-        RELEASE_TYPE: ${{ github.event.inputs.type }}
-      run: |
-        set -euo pipefail
-        # Split declare/assign so $() exit status isn't masked (shellcheck SC2155).
-        GOPATH_BIN="$(go env GOPATH)/bin"
-        export PATH="$PATH:$GOPATH_BIN"
-        # Compute the same tag the release job will (svu is deterministic for a
-        # given history), so the darwin archive name + version ldflags match the
-        # Linux artifacts. Snapshot is best-effort (it is not published).
-        case "$RELEASE_TYPE" in
-          production) TAG="$(svu next)" ;;
-          alpha)      TAG="$(svu prerelease --pre-release alpha)" ;;
-          *)          TAG="$(svu next)" ;;
-        esac
-        VERSION="${TAG#v}"
-        COMMIT="$(git rev-parse HEAD)"
-        DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        LDFLAGS="-s -w -X go.gmountie.dev/gmountie/pkg.version=${VERSION} -X go.gmountie.dev/gmountie/pkg.commit=${COMMIT} -X go.gmountie.dev/gmountie/pkg.date=${DATE}"
-        mkdir -p dist-darwin
-        for arch in arm64 amd64; do
-          echo "== building darwin/${arch} (version=${VERSION}) =="
-          rm -rf stage && mkdir -p stage
-          if [ "$arch" = "amd64" ]; then
-            CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" \
-              go build -trimpath -buildvcs=true -ldflags "$LDFLAGS" -o stage/gmountie ./cmd
-          else
-            CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-              go build -trimpath -buildvcs=true -ldflags "$LDFLAGS" -o stage/gmountie ./cmd
-          fi
-          cp LICENSE README.md CHANGELOG.md stage/
-          # examples/ is optional — goreleaser's archive skips it when absent;
-          # match that so the archive contents stay in lockstep with Linux.
-          contents=(gmountie LICENSE README.md CHANGELOG.md)
-          if [ -d examples ]; then cp -R examples stage/examples; contents+=(examples); fi
-          tar -C stage -czf "dist-darwin/gMountie_${VERSION}_darwin_${arch}.tar.gz" \
-            "${contents[@]}"
-        done
-        echo "== darwin archives ==" && ls -la dist-darwin/
-
-    - name: Upload darwin archives
-      uses: actions/upload-artifact@v7
-      with:
-        name: darwin-archives
-        path: dist-darwin/
-        if-no-files-found: error
-
   release:
     runs-on: ubuntu-latest
-    needs: darwin-binaries
     timeout-minutes: 45
     outputs:
       tag: ${{ steps.push_tags.outputs.tag }}
@@ -159,10 +84,10 @@ jobs:
         cosign-release: 'v2.5.2'
 
     - name: Install syft
-      uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
 
     - name: Login to ghcr.io
-      uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
       with:
         registry: ghcr.io
         username: ${{github.actor}}
@@ -189,16 +114,6 @@ jobs:
       # --skip=sign: don't keyless-sign throwaway snapshot artifacts (docker
       # signing already no-ops since snapshots aren't pushed).
       run: echo "flags=--snapshot --skip=sign" >> "$GITHUB_ENV"
-
-    # The darwin-binaries job built + archived the macOS client (cgo, on a Mac).
-    # Place its archives where goreleaser's checksum.extra_files /
-    # release.extra_files globs expect them (dist-darwin/), so they land in the
-    # single signed checksums.txt and the release.
-    - name: Download darwin archives
-      uses: actions/download-artifact@v8
-      with:
-        name: darwin-archives
-        path: dist-darwin
 
     # Push the tag BEFORE GoReleaser: when GoReleaser publishes a release for a
     # tag the remote doesn't have yet, GitHub creates the tag at the default
@@ -235,7 +150,7 @@ jobs:
     #     --version <release-tag-minus-leading-v>
     - name: Set up Helm
       if: ${{ github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
-      uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
+      uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
       with:
         version: v3.16.4
 

@@ -26,7 +26,7 @@ You'll need **Go 1.2x** and [**Task**](https://taskfile.dev) (`go-task`), which 
 
 ```bash
 git clone https://github.com/gMountie/gMountie && cd gMountie
-task setup          # installs git hooks and dev tooling (protoc plugins, mockery, linters)
+task setup          # installs git hooks and dev tooling (pinned protoc + plugins, mockery, linters)
 ```
 
 Some tasks need extra tools: `protoc` for regenerating gRPC stubs, and `fuse3` (`/dev/fuse`) to run the FUSE end-to-end tests. `task setup:tools` / `task setup:system` help bootstrap these.

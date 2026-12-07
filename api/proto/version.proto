@@ -1,6 +1,12 @@
-syntax = "proto3";
+edition = "2023";
 package gmountie;
 option go_package = "pkg/proto";
+option features.field_presence = IMPLICIT;
+option features.utf8_validation = NONE;
+// ^ Edition 2023 with proto3 semantics (implicit presence), except that string
+// fields are NOT validated as UTF-8: they carry file names, which are bytes on
+// Linux — one non-UTF-8 name used to fail (un)marshalling of its whole
+// directory listing (#263).
 
 message VersionRequest {}
 
