@@ -1,6 +1,7 @@
 package watermark
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -84,8 +85,11 @@ func (s *StoreSuite) TestEpochNamespacesRecords() {
 	s.Require().NoError(err)
 	g2, err := st.NextGen(e2)
 	s.Require().NoError(err)
-	s.Equal(uint64(1), g2, "each epoch has its own gen counter starting at 1")
+	g2b, err := st.NextGen(e2)
+	s.Require().NoError(err)
 	s.NotZero(g1)
+	s.NotZero(g2)
+	s.Equal(g2+1, g2b, "each epoch has its own gen counter")
 }
 
 func (s *StoreSuite) TestGetMissingIsZeroRecord() {
@@ -97,8 +101,8 @@ func (s *StoreSuite) TestGetMissingIsZeroRecord() {
 	s.Empty(r.RevokedGens)
 }
 
-// TestNextGenMonotoneAndPerKey verifies that NextGen returns 1,2,3,... and
-// that two different keys have independent counters.
+// TestNextGenMonotoneAndPerKey verifies that NextGen counts up by one per
+// key, and that two different keys have independent counters.
 func (s *StoreSuite) TestNextGenMonotoneAndPerKey() {
 	k1 := Key{Identity: "alice", Volume: "vol"}
 	k2 := Key{Identity: "bob", Volume: "vol"}
@@ -107,20 +111,42 @@ func (s *StoreSuite) TestNextGenMonotoneAndPerKey() {
 
 	g1, err := st.NextGen(k1)
 	s.Require().NoError(err)
-	s.Equal(uint64(1), g1)
-
+	s.NotZero(g1)
 	g2, err := st.NextGen(k1)
 	s.Require().NoError(err)
-	s.Equal(uint64(2), g2)
-
+	s.Equal(g1+1, g2)
 	g3, err := st.NextGen(k1)
 	s.Require().NoError(err)
-	s.Equal(uint64(3), g3)
+	s.Equal(g2+1, g3)
 
-	// k2 is a separate key — starts its own counter at 1.
+	// k2 is a separate key with its own counter: k1's next gen is unaffected.
 	gk2, err := st.NextGen(k2)
 	s.Require().NoError(err)
-	s.Equal(uint64(1), gk2, "distinct keys must have independent counters")
+	s.NotZero(gk2)
+	g4, err := st.NextGen(k1)
+	s.Require().NoError(err)
+	s.Equal(g3+1, g4, "distinct keys must have independent counters")
+}
+
+// TestNextGenUniqueAcrossServers: two servers issuing the first gen for the
+// same WAL identity (a client cache dir reused against another server) must
+// not collide. A server's Apply accepts only gens it holds for the identity,
+// so with per-server counters both starting at 1, the second server took the
+// first server's pending ops (gen 1) as its own. The first gen of a key is
+// random-based (< 2^62, exact through the JSON records).
+func (s *StoreSuite) TestNextGenUniqueAcrossServers() {
+	k := Key{Identity: "alice", Volume: "shared", Epoch: "same-cache-dir"}
+	seen := map[uint64]bool{}
+	for i := range 20 {
+		st, err := OpenBBolt(filepath.Join(s.dir, fmt.Sprintf("server%d.db", i)))
+		s.Require().NoError(err)
+		g, err := st.NextGen(k)
+		s.Require().NoError(err)
+		s.Require().NoError(st.Close())
+		s.False(seen[g], "server %d issued a gen another server already issued: %d", i, g)
+		s.Less(g, uint64(1)<<62+1)
+		seen[g] = true
+	}
 }
 
 // TestNextGenDurableAcrossRestart verifies that reopening the store on the
