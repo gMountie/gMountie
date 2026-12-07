@@ -1482,3 +1482,32 @@ func (s *LayerSuite) TestDeferredXattrValueOwnsItsBytes() {
 	}
 	s.Equal("v1", string(logged), "value recorded in the log (what the flush replays)")
 }
+
+// TestSetAttrOnQuarantinedPathGoesSynchronous (#296): a mutation of a poisoned
+// path while the grant is still held reaches the inner backend instead of
+// retrying the quarantine refusal forever.
+func (s *LayerSuite) TestSetAttrOnQuarantinedPathGoesSynchronous() {
+	_, mst := s.fs.Mkdir(s.ctx, "bad", 0o755)
+	s.Require().Equal(proto.FsError_FS_OK, mst)
+	q, err := wal.OpenQuarantine(filepath.Join(s.T().TempDir(), wal.QuarantineFile))
+	s.Require().NoError(err)
+	s.Require().NoError(q.Add([]wal.QuarantinedOp{{Op: wal.Op{Kind: wal.OpMkdir, Path: "bad"}, Reason: "refused"}}))
+	s.coord = wal.NewCoordinator(s.mgr, s.log, s.ovl, wal.WithQuarantine(q))
+	s.layer = wal.NewLayer(s.fs, s.mgr, s.coord)
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "."})
+
+	done := make(chan proto.FsError, 1)
+	go func() {
+		_, st := s.layer.SetAttr(s.ctx, "bad", backend.SetAttrIn{Valid: backend.FATTR_MODE, Mode: 0o700})
+		done <- st
+	}()
+	select {
+	case st := <-done:
+		s.Equal(proto.FsError_FS_OK, st)
+	case <-time.After(5 * time.Second):
+		s.FailNow("SetAttr never returned: it spins on the quarantine refusal (#296)")
+	}
+	a, st := s.fs.Stat(s.ctx, "bad")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal(uint32(0o700), a.Mode&0o777, "applied synchronously to the inner backend")
+}

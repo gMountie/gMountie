@@ -1075,3 +1075,52 @@ func (s *FlushSuite) TestFsyncIgnoresCancelledRequestCtx() {
 	s.Equal(proto.FsError_FS_OK, s.coord.Fsync(ctx))
 	s.Zero(s.log.PendingOps())
 }
+
+// poisonPath quarantines path via a refused flush while the grant stays held.
+func (s *FlushSuite) poisonPath(p string) {
+	q, err := OpenQuarantine(filepath.Join(s.T().TempDir(), QuarantineFile))
+	s.Require().NoError(err)
+	s.coord.quarantine = q
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "."})
+	s.Require().NoError(q.Add([]QuarantinedOp{{Op: Op{Kind: OpCreate, Path: p}, Reason: "refused"}}))
+	s.Require().True(s.mgr.IsWriteDelegated(p), "the grant is still held")
+}
+
+// within fails the test instead of hanging when f never returns (#296).
+func (s *FlushSuite) within(what string, f func()) {
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.FailNow(what + " never returned: it spins on the quarantine refusal (#296)")
+	}
+}
+
+// TestDrainToQuarantinedPathGoesToWire (#296): a buffered write to a poisoned
+// path while the grant is still held goes synchronously to the wire, instead
+// of retrying the refusal forever.
+func (s *FlushSuite) TestDrainToQuarantinedPathGoesToWire() {
+	s.poisonPath("bad")
+	var wired []byte
+	wire := func(_ context.Context, data []byte, _ int64, _ string) proto.FsError {
+		wired = data
+		return proto.FsError_FS_OK
+	}
+	var st proto.FsError
+	s.within("Drain", func() {
+		st = s.coord.Drain(context.Background(), "bad/f", []byte("x"), 0, "r1", wire)
+	})
+	s.Equal(proto.FsError_FS_OK, st)
+	s.Equal([]byte("x"), wired)
+	s.Zero(s.log.PendingOps(), "nothing deferred under a poisoned path")
+}
+
+// The refusal stays an ErrNotDelegated for callers' synchronous fallback, but
+// is distinguishable from a transient admission race.
+func (s *FlushSuite) TestQuarantineRefusalIsFinal() {
+	s.poisonPath("bad")
+	err := s.coord.RecordOp(Op{Kind: OpWrite, Path: "bad", Data: []byte("x")})
+	s.Require().ErrorIs(err, ErrNotDelegated)
+	s.Require().ErrorIs(err, ErrQuarantined)
+}

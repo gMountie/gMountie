@@ -39,6 +39,7 @@ import (
 	"bytes"
 	"context"
 	stderrors "errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,6 +69,14 @@ var ErrNotDelegated = stderrors.New("wal: path not write-delegated")
 // under recordMu, atomically with the append — an unlocked pre-check could
 // race a concurrent commitFlushed clearing the node between decision and
 // append.
+// ErrQuarantined is RecordOp's refusal for a poisoned path (a refused op is
+// quarantined there) while its grant is still held. It wraps ErrNotDelegated
+// so callers take their synchronous fallback, but unlike a plain
+// ErrNotDelegated under a held grant it is final, not an admission race:
+// retry loops must not spin on it (#296). Quarantining moved every pending op
+// touching the path out of the log, so the synchronous path is safe.
+var ErrQuarantined = fmt.Errorf("%w: path quarantined", ErrNotDelegated)
+
 var ErrNotOwned = stderrors.New("wal: rename source not overlay-owned")
 
 // Coordinator ties the WAL log, the pending overlay, and the delegation
@@ -250,6 +259,11 @@ func (c *Coordinator) Drain(
 		if !stderrors.Is(err, ErrNotDelegated) {
 			return proto.FsError_FS_EIO
 		}
+		if stderrors.Is(err, ErrQuarantined) {
+			// Final, not an admission race: nothing for the path is pending
+			// (quarantining moved it all out of the log), so the wire is safe.
+			return wireFlush(ctx, pendingData, pendingOff, requestID)
+		}
 		// Refused. If a drain is in flight, park; either way the top-of-loop
 		// snapshot re-decides atomically (a drain that ended grant-RETAINED
 		// re-admits next iteration; grant-GONE exits to the wire). Every
@@ -347,7 +361,7 @@ func (c *Coordinator) RecordOp(op Op) error {
 	// synchronously: the server's verdict reaches the application directly
 	// instead of piling more deferred ops onto a path that cannot apply.
 	if q := c.quarantine; q != nil && (q.Covers(op.Path) || q.Covers(op.NewPath)) {
-		return ErrNotDelegated
+		return ErrQuarantined
 	}
 	// A rename's overlay-ownership decision must be atomic with the append:
 	// checked outside recordMu, a concurrent commitFlushed could clear the
