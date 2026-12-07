@@ -175,6 +175,7 @@ func newWALStack(t *testing.T, tc *utils.AppTestingContext, user, pass, volName 
 	overlay := wal.NewOverlay()
 	inv := &trackingInvalidator{}
 	mgr := clientdelegation.NewManager(inv)
+	mgr.SetWalEpoch(walLog.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 
 	coord := wal.NewCoordinator(mgr, walLog, overlay,
 		wal.WithApplyFactory(func(ctx context.Context) (proto.RpcFs_ApplyClient, error) {
@@ -616,6 +617,7 @@ func (s *WalE2ESuite) TestLossLogging() {
 
 	overlay := wal.NewOverlay()
 	lossMgr := clientdelegation.NewManager(&trackingInvalidator{})
+	lossMgr.SetWalEpoch(walLog.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 	cl, err := tc.NewClientAs("user", "pass")
 	r.NoError(err)
 	defer cl.Close()
@@ -716,6 +718,7 @@ func (s *WalE2ESuite) TestUnmountFlush_DataReachesServer() {
 	overlay := wal.NewOverlay()
 	inv := &trackingInvalidator{}
 	mgr := clientdelegation.NewManager(inv)
+	mgr.SetWalEpoch(walLog.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 
 	// Build coordinator with SAME options as single.go: factory from real client,
 	// volume name, and mount-level caller (uid/gid/pid of this process).
@@ -811,6 +814,7 @@ func (s *WalE2ESuite) TestCloseFlushFailure_LoudLossLog() {
 
 	overlay := wal.NewOverlay()
 	lossMgr := clientdelegation.NewManager(&trackingInvalidator{})
+	lossMgr.SetWalEpoch(walLog.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 	mountCaller := &proto.Caller{
 		Owner: &proto.Owner{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())},
 		Pid:   uint32(os.Getpid()),
@@ -905,6 +909,7 @@ func (s *WalE2ESuite) TestStartupRecovery_RebuildAndReplay() {
 	r.NoError(err, "open seed log")
 
 	seedMgr := clientdelegation.NewManager(&trackingInvalidator{})
+	seedMgr.SetWalEpoch(seedLog.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 	seedOverlay := wal.NewOverlay()
 	seedCoord := wal.NewCoordinator(seedMgr, seedLog, seedOverlay,
 		wal.WithApplyFactory(func(ctx context.Context) (proto.RpcFs_ApplyClient, error) {
@@ -933,6 +938,7 @@ func (s *WalE2ESuite) TestStartupRecovery_RebuildAndReplay() {
 
 	freshOverlay := wal.NewOverlay()
 	freshMgr := clientdelegation.NewManager(&trackingInvalidator{})
+	freshMgr.SetWalEpoch(freshLog.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 	freshCoord := wal.NewCoordinator(freshMgr, freshLog, freshOverlay,
 		wal.WithApplyFactory(func(ctx context.Context) (proto.RpcFs_ApplyClient, error) {
 			return cl.Fs().Apply(ctx)
@@ -986,6 +992,7 @@ func (s *WalE2ESuite) TestStartupRecovery_EmptyWAL_NoOp() {
 
 	freshOverlay := wal.NewOverlay()
 	freshMgr := clientdelegation.NewManager(&trackingInvalidator{})
+	freshMgr.SetWalEpoch(freshLog.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 	freshCoord := wal.NewCoordinator(freshMgr, freshLog, freshOverlay,
 		wal.WithApplyFactory(func(ctx context.Context) (proto.RpcFs_ApplyClient, error) {
 			return cl.Fs().Apply(ctx)
@@ -1044,6 +1051,7 @@ func (s *WalE2ESuite) TestStaleReplayIsFencedAfterHandoff() {
 	overlayA := wal.NewOverlay()
 	invA := &trackingInvalidator{}
 	mgrA := clientdelegation.NewManager(invA)
+	mgrA.SetWalEpoch(walLogA.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 
 	clA, err := tc.NewClientAs("user", "pass")
 	r.NoError(err, "NewClientAs A")
@@ -1128,6 +1136,7 @@ func (s *WalE2ESuite) TestStaleReplayIsFencedAfterHandoff() {
 
 	overlayA2 := wal.NewOverlay()
 	mgrA2 := clientdelegation.NewManager(&trackingInvalidator{})
+	mgrA2.SetWalEpoch(walLogA2.Epoch()) // as mount/single.go: grants are keyed by the log's epoch
 	clA2, err := tc.NewClientAs("user", "pass")
 	r.NoError(err, "NewClientAs A2 (resurrected)")
 	defer clA2.Close()
