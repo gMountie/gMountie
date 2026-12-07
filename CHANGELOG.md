@@ -2,6 +2,48 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
+## [v0.34.0-alpha.5] — 2026-12-07
+
+**Breaking — upgrade the client and the server together.** New RPCs (fd-based `FGetAttr`/`FSetAttr`, rename flags) mean an older client or server can't use the fixes below. On macOS, **FUSE-T is no longer supported**: install [macFUSE](https://macfuse.io). The `fuse.provider` and `fuse.fuset_backend` config keys are removed, and a client config that still sets either one fails to load — delete those lines.
+
+### Fixed — data safety
+
+- **Metadata ops on an open but deleted file hit the volume root.** `fchmod`, `futimes`, `fsetxattr` or `ftruncate` on a file that was unlinked while open (or whose directory was deleted) were applied to the volume root, or to an unrelated file that now had the old name. They now act on the open file itself.
+- **Write caching: an open file could overwrite a different file.** After a rename onto its name, or a delete and re-create, writes through a still-open file landed in the *new* file. Open files now follow renames and deletes the write cache has not sent yet.
+- **Write caching: pending writes could be replayed into another server.** A client cache dir reused against a second server with a same-named volume (two first-run servers are both called `shared`) applied the first server's unsent writes there. The server now refuses writes it never granted, and grant numbers are unique across servers.
+- **Write caching: a hang after the server refused a write.** Once a deferred op was refused and its path set aside (quarantined), the next write to that path spun forever at 100% CPU.
+- **Write caching: concurrent renames and deletes no longer make the server refuse writes.** Under heavy concurrent churn, ops were recorded under names a racing rename or delete had already moved, so the server refused them on replay and the result differed from what the mount showed.
+- **`rename` with `RENAME_EXCHANGE` / `RENAME_NOREPLACE`** acted as a plain rename (an exchange lost a file). The flags now reach the server.
+- **Appends from several clients overwrote each other.** `O_APPEND` writes now always land at the end of the file.
+- **Write caching: `truncate -s 100G` could exhaust memory**, since the deferred file data was held densely. It is now sparse.
+- **File names that are not valid UTF-8 work.** One such name made its whole directory unreadable (I/O error), and creating one failed.
+
+### Fixed — correctness
+
+- POSIX record locks (`fcntl`) now belong to the process, not the file descriptor: a process no longer conflicts with itself through a second fd, and closing any of its fds releases its locks.
+- Write caching: a write through one hard-link name is visible through the other names at once.
+- Write caching: operations whose result depends on the server — a `chmod` removing your own access, `setxattr` with `XATTR_CREATE`/`XATTR_REPLACE`, `chown` to another user — are no longer cached; the server decides and you get its answer.
+- Write caching: an open file that was deleted stays readable and writable through its fd, as on a local disk.
+- `stat` of a file no longer succeeds from cache after its directory loses search permission.
+- `du` no longer shows 0 for files just written.
+- `fstat` on an open, deleted file reports that file, not its parent directory.
+- A non-root server's first-run volume can be mounted, and a mount that fails no longer leaves a dead mountpoint behind.
+- `/readyz` fails when a volume's root directory was deleted and recreated under the running server.
+
+### CLI and config
+
+- `gmountie status` shows dead mounts (left by a killed mount process), and `gmountie mount` cleans one up before mounting over it.
+- A negative cache TTL is rejected (it used to mean "never expire"); host/port validation errors and a missing password say what is wrong.
+
+### Performance
+
+- Creating files in a directory the client has fully listed no longer asks the server whether each name exists first: `cp -a` and `npm install` drop from about one lookup per file to one in total.
+
+### Platforms and build
+
+- The macOS client is cgo-free and built on Linux (CI and releases no longer need a Mac). It mounts through macFUSE only.
+- `protoc` is pinned (29.3, digest-verified) and installed by `task setup:protoc`; the protos use edition 2023.
+
 ## [v0.34.0-alpha.4] — 2026-12-07
 
 **Upgrade if you use write caching (`wal.enabled`) or run anything that fsyncs directories** (Postgres, SQLite, editors' atomic saves). No config or on-disk changes; one new RPC (`FsyncPath`), so the client and server must both be at this version for directory fsync and the write-caching fsync barrier.
