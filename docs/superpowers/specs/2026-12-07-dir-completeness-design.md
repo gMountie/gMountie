@@ -97,6 +97,14 @@ per-name negative TTL is 30 s.
   fn)` that clones the entry slice, applies `fn`, and replaces it under the same
   `putChecked`/gen re-check pattern as `putAtIf`.
 - It keeps the listing's **existing epoch stamp**: an edit never upgrades trust.
+- **Concurrent local edits and in-flight fetches** (found while planning). An edit must bump the
+  listing's invalidation generation, so a ListDir that sampled the server before the mutation
+  can't insert its stale result afterwards. A bare gen check would then also make *sibling local
+  edits* fail: two creates in one dir would drop the listing, and npm creates in parallel.
+  - So `dirCache` counts edit-originated bumps per stripe. An edit is allowed when every gen bump
+    since its token came from an edit.
+  - Edits are serialized under one mutex.
+  - The full algorithm is in the plan (Task 1).
 
 **Race safety of mkdir-empty.**
 - Mkdir captures `b.dir.token(p)` for the *new* dir before the RPC, then calls
