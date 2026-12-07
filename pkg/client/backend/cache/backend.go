@@ -707,13 +707,14 @@ func (b *cachedBackend) Access(ctx context.Context, p string, mode uint32) proto
 func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(linkPath)
+	parent := pathParent(linkPath)
+	ptok := b.dir.editToken(parent)
 	a, st := b.Inner.Symlink(ctx, target, linkPath)
 	if st != proto.FsError_FS_OK {
 		return nil, st
 	}
 	untouched := b.attr.current(linkPath, tok)
-	parent := pathParent(linkPath)
-	b.dir.invalidate(parent)
+	b.addToParent(parent, ptok, pathBase(linkPath), a)
 	b.attr.bumpParentEntryAdded(parent) // #158: symlink create doesn't change parent nlink (see Create)
 	b.attr.invalidate(linkPath)
 	b.access.invalidate(linkPath)
@@ -814,12 +815,13 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 	full := joinPath(parent, name)
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(full)
+	ptok := b.dir.editToken(parent)
 	h, a, st := b.Inner.Create(ctx, parent, name, flags, mode)
 	if st != proto.FsError_FS_OK {
 		return nil, nil, st
 	}
 	untouched := b.attr.current(full, tok)
-	b.dir.invalidate(parent)
+	b.addToParent(parent, ptok, name, a)
 	// #158: refresh the parent's mtime/ctime instead of evicting it. Adding a
 	// regular-file entry doesn't change the parent's mode/uid/gid (what
 	// default_permissions checks) or nlink, so the cached parent stays correct
@@ -936,19 +938,24 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 
 // --- Path-level mutating ops ---
 
-// Mkdir invalidates the parent (new dirent bumps its mtime) and primes the
-// attr cache from the reply attrs (like Create); nil attrs (server stat
-// failed) just drop any negative-cached entry so the next Stat refetches.
+// Mkdir adds the new dirent to the parent's listing in place, invalidates the
+// parent attr (nlink/mtime changed), seeds an empty listing for the new dir
+// (known empty: dir-completeness), and primes the attr cache from the reply
+// attrs (like Create); nil attrs (server stat failed) just drop any
+// negative-cached entry so the next Stat refetches.
 func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(p)
+	parent := pathParent(p)
+	ptok := b.dir.editToken(parent)
+	ctok := b.dir.token(p) // a push for p/x racing the RPC must veto "empty"
 	a, st := b.Inner.Mkdir(ctx, p, mode)
 	if st != proto.FsError_FS_OK {
 		return nil, st
 	}
 	untouched := b.attr.current(p, tok)
-	parent := pathParent(p)
-	b.dir.invalidate(parent)
+	b.addToParent(parent, ptok, pathBase(p), a)
+	b.dir.putEmptyIf(p, epoch, ctok)
 	b.attr.invalidate(parent)
 	b.attr.invalidate(p) // drop any negative-cached entry for the just-created path
 	b.access.invalidate(p)
@@ -1081,6 +1088,26 @@ func joinPath(parent, name string) string {
 		return name
 	}
 	return parent + "/" + name
+}
+
+// pathBase returns the final component of p (its name in pathParent(p)'s
+// listing).
+func pathBase(p string) string {
+	return p[strings.LastIndex(p, "/")+1:]
+}
+
+// addToParent records a client-created child in parent's cached listing in
+// place, so the listing stays complete (dir-completeness): the next new name
+// in parent is still answered locally and readdir stays a cache hit. Nil reply
+// attrs (no Ino/Mode for the dirent) or a refused edit (the listing was
+// invalidated since tok, or isn't cached) drop the listing instead.
+func (b *cachedBackend) addToParent(parent string, tok editToken, name string, a *backend.Attr) {
+	if a != nil && b.dir.mutate(parent, tok, func(es []backend.DirEntry) []backend.DirEntry {
+		return withEntry(es, backend.DirEntry{Ino: a.Ino, Mode: a.Mode, Name: name})
+	}) {
+		return
+	}
+	b.dir.invalidate(parent)
 }
 
 // pathParent returns the parent directory portion of p. "" represents the
