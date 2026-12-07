@@ -88,7 +88,7 @@ Smaller and simpler. One mount model:
 extracted from this repo for a future separate desktop repository.)
 
 The mount itself is FUSE-bound behind a platform-independent backend seam: Linux
-mounts via `hanwen/go-fuse`, macOS via a cgofuse adapter over the same seam. See
+and macOS (macFUSE) both mount via `hanwen/go-fuse` over the same seam. See
 [macOS mount](macos-mount.md).
 
 The client also runs a small gRPC client wrapper that:
@@ -281,7 +281,7 @@ Two layers of error stack on the wire:
 
 The mapping lives in `pkg/common/fserr`, built on Go's `syscall.Errno` (whose
 `E*` constants are already per-GOOS-correct), so one table serves both the
-go-fuse (Linux) and cgofuse (macOS) adapters host-correctly; only codes whose
+Linux and macOS (macFUSE) builds of the go-fuse adapter host-correctly; only codes whose
 *name* differs across OSes need a build-tagged shim (`FS_ENO_XATTR` → Linux
 `ENODATA` / Darwin `ENOATTR`). This is why errno *numbers* never go on the wire:
 a Linux `ENOTEMPTY` (39) must reach the macFUSE kernel as Darwin's 66, not as
@@ -357,7 +357,7 @@ fd, so the go-fuse client restores per-owner semantics at the raw FUSE layer
 locks. One gap is known: a parent and child sharing one open file description
 after `fork(2)` do not conflict with each other. Locks are not re-asserted
 after a server restart (see [Reliability & Recovery](reliability-and-recovery.md)),
-and the FUSE-T path does not forward them (see [macOS mount](macos-mount.md)).
+and macFUSE does not support them (see [macOS mount](macos-mount.md)).
 
 The protocol still does not do:
 

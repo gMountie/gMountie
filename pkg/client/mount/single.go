@@ -413,12 +413,12 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	m.backends.Store(volume, composed)
 	m.releases.Store(volume, &releaseState{done: make(chan struct{})})
 
-	handle, err := establishMount(mountPath, volume, m.client.GetEndpoint(), composed, m.fuse, params.MaxWriteBytes, m.client.MetaTimeout(), params.DefaultPermissions)
+	handle, err := establishMount(mountPath, volume, m.client.GetEndpoint(), composed, m.fuse, params.MaxWriteBytes, params.DefaultPermissions)
 	if err == nil && remoteSrc != nil {
 		// Push events must also invalidate the KERNEL caches (dentries cached
 		// for entry_timeout), not just the client cache — see
-		// gofuse.KernelNotifier. Adapters without kernel notification
-		// (cgofuse/FUSE-T) don't offer one.
+		// gofuse.KernelNotifier. A mount handle without kernel notification
+		// doesn't offer one.
 		if kn, ok := handle.(interface {
 			kernelNotifier() backend.RemoteChangeListener
 		}); ok {

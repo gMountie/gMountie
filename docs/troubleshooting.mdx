@@ -109,7 +109,7 @@ The auth handshake failed.
 
 ## macOS
 
-- **Install a FUSE provider first**: [macFUSE](https://osxfuse.github.io/) (kernel extension — approve it in *System Settings → Privacy & Security*, then reboot) or [FUSE-T](https://www.fuse-t.org/) (no kernel extension). Without one, `gmountie mount` fails with an install hint.
+- **Install a FUSE provider first**: [macFUSE](https://osxfuse.github.io/) (kernel extension — approve it in *System Settings → Privacy & Security*, then reboot). Without one, `gmountie mount` fails with an install hint.
 - **Finder shows "-50" or "permission denied" copying in, or `._*` files appear**: update gMountie — macOS sends Finder metadata as `com.apple.*` extended attributes, which older clients forwarded with flags the Linux server rejected.
 - **Expose a subdirectory of an ext4/xfs volume, not its root**: the filesystem root's `lost+found` (owned by root) makes Finder copies into the volume fail with `-8060`.
 - `gmountie unmount <path>` works the same; `diskutil unmount <path>` is the macOS fallback for a dead mount.

@@ -8,22 +8,6 @@ import (
 )
 
 const (
-	// DefaultFUSEProvider is the default FUSE provider selection. "auto"
-	// probes known install paths and picks macFUSE if present, falling back
-	// to FUSE-T. Set to "macfuse" or "fuse-t" to skip auto-detection.
-	DefaultFUSEProvider = "auto"
-	// DefaultFUSETBackend selects FUSE-T's mount backend:
-	//   "auto"  (default) — use Apple FSKit when the FskitSrvModule extension is
-	//           present, otherwise NFS. If the FSKit mount fails (e.g. the
-	//           extension is installed but not enabled in System Settings) the
-	//           mount transparently falls back to NFS.
-	//   "fskit" — force FSKit; the mount fails with a clear error if the module
-	//           is missing or the FSKit mount does not succeed (no fallback).
-	//   "nfs"   — force FUSE-T's NFSv4 backend (universally available).
-	// FSKit (macOS 15+) is a native mount that avoids the NFS backend's metadata
-	// amplification (free-space polling, getattr-during-write, AppleDouble
-	// sidecars). FUSE-T only — ignored on the macFUSE (go-fuse) path.
-	DefaultFUSETBackend = "auto"
 	// DefaultFUSEMaxWriteBytes is the default ceiling for FUSE MaxWrite.
 	// go-fuse sets the kernel's max_read to the same value, so this knob
 	// drives both directions of FUSE-kernel transfer size. 1 MiB matches
@@ -93,7 +77,7 @@ const (
 	// `._` AppleDouble sidecar files at the kernel layer (the bindfs approach):
 	// useful only for interop with tools that read `._` files, at the cost of
 	// `._`/.DS_Store clutter and kernel-local (not server-side) xattrs.
-	// macFUSE (go-fuse) path only; ignored on FUSE-T and Linux.
+	// macOS only; ignored on Linux.
 	DefaultFUSEAutoXAttr = false
 )
 
@@ -150,23 +134,12 @@ type FUSEConfig struct {
 	// inside the kernel's dentry cache, so values above ~1 s trade
 	// coherence for fewer LOOKUP RPCs.
 	EntryTimeout time.Duration `validate:"gte=0" mapstructure:"entry_timeout"`
-	// Provider selects the macOS FUSE implementation: "auto" (default)
-	// probes known install paths and picks macFUSE if present, falling back
-	// to FUSE-T. Pin to "macfuse" or "fuse-t" to skip auto-detection.
-	// Has no effect on Linux without -tags cgofuse.
-	Provider string `mapstructure:"provider"`
-	// FuseTBackend selects FUSE-T's backend: "auto" (default), "nfs", or
-	// "fskit". Only applies when the resolved provider is FUSE-T; ignored for
-	// macFUSE and on Linux. "auto" prefers FSKit when available and falls back
-	// to NFS; "fskit" forces it (macOS 15+ with the FskitSrvModule extension
-	// installed and enabled, else the mount fails clearly).
-	FuseTBackend string `validate:"omitempty,oneof=auto nfs fskit" mapstructure:"fuset_backend"`
 	// AutoXAttr toggles the macFUSE `auto_xattr` mount option (default false).
 	// False (default): mount `noappledouble` — clean, server-side xattrs; Finder
 	// copies work via the SETXATTR-flag translation. True: macFUSE stores all
 	// xattrs in `._` AppleDouble files (bindfs-style), for `._`-reading interop
-	// at the cost of clutter. macFUSE (go-fuse) only; ignored on FUSE-T and
-	// Linux. See DefaultFUSEAutoXAttr.
+	// at the cost of clutter. macOS only; ignored on Linux. See
+	// DefaultFUSEAutoXAttr.
 	AutoXAttr bool `mapstructure:"auto_xattr"`
 }
 
@@ -182,8 +155,6 @@ func NewFUSEConfig(v *viper.Viper) (*FUSEConfig, error) {
 		DirectIO:       DefaultFUSEDirectIO,
 		AttrTimeout:    DefaultFUSEAttrTimeout,
 		EntryTimeout:   DefaultFUSEEntryTimeout,
-		Provider:       DefaultFUSEProvider,
-		FuseTBackend:   DefaultFUSETBackend,
 		AutoXAttr:      DefaultFUSEAutoXAttr,
 	}
 	if v == nil {
@@ -196,8 +167,6 @@ func NewFUSEConfig(v *viper.Viper) (*FUSEConfig, error) {
 	v.SetDefault("direct_io", DefaultFUSEDirectIO)
 	v.SetDefault("attr_timeout", DefaultFUSEAttrTimeout)
 	v.SetDefault("entry_timeout", DefaultFUSEEntryTimeout)
-	v.SetDefault("provider", DefaultFUSEProvider)
-	v.SetDefault("fuset_backend", DefaultFUSETBackend)
 	v.SetDefault("auto_xattr", DefaultFUSEAutoXAttr)
 	if err := v.UnmarshalExact(cfg, viper.DecodeHook(mapstructure.StringToTimeDurationHookFunc())); err != nil {
 		return nil, err

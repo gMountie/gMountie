@@ -20,7 +20,6 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/thanhpk/randstr v1.0.7
 	github.com/typomedia/diskspeed v0.1.0
-	github.com/winfsp/cgofuse v1.6.0
 	github.com/zeebo/xxh3 v1.1.0
 	go.etcd.io/bbolt v1.5.0
 	go.uber.org/goleak v1.3.0

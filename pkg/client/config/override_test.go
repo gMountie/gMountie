@@ -25,7 +25,7 @@ auth:
 // fields (server.address/port use the lowercased field name), nested structs
 // (server.tls.*, rpc.keepalive.*), the inline-PEM fields, and the gaps the old
 // hand-maintained mirror lists missed (cache.stat_fs_ttl/xattr_ttl,
-// fuse.provider/fuset_backend). Per the UnmarshalExact backstop a reflection
+// fuse.attr_timeout). Per the UnmarshalExact backstop a reflection
 // gap fails toward false-rejection, so these positive checks are sufficient.
 func TestOverridableKeys_KnownKeysPresent(t *testing.T) {
 	keys := overridableKeys()
@@ -33,7 +33,7 @@ func TestOverridableKeys_KnownKeysPresent(t *testing.T) {
 		"cache.enabled", "cache.path", "cache.attr_ttl",
 		"cache.statfs_ttl", "cache.xattr_ttl", "cache.subscribe_enabled", // gaps old hand-list missed
 		"wal.enabled",
-		"fuse.attr_timeout", "fuse.provider", "fuse.fuset_backend", // fuse gaps
+		"fuse.attr_timeout", "fuse.auto_xattr", // fuse gaps
 		"server.address", "server.port", "server.endpoint", // untagged fields
 		"server.tls.verify", "server.tls.ca_pem", // nested + inline PEM
 		"rpc.connections", "rpc.keepalive.time", "rpc.keepalive.permit_without_stream", // nested

@@ -276,8 +276,8 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
 - **Server TLS leaf live-reload** (v0.15) — cert rotation without restart on both listeners; see [Security & Transport](design/security-and-transport.md).
 - **Resilient mount retry** (v0.16) — transient FS-RPC failures retry within `rpc.retry_window` (default 60 s) with fresh per-attempt deadlines and a session-change guard; `server.session.grace_period` configurable (default 60 s, must stay ≥ the client window).
 - **`get.gmountie.dev` install script** (v0.16) — `curl | sh` installer published from `website/static/install.sh`; see [Operations & Packaging](design/operations-and-packaging.md).
-- **Client re-architecture** (#167) — layered `backend.FileSystemBackend` stack (identity → observer → WAL → cache → transport) composed in `mount/compose.go`; go-fuse and cgofuse adapters share it.
-- **macOS: FUSE-T (incl. FSKit) and macFUSE** (v0.23–v0.25), Finder-copy fixes (xattr flag translation, #171).
+- **Client re-architecture** (#167) — layered `backend.FileSystemBackend` stack (identity → observer → WAL → cache → transport) composed in `mount/compose.go`; the go-fuse adapter consumes it.
+- **macOS: FUSE-T (incl. FSKit) and macFUSE** (v0.23–v0.25), Finder-copy fixes (xattr flag translation, #171). FUSE-T and the cgofuse adapter were later removed (v0.34): macOS is macFUSE via go-fuse, cgo-free.
 - **WAN metadata wins** (v0.21–v0.25) — connection pool (`rpc.connections`), `CAP_HANDLE_KILLPRIV_V2`, xattr-names priming, Access-RPC flood removal, npm metadata-storm fix.
 - **`--set key=value` / `GMOUNTIE_<KEY>` config overrides** (v0.28, #177).
 - **Write caching (WAL + subtree delegation)** (v0.26–v0.28, #181, #182) — **experimental, default off**. See [Delegation & Recall](design/delegation-recall.md).
@@ -406,8 +406,9 @@ parts that matter here:
   entirely (cleaner; a sizeable refactor).
 - **New capabilities worth evaluating after the move:**
   - **FSKit on macOS** (`fskit`: macFUSE 5.3+, macOS 15.4+, no kernel extension,
-    no cgo via purego) — could replace much of the cgofuse fork for macOS
-    (FUSE-T is not supported by it, so cgofuse stays for FUSE-T users).
+    no cgo via purego) — the kextless macOS option, now that the cgofuse/FUSE-T
+    adapter is gone (v0.34). Needs short attr/entry timeouts there: FSKit has
+    no kernel notifications, so Subscribe invalidations can't reach the kernel.
   - **Windows client** via WinFsp (`winfsp`, amd64/arm64) — gMountie has none today.
   - **Mount handoff without unmounting** (`Server.Stop` + `Server.Dev` +
     `NewServerFromDev`) — upgrade or restart the client process while the

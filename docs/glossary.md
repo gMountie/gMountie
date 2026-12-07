@@ -47,7 +47,7 @@ One-line definitions. Cross-linked into the rest of the docs — when you hit an
 
 **Frame size (`frame_size_bytes`)** — Server-side cap on the size of one streaming Read/Write frame. The client's FUSE `max_write_bytes` is capped at this on mount.
 
-**FUSE** — Filesystem in Userspace. Kernel module that lets `gmountie mount` implement a real filesystem in a regular process. The client runs on Linux and macOS (via macFUSE / FUSE-T); the server is Linux-only. See [Wire protocol](./concepts/wire-protocol.mdx).
+**FUSE** — Filesystem in Userspace. Kernel module that lets `gmountie mount` implement a real filesystem in a regular process. The client runs on Linux and macOS (via macFUSE); the server is Linux-only. See [Wire protocol](./concepts/wire-protocol.mdx).
 
 ## G
 
