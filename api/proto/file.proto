@@ -175,6 +175,43 @@ message AllocateReply {
   DelegationGrant grant = 2;
 }
 
+// FGetAttrRequest / FSetAttrRequest operate on an OPEN session fd instead of a
+// path: fstat / fchmod / fchown / ftruncate / futimens. The client uses them
+// for an orphaned inode (its name was unlinked, or an ancestor directory
+// deleted) — such a file has no path, and its last-known path would resolve
+// to the wrong file (the volume root, or an unrelated namesake). FSetAttr
+// shares SetAttrRequest's valid bits and size→mode→owner→times order.
+message FGetAttrRequest {
+  string volume = 1;
+  Caller caller = 2;
+  uint64 fd = 3;
+  string session_id = 4;
+}
+
+message FGetAttrReply {
+  Attr attributes = 1;
+  FsError status = 2;
+}
+
+message FSetAttrRequest {
+  string   volume     = 1;
+  Caller   caller     = 2;
+  uint64   fd         = 3;
+  uint32   valid      = 4;
+  uint32   mode       = 5;
+  uint32   uid        = 6;
+  uint32   gid        = 7;
+  uint64   size       = 8;
+  FileTime atime      = 9;
+  FileTime mtime      = 10;
+  string   session_id = 11;
+}
+
+message FSetAttrReply {
+  Attr attributes = 1;  // final attrs on success
+  FsError status = 2;
+}
+
 message CopyFileRangeRequest {
   string volume = 1;
   Caller caller = 2;
@@ -226,4 +263,6 @@ service RpcFile {
   rpc Allocate (AllocateRequest) returns (AllocateReply);
   rpc CopyFileRange (CopyFileRangeRequest) returns (CopyFileRangeReply);
   rpc Lseek (LseekRequest) returns (LseekReply);
+  rpc FGetAttr (FGetAttrRequest) returns (FGetAttrReply);
+  rpc FSetAttr (FSetAttrRequest) returns (FSetAttrReply);
 }

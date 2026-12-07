@@ -145,6 +145,21 @@ func (l *layer) SetAttr(ctx context.Context, path string, in backend.SetAttrIn) 
 	return l.inbound(a), st
 }
 
+// FGetAttr / FSetAttr are the open-handle forms of Stat / SetAttr and map ids
+// exactly like them.
+func (l *layer) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	a, st := l.Inner.FGetAttr(ctx, fh)
+	return l.inbound(a), st
+}
+
+func (l *layer) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	if in.Valid&setAttrIDMask != 0 {
+		in.Uid, in.Gid = l.rw.Outbound(in.Uid, in.Gid)
+	}
+	a, st := l.Inner.FSetAttr(ctx, fh, in)
+	return l.inbound(a), st
+}
+
 // All other ops (Access, StatFs, xattr, Open/Read/Write/Release/Flush/Fsync/
 // Allocate, locks, CopyFileRange/Lseek, Rmdir/Unlink/Rename, Readlink, Close)
 // carry no identity-bearing payload and forward unchanged via the embedded

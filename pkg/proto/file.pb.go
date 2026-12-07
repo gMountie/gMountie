@@ -1592,6 +1592,308 @@ func (x *AllocateReply) GetGrant() *DelegationGrant {
 	return nil
 }
 
+// FGetAttrRequest / FSetAttrRequest operate on an OPEN session fd instead of a
+// path: fstat / fchmod / fchown / ftruncate / futimens. The client uses them
+// for an orphaned inode (its name was unlinked, or an ancestor directory
+// deleted) — such a file has no path, and its last-known path would resolve
+// to the wrong file (the volume root, or an unrelated namesake). FSetAttr
+// shares SetAttrRequest's valid bits and size→mode→owner→times order.
+type FGetAttrRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Volume        string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
+	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller,proto3" json:"caller,omitempty"`
+	Fd            uint64                 `protobuf:"varint,3,opt,name=fd,proto3" json:"fd,omitempty"`
+	SessionId     string                 `protobuf:"bytes,4,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FGetAttrRequest) Reset() {
+	*x = FGetAttrRequest{}
+	mi := &file_api_proto_file_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FGetAttrRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FGetAttrRequest) ProtoMessage() {}
+
+func (x *FGetAttrRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_file_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FGetAttrRequest.ProtoReflect.Descriptor instead.
+func (*FGetAttrRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_file_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *FGetAttrRequest) GetVolume() string {
+	if x != nil {
+		return x.Volume
+	}
+	return ""
+}
+
+func (x *FGetAttrRequest) GetCaller() *Caller {
+	if x != nil {
+		return x.Caller
+	}
+	return nil
+}
+
+func (x *FGetAttrRequest) GetFd() uint64 {
+	if x != nil {
+		return x.Fd
+	}
+	return 0
+}
+
+func (x *FGetAttrRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type FGetAttrReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Attributes    *Attr                  `protobuf:"bytes,1,opt,name=attributes,proto3" json:"attributes,omitempty"`
+	Status        FsError                `protobuf:"varint,2,opt,name=status,proto3,enum=gmountie.FsError" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FGetAttrReply) Reset() {
+	*x = FGetAttrReply{}
+	mi := &file_api_proto_file_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FGetAttrReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FGetAttrReply) ProtoMessage() {}
+
+func (x *FGetAttrReply) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_file_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FGetAttrReply.ProtoReflect.Descriptor instead.
+func (*FGetAttrReply) Descriptor() ([]byte, []int) {
+	return file_api_proto_file_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *FGetAttrReply) GetAttributes() *Attr {
+	if x != nil {
+		return x.Attributes
+	}
+	return nil
+}
+
+func (x *FGetAttrReply) GetStatus() FsError {
+	if x != nil {
+		return x.Status
+	}
+	return FsError_FS_OK
+}
+
+type FSetAttrRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Volume        string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
+	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller,proto3" json:"caller,omitempty"`
+	Fd            uint64                 `protobuf:"varint,3,opt,name=fd,proto3" json:"fd,omitempty"`
+	Valid         uint32                 `protobuf:"varint,4,opt,name=valid,proto3" json:"valid,omitempty"`
+	Mode          uint32                 `protobuf:"varint,5,opt,name=mode,proto3" json:"mode,omitempty"`
+	Uid           uint32                 `protobuf:"varint,6,opt,name=uid,proto3" json:"uid,omitempty"`
+	Gid           uint32                 `protobuf:"varint,7,opt,name=gid,proto3" json:"gid,omitempty"`
+	Size          uint64                 `protobuf:"varint,8,opt,name=size,proto3" json:"size,omitempty"`
+	Atime         *FileTime              `protobuf:"bytes,9,opt,name=atime,proto3" json:"atime,omitempty"`
+	Mtime         *FileTime              `protobuf:"bytes,10,opt,name=mtime,proto3" json:"mtime,omitempty"`
+	SessionId     string                 `protobuf:"bytes,11,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FSetAttrRequest) Reset() {
+	*x = FSetAttrRequest{}
+	mi := &file_api_proto_file_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FSetAttrRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FSetAttrRequest) ProtoMessage() {}
+
+func (x *FSetAttrRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_file_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FSetAttrRequest.ProtoReflect.Descriptor instead.
+func (*FSetAttrRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_file_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *FSetAttrRequest) GetVolume() string {
+	if x != nil {
+		return x.Volume
+	}
+	return ""
+}
+
+func (x *FSetAttrRequest) GetCaller() *Caller {
+	if x != nil {
+		return x.Caller
+	}
+	return nil
+}
+
+func (x *FSetAttrRequest) GetFd() uint64 {
+	if x != nil {
+		return x.Fd
+	}
+	return 0
+}
+
+func (x *FSetAttrRequest) GetValid() uint32 {
+	if x != nil {
+		return x.Valid
+	}
+	return 0
+}
+
+func (x *FSetAttrRequest) GetMode() uint32 {
+	if x != nil {
+		return x.Mode
+	}
+	return 0
+}
+
+func (x *FSetAttrRequest) GetUid() uint32 {
+	if x != nil {
+		return x.Uid
+	}
+	return 0
+}
+
+func (x *FSetAttrRequest) GetGid() uint32 {
+	if x != nil {
+		return x.Gid
+	}
+	return 0
+}
+
+func (x *FSetAttrRequest) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *FSetAttrRequest) GetAtime() *FileTime {
+	if x != nil {
+		return x.Atime
+	}
+	return nil
+}
+
+func (x *FSetAttrRequest) GetMtime() *FileTime {
+	if x != nil {
+		return x.Mtime
+	}
+	return nil
+}
+
+func (x *FSetAttrRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type FSetAttrReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Attributes    *Attr                  `protobuf:"bytes,1,opt,name=attributes,proto3" json:"attributes,omitempty"` // final attrs on success
+	Status        FsError                `protobuf:"varint,2,opt,name=status,proto3,enum=gmountie.FsError" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FSetAttrReply) Reset() {
+	*x = FSetAttrReply{}
+	mi := &file_api_proto_file_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FSetAttrReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FSetAttrReply) ProtoMessage() {}
+
+func (x *FSetAttrReply) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_file_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FSetAttrReply.ProtoReflect.Descriptor instead.
+func (*FSetAttrReply) Descriptor() ([]byte, []int) {
+	return file_api_proto_file_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *FSetAttrReply) GetAttributes() *Attr {
+	if x != nil {
+		return x.Attributes
+	}
+	return nil
+}
+
+func (x *FSetAttrReply) GetStatus() FsError {
+	if x != nil {
+		return x.Status
+	}
+	return FsError_FS_OK
+}
+
 type CopyFileRangeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Volume        string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
@@ -1612,7 +1914,7 @@ type CopyFileRangeRequest struct {
 
 func (x *CopyFileRangeRequest) Reset() {
 	*x = CopyFileRangeRequest{}
-	mi := &file_api_proto_file_proto_msgTypes[24]
+	mi := &file_api_proto_file_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1624,7 +1926,7 @@ func (x *CopyFileRangeRequest) String() string {
 func (*CopyFileRangeRequest) ProtoMessage() {}
 
 func (x *CopyFileRangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_file_proto_msgTypes[24]
+	mi := &file_api_proto_file_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1637,7 +1939,7 @@ func (x *CopyFileRangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CopyFileRangeRequest.ProtoReflect.Descriptor instead.
 func (*CopyFileRangeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_file_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_file_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CopyFileRangeRequest) GetVolume() string {
@@ -1734,7 +2036,7 @@ type CopyFileRangeReply struct {
 
 func (x *CopyFileRangeReply) Reset() {
 	*x = CopyFileRangeReply{}
-	mi := &file_api_proto_file_proto_msgTypes[25]
+	mi := &file_api_proto_file_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1746,7 +2048,7 @@ func (x *CopyFileRangeReply) String() string {
 func (*CopyFileRangeReply) ProtoMessage() {}
 
 func (x *CopyFileRangeReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_file_proto_msgTypes[25]
+	mi := &file_api_proto_file_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1759,7 +2061,7 @@ func (x *CopyFileRangeReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CopyFileRangeReply.ProtoReflect.Descriptor instead.
 func (*CopyFileRangeReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_file_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_file_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CopyFileRangeReply) GetBytesCopied() uint64 {
@@ -1791,7 +2093,7 @@ type LseekRequest struct {
 
 func (x *LseekRequest) Reset() {
 	*x = LseekRequest{}
-	mi := &file_api_proto_file_proto_msgTypes[26]
+	mi := &file_api_proto_file_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1803,7 +2105,7 @@ func (x *LseekRequest) String() string {
 func (*LseekRequest) ProtoMessage() {}
 
 func (x *LseekRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_file_proto_msgTypes[26]
+	mi := &file_api_proto_file_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1816,7 +2118,7 @@ func (x *LseekRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LseekRequest.ProtoReflect.Descriptor instead.
 func (*LseekRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_file_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_file_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *LseekRequest) GetVolume() string {
@@ -1878,7 +2180,7 @@ type LseekReply struct {
 
 func (x *LseekReply) Reset() {
 	*x = LseekReply{}
-	mi := &file_api_proto_file_proto_msgTypes[27]
+	mi := &file_api_proto_file_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1890,7 +2192,7 @@ func (x *LseekReply) String() string {
 func (*LseekReply) ProtoMessage() {}
 
 func (x *LseekReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_file_proto_msgTypes[27]
+	mi := &file_api_proto_file_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1903,7 +2205,7 @@ func (x *LseekReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LseekReply.ProtoReflect.Descriptor instead.
 func (*LseekReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_file_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_file_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *LseekReply) GetOffset() uint64 {
@@ -2062,7 +2364,37 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"delegation\"k\n" +
 	"\rAllocateReply\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12/\n" +
-	"\x05grant\x18\x02 \x01(\v2\x19.gmountie.DelegationGrantR\x05grant\"\xd4\x02\n" +
+	"\x05grant\x18\x02 \x01(\v2\x19.gmountie.DelegationGrantR\x05grant\"\x82\x01\n" +
+	"\x0fFGetAttrRequest\x12\x16\n" +
+	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
+	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x0e\n" +
+	"\x02fd\x18\x03 \x01(\x04R\x02fd\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x04 \x01(\tR\tsessionId\"j\n" +
+	"\rFGetAttrReply\x12.\n" +
+	"\n" +
+	"attributes\x18\x01 \x01(\v2\x0e.gmountie.AttrR\n" +
+	"attributes\x12)\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\"\xb8\x02\n" +
+	"\x0fFSetAttrRequest\x12\x16\n" +
+	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
+	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x0e\n" +
+	"\x02fd\x18\x03 \x01(\x04R\x02fd\x12\x14\n" +
+	"\x05valid\x18\x04 \x01(\rR\x05valid\x12\x12\n" +
+	"\x04mode\x18\x05 \x01(\rR\x04mode\x12\x10\n" +
+	"\x03uid\x18\x06 \x01(\rR\x03uid\x12\x10\n" +
+	"\x03gid\x18\a \x01(\rR\x03gid\x12\x12\n" +
+	"\x04size\x18\b \x01(\x04R\x04size\x12(\n" +
+	"\x05atime\x18\t \x01(\v2\x12.gmountie.FileTimeR\x05atime\x12(\n" +
+	"\x05mtime\x18\n" +
+	" \x01(\v2\x12.gmountie.FileTimeR\x05mtime\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\v \x01(\tR\tsessionId\"j\n" +
+	"\rFSetAttrReply\x12.\n" +
+	"\n" +
+	"attributes\x18\x01 \x01(\v2\x0e.gmountie.AttrR\n" +
+	"attributes\x12)\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\"\xd4\x02\n" +
 	"\x14CopyFileRangeRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
 	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x13\n" +
@@ -2094,7 +2426,7 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\n" +
 	"LseekReply\x12\x16\n" +
 	"\x06offset\x18\x01 \x01(\x04R\x06offset\x12)\n" +
-	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status2\xcc\x06\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status2\xcc\a\n" +
 	"\aRpcFile\x122\n" +
 	"\x04Open\x12\x15.gmountie.OpenRequest\x1a\x13.gmountie.OpenReply\x128\n" +
 	"\x06Create\x12\x17.gmountie.CreateRequest\x1a\x15.gmountie.CreateReply\x124\n" +
@@ -2109,7 +2441,9 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\x06SetLkw\x12\x17.gmountie.SetLkwRequest\x1a\x15.gmountie.SetLkwReply\x12>\n" +
 	"\bAllocate\x12\x19.gmountie.AllocateRequest\x1a\x17.gmountie.AllocateReply\x12M\n" +
 	"\rCopyFileRange\x12\x1e.gmountie.CopyFileRangeRequest\x1a\x1c.gmountie.CopyFileRangeReply\x125\n" +
-	"\x05Lseek\x12\x16.gmountie.LseekRequest\x1a\x14.gmountie.LseekReplyB\vZ\tpkg/protob\x06proto3"
+	"\x05Lseek\x12\x16.gmountie.LseekRequest\x1a\x14.gmountie.LseekReply\x12>\n" +
+	"\bFGetAttr\x12\x19.gmountie.FGetAttrRequest\x1a\x17.gmountie.FGetAttrReply\x12>\n" +
+	"\bFSetAttr\x12\x19.gmountie.FSetAttrRequest\x1a\x17.gmountie.FSetAttrReplyB\vZ\tpkg/protob\x06proto3"
 
 var (
 	file_api_proto_file_proto_rawDescOnce sync.Once
@@ -2123,7 +2457,7 @@ func file_api_proto_file_proto_rawDescGZIP() []byte {
 	return file_api_proto_file_proto_rawDescData
 }
 
-var file_api_proto_file_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
+var file_api_proto_file_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_api_proto_file_proto_goTypes = []any{
 	(*FileLock)(nil),             // 0: gmountie.FileLock
 	(*OpenRequest)(nil),          // 1: gmountie.OpenRequest
@@ -2149,83 +2483,100 @@ var file_api_proto_file_proto_goTypes = []any{
 	(*SetLkwReply)(nil),          // 21: gmountie.SetLkwReply
 	(*AllocateRequest)(nil),      // 22: gmountie.AllocateRequest
 	(*AllocateReply)(nil),        // 23: gmountie.AllocateReply
-	(*CopyFileRangeRequest)(nil), // 24: gmountie.CopyFileRangeRequest
-	(*CopyFileRangeReply)(nil),   // 25: gmountie.CopyFileRangeReply
-	(*LseekRequest)(nil),         // 26: gmountie.LseekRequest
-	(*LseekReply)(nil),           // 27: gmountie.LseekReply
-	(LockType)(0),                // 28: gmountie.LockType
-	(*Caller)(nil),               // 29: gmountie.Caller
-	(FsError)(0),                 // 30: gmountie.FsError
-	(*Attr)(nil),                 // 31: gmountie.Attr
-	(*DelegationGrant)(nil),      // 32: gmountie.DelegationGrant
-	(*DelegationRequest)(nil),    // 33: gmountie.DelegationRequest
-	(SeekWhence)(0),              // 34: gmountie.SeekWhence
-	(*CreateRequest)(nil),        // 35: gmountie.CreateRequest
+	(*FGetAttrRequest)(nil),      // 24: gmountie.FGetAttrRequest
+	(*FGetAttrReply)(nil),        // 25: gmountie.FGetAttrReply
+	(*FSetAttrRequest)(nil),      // 26: gmountie.FSetAttrRequest
+	(*FSetAttrReply)(nil),        // 27: gmountie.FSetAttrReply
+	(*CopyFileRangeRequest)(nil), // 28: gmountie.CopyFileRangeRequest
+	(*CopyFileRangeReply)(nil),   // 29: gmountie.CopyFileRangeReply
+	(*LseekRequest)(nil),         // 30: gmountie.LseekRequest
+	(*LseekReply)(nil),           // 31: gmountie.LseekReply
+	(LockType)(0),                // 32: gmountie.LockType
+	(*Caller)(nil),               // 33: gmountie.Caller
+	(FsError)(0),                 // 34: gmountie.FsError
+	(*Attr)(nil),                 // 35: gmountie.Attr
+	(*DelegationGrant)(nil),      // 36: gmountie.DelegationGrant
+	(*DelegationRequest)(nil),    // 37: gmountie.DelegationRequest
+	(*FileTime)(nil),             // 38: gmountie.FileTime
+	(SeekWhence)(0),              // 39: gmountie.SeekWhence
+	(*CreateRequest)(nil),        // 40: gmountie.CreateRequest
 }
 var file_api_proto_file_proto_depIdxs = []int32{
-	28, // 0: gmountie.FileLock.typ:type_name -> gmountie.LockType
-	29, // 1: gmountie.OpenRequest.caller:type_name -> gmountie.Caller
-	30, // 2: gmountie.OpenReply.status:type_name -> gmountie.FsError
-	30, // 3: gmountie.CreateReply.status:type_name -> gmountie.FsError
-	31, // 4: gmountie.CreateReply.attributes:type_name -> gmountie.Attr
-	32, // 5: gmountie.CreateReply.grant:type_name -> gmountie.DelegationGrant
-	30, // 6: gmountie.ReadFrame.status:type_name -> gmountie.FsError
-	33, // 7: gmountie.WriteFrame.delegation:type_name -> gmountie.DelegationRequest
-	30, // 8: gmountie.WriteReply.status:type_name -> gmountie.FsError
-	32, // 9: gmountie.WriteReply.grant:type_name -> gmountie.DelegationGrant
-	30, // 10: gmountie.FsyncReply.status:type_name -> gmountie.FsError
-	30, // 11: gmountie.FlushReply.status:type_name -> gmountie.FsError
-	30, // 12: gmountie.WriteAndFlushReply.status:type_name -> gmountie.FsError
-	31, // 13: gmountie.WriteAndFlushReply.final_attr:type_name -> gmountie.Attr
+	32, // 0: gmountie.FileLock.typ:type_name -> gmountie.LockType
+	33, // 1: gmountie.OpenRequest.caller:type_name -> gmountie.Caller
+	34, // 2: gmountie.OpenReply.status:type_name -> gmountie.FsError
+	34, // 3: gmountie.CreateReply.status:type_name -> gmountie.FsError
+	35, // 4: gmountie.CreateReply.attributes:type_name -> gmountie.Attr
+	36, // 5: gmountie.CreateReply.grant:type_name -> gmountie.DelegationGrant
+	34, // 6: gmountie.ReadFrame.status:type_name -> gmountie.FsError
+	37, // 7: gmountie.WriteFrame.delegation:type_name -> gmountie.DelegationRequest
+	34, // 8: gmountie.WriteReply.status:type_name -> gmountie.FsError
+	36, // 9: gmountie.WriteReply.grant:type_name -> gmountie.DelegationGrant
+	34, // 10: gmountie.FsyncReply.status:type_name -> gmountie.FsError
+	34, // 11: gmountie.FlushReply.status:type_name -> gmountie.FsError
+	34, // 12: gmountie.WriteAndFlushReply.status:type_name -> gmountie.FsError
+	35, // 13: gmountie.WriteAndFlushReply.final_attr:type_name -> gmountie.Attr
 	0,  // 14: gmountie.GetLkRequest.lk:type_name -> gmountie.FileLock
-	30, // 15: gmountie.GetLkReply.status:type_name -> gmountie.FsError
+	34, // 15: gmountie.GetLkReply.status:type_name -> gmountie.FsError
 	0,  // 16: gmountie.GetLkReply.lk:type_name -> gmountie.FileLock
 	0,  // 17: gmountie.SetLkRequest.lk:type_name -> gmountie.FileLock
-	30, // 18: gmountie.SetLkReply.status:type_name -> gmountie.FsError
+	34, // 18: gmountie.SetLkReply.status:type_name -> gmountie.FsError
 	0,  // 19: gmountie.SetLkwRequest.lk:type_name -> gmountie.FileLock
-	30, // 20: gmountie.SetLkwReply.status:type_name -> gmountie.FsError
-	29, // 21: gmountie.AllocateRequest.caller:type_name -> gmountie.Caller
-	33, // 22: gmountie.AllocateRequest.delegation:type_name -> gmountie.DelegationRequest
-	30, // 23: gmountie.AllocateReply.status:type_name -> gmountie.FsError
-	32, // 24: gmountie.AllocateReply.grant:type_name -> gmountie.DelegationGrant
-	29, // 25: gmountie.CopyFileRangeRequest.caller:type_name -> gmountie.Caller
-	30, // 26: gmountie.CopyFileRangeReply.status:type_name -> gmountie.FsError
-	29, // 27: gmountie.LseekRequest.caller:type_name -> gmountie.Caller
-	34, // 28: gmountie.LseekRequest.whence:type_name -> gmountie.SeekWhence
-	30, // 29: gmountie.LseekReply.status:type_name -> gmountie.FsError
-	1,  // 30: gmountie.RpcFile.Open:input_type -> gmountie.OpenRequest
-	35, // 31: gmountie.RpcFile.Create:input_type -> gmountie.CreateRequest
-	4,  // 32: gmountie.RpcFile.Read:input_type -> gmountie.ReadRequest
-	6,  // 33: gmountie.RpcFile.Write:input_type -> gmountie.WriteFrame
-	10, // 34: gmountie.RpcFile.Release:input_type -> gmountie.ReleaseRequest
-	8,  // 35: gmountie.RpcFile.Fsync:input_type -> gmountie.FsyncRequest
-	12, // 36: gmountie.RpcFile.Flush:input_type -> gmountie.FlushRequest
-	14, // 37: gmountie.RpcFile.WriteAndFlush:input_type -> gmountie.WriteAndFlushRequest
-	16, // 38: gmountie.RpcFile.GetLk:input_type -> gmountie.GetLkRequest
-	18, // 39: gmountie.RpcFile.SetLk:input_type -> gmountie.SetLkRequest
-	20, // 40: gmountie.RpcFile.SetLkw:input_type -> gmountie.SetLkwRequest
-	22, // 41: gmountie.RpcFile.Allocate:input_type -> gmountie.AllocateRequest
-	24, // 42: gmountie.RpcFile.CopyFileRange:input_type -> gmountie.CopyFileRangeRequest
-	26, // 43: gmountie.RpcFile.Lseek:input_type -> gmountie.LseekRequest
-	2,  // 44: gmountie.RpcFile.Open:output_type -> gmountie.OpenReply
-	3,  // 45: gmountie.RpcFile.Create:output_type -> gmountie.CreateReply
-	5,  // 46: gmountie.RpcFile.Read:output_type -> gmountie.ReadFrame
-	7,  // 47: gmountie.RpcFile.Write:output_type -> gmountie.WriteReply
-	11, // 48: gmountie.RpcFile.Release:output_type -> gmountie.ReleaseReply
-	9,  // 49: gmountie.RpcFile.Fsync:output_type -> gmountie.FsyncReply
-	13, // 50: gmountie.RpcFile.Flush:output_type -> gmountie.FlushReply
-	15, // 51: gmountie.RpcFile.WriteAndFlush:output_type -> gmountie.WriteAndFlushReply
-	17, // 52: gmountie.RpcFile.GetLk:output_type -> gmountie.GetLkReply
-	19, // 53: gmountie.RpcFile.SetLk:output_type -> gmountie.SetLkReply
-	21, // 54: gmountie.RpcFile.SetLkw:output_type -> gmountie.SetLkwReply
-	23, // 55: gmountie.RpcFile.Allocate:output_type -> gmountie.AllocateReply
-	25, // 56: gmountie.RpcFile.CopyFileRange:output_type -> gmountie.CopyFileRangeReply
-	27, // 57: gmountie.RpcFile.Lseek:output_type -> gmountie.LseekReply
-	44, // [44:58] is the sub-list for method output_type
-	30, // [30:44] is the sub-list for method input_type
-	30, // [30:30] is the sub-list for extension type_name
-	30, // [30:30] is the sub-list for extension extendee
-	0,  // [0:30] is the sub-list for field type_name
+	34, // 20: gmountie.SetLkwReply.status:type_name -> gmountie.FsError
+	33, // 21: gmountie.AllocateRequest.caller:type_name -> gmountie.Caller
+	37, // 22: gmountie.AllocateRequest.delegation:type_name -> gmountie.DelegationRequest
+	34, // 23: gmountie.AllocateReply.status:type_name -> gmountie.FsError
+	36, // 24: gmountie.AllocateReply.grant:type_name -> gmountie.DelegationGrant
+	33, // 25: gmountie.FGetAttrRequest.caller:type_name -> gmountie.Caller
+	35, // 26: gmountie.FGetAttrReply.attributes:type_name -> gmountie.Attr
+	34, // 27: gmountie.FGetAttrReply.status:type_name -> gmountie.FsError
+	33, // 28: gmountie.FSetAttrRequest.caller:type_name -> gmountie.Caller
+	38, // 29: gmountie.FSetAttrRequest.atime:type_name -> gmountie.FileTime
+	38, // 30: gmountie.FSetAttrRequest.mtime:type_name -> gmountie.FileTime
+	35, // 31: gmountie.FSetAttrReply.attributes:type_name -> gmountie.Attr
+	34, // 32: gmountie.FSetAttrReply.status:type_name -> gmountie.FsError
+	33, // 33: gmountie.CopyFileRangeRequest.caller:type_name -> gmountie.Caller
+	34, // 34: gmountie.CopyFileRangeReply.status:type_name -> gmountie.FsError
+	33, // 35: gmountie.LseekRequest.caller:type_name -> gmountie.Caller
+	39, // 36: gmountie.LseekRequest.whence:type_name -> gmountie.SeekWhence
+	34, // 37: gmountie.LseekReply.status:type_name -> gmountie.FsError
+	1,  // 38: gmountie.RpcFile.Open:input_type -> gmountie.OpenRequest
+	40, // 39: gmountie.RpcFile.Create:input_type -> gmountie.CreateRequest
+	4,  // 40: gmountie.RpcFile.Read:input_type -> gmountie.ReadRequest
+	6,  // 41: gmountie.RpcFile.Write:input_type -> gmountie.WriteFrame
+	10, // 42: gmountie.RpcFile.Release:input_type -> gmountie.ReleaseRequest
+	8,  // 43: gmountie.RpcFile.Fsync:input_type -> gmountie.FsyncRequest
+	12, // 44: gmountie.RpcFile.Flush:input_type -> gmountie.FlushRequest
+	14, // 45: gmountie.RpcFile.WriteAndFlush:input_type -> gmountie.WriteAndFlushRequest
+	16, // 46: gmountie.RpcFile.GetLk:input_type -> gmountie.GetLkRequest
+	18, // 47: gmountie.RpcFile.SetLk:input_type -> gmountie.SetLkRequest
+	20, // 48: gmountie.RpcFile.SetLkw:input_type -> gmountie.SetLkwRequest
+	22, // 49: gmountie.RpcFile.Allocate:input_type -> gmountie.AllocateRequest
+	28, // 50: gmountie.RpcFile.CopyFileRange:input_type -> gmountie.CopyFileRangeRequest
+	30, // 51: gmountie.RpcFile.Lseek:input_type -> gmountie.LseekRequest
+	24, // 52: gmountie.RpcFile.FGetAttr:input_type -> gmountie.FGetAttrRequest
+	26, // 53: gmountie.RpcFile.FSetAttr:input_type -> gmountie.FSetAttrRequest
+	2,  // 54: gmountie.RpcFile.Open:output_type -> gmountie.OpenReply
+	3,  // 55: gmountie.RpcFile.Create:output_type -> gmountie.CreateReply
+	5,  // 56: gmountie.RpcFile.Read:output_type -> gmountie.ReadFrame
+	7,  // 57: gmountie.RpcFile.Write:output_type -> gmountie.WriteReply
+	11, // 58: gmountie.RpcFile.Release:output_type -> gmountie.ReleaseReply
+	9,  // 59: gmountie.RpcFile.Fsync:output_type -> gmountie.FsyncReply
+	13, // 60: gmountie.RpcFile.Flush:output_type -> gmountie.FlushReply
+	15, // 61: gmountie.RpcFile.WriteAndFlush:output_type -> gmountie.WriteAndFlushReply
+	17, // 62: gmountie.RpcFile.GetLk:output_type -> gmountie.GetLkReply
+	19, // 63: gmountie.RpcFile.SetLk:output_type -> gmountie.SetLkReply
+	21, // 64: gmountie.RpcFile.SetLkw:output_type -> gmountie.SetLkwReply
+	23, // 65: gmountie.RpcFile.Allocate:output_type -> gmountie.AllocateReply
+	29, // 66: gmountie.RpcFile.CopyFileRange:output_type -> gmountie.CopyFileRangeReply
+	31, // 67: gmountie.RpcFile.Lseek:output_type -> gmountie.LseekReply
+	25, // 68: gmountie.RpcFile.FGetAttr:output_type -> gmountie.FGetAttrReply
+	27, // 69: gmountie.RpcFile.FSetAttr:output_type -> gmountie.FSetAttrReply
+	54, // [54:70] is the sub-list for method output_type
+	38, // [38:54] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_file_proto_init() }
@@ -2241,7 +2592,7 @@ func file_api_proto_file_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_file_proto_rawDesc), len(file_api_proto_file_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   28,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

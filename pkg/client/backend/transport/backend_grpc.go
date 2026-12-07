@@ -1411,6 +1411,79 @@ func (b *BackendClient) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 
 // Lseek probes hole geometry on the server fd. Idempotent — retried.
 // The coalescer is drained first so pending writes shape the answer.
+// FGetAttr is fstat on the open handle (see backend.FileSystemBackend).
+func (b *BackendClient) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	h := resolveHandle(fh)
+	if h == nil {
+		return nil, proto.FsError_FS_EBADF
+	}
+	if st := b.coalescerDrainFor(fh); st != proto.FsError_FS_OK {
+		return nil, st // buffered writes first: the size must include them
+	}
+	res, err := retryOp(h.client, ctx, "FGetAttr", classFdOp, h.ioTimeout,
+		func(ctx context.Context) (*proto.FGetAttrReply, error) {
+			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
+				return nil, errFromStatus(st)
+			}
+			snap := h.state.Load()
+			return h.fileClient.FGetAttr(ctx, &proto.FGetAttrRequest{
+				Volume:    h.volume,
+				Caller:    callerFromCtx(ctx),
+				Fd:        snap.fd,
+				SessionId: snap.sessionID,
+			}, grpc.WaitForReady(true))
+		})
+	if err != nil {
+		log.Log.Error("error in call: FGetAttr", zap.String("path", h.path.Get()), zap.Error(err))
+		return nil, fdOpStatus(err)
+	}
+	if res.Status != proto.FsError_FS_OK {
+		return nil, res.Status
+	}
+	return attrFromProto(res.GetAttributes()), proto.FsError_FS_OK
+}
+
+// FSetAttr is fchmod/fchown/ftruncate/futimens on the open handle. Same
+// valid-bit contract as SetAttr; retried like other fd ops (the result is the
+// same however often it is applied).
+func (b *BackendClient) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	h := resolveHandle(fh)
+	if h == nil {
+		return nil, proto.FsError_FS_EBADF
+	}
+	if st := b.coalescerDrainFor(fh); st != proto.FsError_FS_OK {
+		return nil, st // an ftruncate must not be overtaken by earlier buffered writes
+	}
+	res, err := retryOp(h.client, ctx, "FSetAttr", classFdOp, h.ioTimeout,
+		func(ctx context.Context) (*proto.FSetAttrReply, error) {
+			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
+				return nil, errFromStatus(st)
+			}
+			snap := h.state.Load()
+			return h.fileClient.FSetAttr(ctx, &proto.FSetAttrRequest{
+				Volume:    h.volume,
+				Caller:    callerFromCtx(ctx),
+				Fd:        snap.fd,
+				Valid:     in.Valid & setAttrValidMask,
+				Mode:      in.Mode,
+				Uid:       in.Uid,
+				Gid:       in.Gid,
+				Size:      in.Size,
+				Atime:     timeToFileTime(in.Atime),
+				Mtime:     timeToFileTime(in.Mtime),
+				SessionId: snap.sessionID,
+			}, grpc.WaitForReady(true))
+		})
+	if err != nil {
+		log.Log.Error("error in call: FSetAttr", zap.String("path", h.path.Get()), zap.Error(err))
+		return nil, fdOpStatus(err)
+	}
+	if res.Status != proto.FsError_FS_OK {
+		return nil, res.Status
+	}
+	return attrFromProto(res.GetAttributes()), proto.FsError_FS_OK
+}
+
 func (b *BackendClient) Lseek(ctx context.Context, fh backend.FileHandle, offset uint64, whence uint32) (uint64, proto.FsError) {
 	h := resolveHandle(fh)
 	if h == nil {

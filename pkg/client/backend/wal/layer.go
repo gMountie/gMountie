@@ -485,6 +485,31 @@ func (l *Layer) Allocate(ctx context.Context, fh backend.FileHandle, off, size u
 	return l.Inner.Allocate(ctx, ih, off, size, mode)
 }
 
+// FGetAttr / FSetAttr run on the inner handle after fh's pending WAL state is
+// settled (innerFor). Only a size change needs a writable inner open; fchmod
+// and friends work on a read-only fd (and must, for a 0444 file).
+func (l *Layer) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	ih, done, st := l.innerFor(ctx, fh, uint32(syscall.O_RDONLY))
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	defer done()
+	return l.Inner.FGetAttr(ctx, ih)
+}
+
+func (l *Layer) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	flags := uint32(syscall.O_RDONLY)
+	if in.Valid&backend.FATTR_SIZE != 0 {
+		flags = uint32(syscall.O_WRONLY)
+	}
+	ih, done, st := l.innerFor(ctx, fh, flags)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	defer done()
+	return l.Inner.FSetAttr(ctx, ih, in)
+}
+
 func (l *Layer) Lseek(ctx context.Context, fh backend.FileHandle, offset uint64, whence uint32) (uint64, proto.FsError) {
 	ih, done, st := l.innerFor(ctx, fh, uint32(syscall.O_RDONLY))
 	if st != proto.FsError_FS_OK {

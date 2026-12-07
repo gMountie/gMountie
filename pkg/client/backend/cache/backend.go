@@ -949,6 +949,27 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 // via the embedded PassthroughBackend (wrapped handle reaches the leaf via the
 // Unwrap-walking resolveHandle).
 
+// FSetAttr (fchmod/ftruncate/... on an open handle) forwards, then drops the
+// handle's cached data and attr like SetAttr would — while the handle is still
+// attached to a path. The FUSE layer only uses it for orphaned inodes, whose
+// handles are already detached (Unlink detached them), so this is the safe
+// default for any future caller.
+func (b *cachedBackend) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	a, st := b.Inner.FSetAttr(ctx, unwrapHandle(fh), in)
+	if ch, ok := fh.(*cachedHandle); ok && !ch.path.Detached() {
+		p := ch.path.Get()
+		b.data.invalidatePath(p)
+		b.attr.invalidate(p)
+		b.access.invalidate(p)
+	}
+	return a, st
+}
+
+// FGetAttr is not cached: it serves orphaned inodes, which have no path key.
+func (b *cachedBackend) FGetAttr(ctx context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	return b.Inner.FGetAttr(ctx, unwrapHandle(fh))
+}
+
 // --- Path-level mutating ops ---
 
 // Mkdir adds the new dirent to the parent's listing in place, invalidates the

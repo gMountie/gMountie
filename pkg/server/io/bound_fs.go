@@ -214,6 +214,19 @@ func NewConstantResolverBoundFS(fs pathfs.FileSystem, fn IdentityResolveFunc, pr
 // Returns OK when op ran (op reports its own result via captured variables)
 // and EPERM — without running op, failing closed — when the identity could
 // not be resolved or applied.
+// IdentityRunner is implemented by identity-bound filesystems: RunAs runs op
+// with the bound principal's credentials on the current thread. fd-based ops
+// that check permissions at call time (fchmod/fchown/futimens on a session
+// fd) must run through it — session fd ops otherwise run as the server.
+type IdentityRunner interface {
+	RunAs(op func()) fuse.Status
+}
+
+// RunAs implements IdentityRunner.
+func (r *resolverBoundFS) RunAs(op func()) fuse.Status {
+	return r.runAs(func(*Identity) { op() })
+}
+
 func (r *resolverBoundFS) runAs(op func(id *Identity)) fuse.Status {
 	if r.exec != nil {
 		r.exec.do(func() { op(&r.execID) })

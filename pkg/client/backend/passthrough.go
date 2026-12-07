@@ -78,6 +78,14 @@ func (p *PassthroughBackend) Flush(ctx context.Context, fh FileHandle) proto.FsE
 func (p *PassthroughBackend) Fsync(ctx context.Context, fh FileHandle, flags int64) proto.FsError {
 	return p.Inner.Fsync(ctx, fh, flags)
 }
+func (p *PassthroughBackend) FGetAttr(ctx context.Context, fh FileHandle) (*Attr, proto.FsError) {
+	return p.Inner.FGetAttr(ctx, fh)
+}
+
+func (p *PassthroughBackend) FSetAttr(ctx context.Context, fh FileHandle, in SetAttrIn) (*Attr, proto.FsError) {
+	return p.Inner.FSetAttr(ctx, fh, in)
+}
+
 func (p *PassthroughBackend) Allocate(ctx context.Context, fh FileHandle, off, size uint64, mode uint32) proto.FsError {
 	return p.Inner.Allocate(ctx, fh, off, size, mode)
 }

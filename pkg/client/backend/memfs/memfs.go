@@ -743,7 +743,34 @@ func (fs *memFS) SetAttr(_ context.Context, path string, in backend.SetAttrIn) (
 	if st != proto.FsError_FS_OK {
 		return nil, st
 	}
-	// Apply in the documented server order: size -> mode -> owner -> times.
+	return setAttrNode(n, in)
+}
+
+// FGetAttr is fstat on an open handle: the node itself, linked or not.
+func (fs *memFS) FGetAttr(_ context.Context, fh backend.FileHandle) (*backend.Attr, proto.FsError) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	n, st := resolveHandle(fh)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	return n.attr(), proto.FsError_FS_OK
+}
+
+// FSetAttr is SetAttr on an open handle's node (fchmod/ftruncate/...).
+func (fs *memFS) FSetAttr(_ context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	n, st := resolveHandle(fh)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	return setAttrNode(n, in)
+}
+
+// setAttrNode applies in to n in the documented server order:
+// size -> mode -> owner -> times. Caller holds fs.mu.
+func setAttrNode(n *node, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
 	if in.Valid&backend.FATTR_SIZE != 0 {
 		if n.isDir() {
 			return nil, proto.FsError_FS_EISDIR

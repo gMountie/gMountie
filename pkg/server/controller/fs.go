@@ -15,6 +15,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
 	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -429,54 +430,109 @@ func (r *RpcServerImpl) SetAttr(ctx context.Context, request *proto.SetAttrReque
 // status. mutated reports whether any step succeeded before returning, so a
 // partial failure can still invalidate client caches.
 func applySetAttr(fs pathfs.FileSystem, request *proto.SetAttrRequest, fctx *fuse.Context) (st fuse.Status, mutated bool) {
-	if request.Valid&fuse.FATTR_SIZE != 0 {
-		if s := fs.Truncate(request.Path, request.Size, fctx); s != fuse.OK {
+	return applySetAttrTo(pathTarget{fs: fs, path: request.Path, fctx: fctx}, setAttrArgs{
+		valid: request.Valid, mode: request.Mode, uid: request.Uid, gid: request.Gid,
+		size: request.Size, atime: request.Atime, mtime: request.Mtime,
+	})
+}
+
+// setAttrArgs is the attribute change shared by SetAttr (by path) and
+// FSetAttr (by open fd).
+type setAttrArgs struct {
+	valid, mode, uid, gid uint32
+	size                  uint64
+	atime, mtime          *proto.FileTime
+}
+
+// setAttrTarget is what applySetAttrTo changes: a path (pathTarget) or an
+// open file (fileTarget, for orphaned inodes that no longer have a path).
+type setAttrTarget interface {
+	truncate(size uint64) fuse.Status
+	chmod(mode uint32) fuse.Status
+	chown(uid, gid uint32) fuse.Status
+	utimens(atime, mtime *time.Time) fuse.Status
+	getAttr() (*fuse.Attr, fuse.Status)
+}
+
+type pathTarget struct {
+	fs   pathfs.FileSystem
+	path string
+	fctx *fuse.Context
+}
+
+func (t pathTarget) truncate(size uint64) fuse.Status { return t.fs.Truncate(t.path, size, t.fctx) }
+func (t pathTarget) chmod(mode uint32) fuse.Status    { return t.fs.Chmod(t.path, mode, t.fctx) }
+func (t pathTarget) chown(uid, gid uint32) fuse.Status {
+	return t.fs.Chown(t.path, uid, gid, t.fctx)
+}
+func (t pathTarget) utimens(a, m *time.Time) fuse.Status { return t.fs.Utimens(t.path, a, m, t.fctx) }
+func (t pathTarget) getAttr() (*fuse.Attr, fuse.Status)  { return t.fs.GetAttr(t.path, t.fctx) }
+
+type fileTarget struct{ f nodefs.File }
+
+func (t fileTarget) truncate(size uint64) fuse.Status    { return t.f.Truncate(size) }
+func (t fileTarget) chmod(mode uint32) fuse.Status       { return t.f.Chmod(mode) }
+func (t fileTarget) chown(uid, gid uint32) fuse.Status   { return t.f.Chown(uid, gid) }
+func (t fileTarget) utimens(a, m *time.Time) fuse.Status { return t.f.Utimens(a, m) }
+func (t fileTarget) getAttr() (*fuse.Attr, fuse.Status) {
+	var out fuse.Attr
+	if st := t.f.GetAttr(&out); !st.Ok() {
+		return nil, st
+	}
+	return &out, fuse.OK
+}
+
+// applySetAttrTo applies args to t in the order size→mode→owner→times,
+// stopping at the first non-OK status (see applySetAttr).
+func applySetAttrTo(t setAttrTarget, args setAttrArgs) (st fuse.Status, mutated bool) {
+	if args.valid&fuse.FATTR_SIZE != 0 {
+		if s := t.truncate(args.size); s != fuse.OK {
 			return s, mutated
 		}
 		mutated = true
 	}
-	if request.Valid&fuse.FATTR_MODE != 0 {
-		if s := fs.Chmod(request.Path, request.Mode, fctx); s != fuse.OK {
+	if args.valid&fuse.FATTR_MODE != 0 {
+		if s := t.chmod(args.mode); s != fuse.OK {
 			return s, mutated
 		}
 		mutated = true
 	}
-	if request.Valid&(fuse.FATTR_UID|fuse.FATTR_GID) != 0 {
-		uid, gid := request.Uid, request.Gid
-		// pathfs.Chown has no "leave unchanged" sentinel, so when only one
-		// half is requested the other half is read back via GetAttr instead
-		// of clobbering it with the request's zero value.
-		if request.Valid&fuse.FATTR_UID == 0 || request.Valid&fuse.FATTR_GID == 0 {
-			attr, s := fs.GetAttr(request.Path, fctx)
+	if args.valid&(fuse.FATTR_UID|fuse.FATTR_GID) != 0 {
+		uid, gid := args.uid, args.gid
+		// Chown has no "leave unchanged" sentinel, so when only one half is
+		// requested the other half is read back instead of clobbering it with
+		// the request's zero value.
+		if args.valid&fuse.FATTR_UID == 0 || args.valid&fuse.FATTR_GID == 0 {
+			attr, s := t.getAttr()
 			if !s.Ok() {
 				return s, mutated
 			}
 			if attr == nil {
 				return fuse.EIO, mutated
 			}
-			if request.Valid&fuse.FATTR_UID == 0 {
+			if args.valid&fuse.FATTR_UID == 0 {
 				uid = attr.Uid
 			}
-			if request.Valid&fuse.FATTR_GID == 0 {
+			if args.valid&fuse.FATTR_GID == 0 {
 				gid = attr.Gid
 			}
 		}
-		if s := fs.Chown(request.Path, uid, gid, fctx); s != fuse.OK {
+		if s := t.chown(uid, gid); s != fuse.OK {
 			return s, mutated
 		}
 		mutated = true
 	}
-	if request.Valid&(fuse.FATTR_ATIME|fuse.FATTR_MTIME) != 0 {
+	if args.valid&(fuse.FATTR_ATIME|fuse.FATTR_MTIME) != 0 {
 		// Only timestamps whose valid bit is set are touched; the rest pass
 		// as nil (UTIME_OMIT), matching fileTimeToTime's nil contract.
 		var atime, mtime *time.Time
-		if request.Valid&fuse.FATTR_ATIME != 0 {
-			atime = fileTimeToTime(request.Atime)
+		if args.valid&fuse.FATTR_ATIME != 0 {
+			atime = fileTimeToTime(args.atime)
 		}
-		if request.Valid&fuse.FATTR_MTIME != 0 {
-			mtime = fileTimeToTime(request.Mtime)
+		if args.valid&fuse.FATTR_MTIME != 0 {
+			mtime = fileTimeToTime(args.mtime)
 		}
-		if s := fs.Utimens(request.Path, atime, mtime, fctx); s != fuse.OK {
+		if s := t.utimens(atime, mtime); s != fuse.OK {
 			return s, mutated
 		}
 		mutated = true

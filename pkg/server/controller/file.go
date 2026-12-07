@@ -670,6 +670,72 @@ func (r *RpcFileServerImpl) CopyFileRange(ctx context.Context, request *proto.Co
 // never sends them through FUSE. Safe on the shared server fd: Read and
 // Write are pread/pwrite-based (offset-less), and each lseek(2) call
 // atomically returns its result.
+// FGetAttr is fstat on a session fd: the attributes of the open file itself,
+// whatever its name (if any) is now. Used for orphaned inodes (#264).
+func (r *RpcFileServerImpl) FGetAttr(ctx context.Context, request *proto.FGetAttrRequest) (*proto.FGetAttrReply, error) {
+	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
+	if err != nil {
+		return nil, err
+	}
+	_, id, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := sessionFile(sess, request.Fd, request.Volume)
+	if !ok {
+		return &proto.FGetAttrReply{Status: proto.FsError_FS_EBADF}, nil
+	}
+	defer entry.ReleaseRef()
+	attr, st := fileTarget{f: entry.File}.getAttr()
+	if !st.Ok() {
+		return &proto.FGetAttrReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	}
+	return &proto.FGetAttrReply{Attributes: toProtoAttr(attr, &id), Status: proto.FsError_FS_OK}, nil
+}
+
+// FSetAttr is fchmod/fchown/ftruncate/futimens on a session fd, for orphaned
+// inodes whose last-known path would resolve to the wrong file (#270). It runs
+// under the caller's identity: these calls check ownership at call time, and
+// session fd ops otherwise run with the server's credentials. No change event
+// is emitted — an orphan has no name other clients could have cached.
+func (r *RpcFileServerImpl) FSetAttr(ctx context.Context, request *proto.FSetAttrRequest) (*proto.FSetAttrReply, error) {
+	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
+	if err != nil {
+		return nil, err
+	}
+	fs, id, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := sessionFile(sess, request.Fd, request.Volume)
+	if !ok {
+		return &proto.FSetAttrReply{Status: proto.FsError_FS_EBADF}, nil
+	}
+	defer entry.ReleaseRef()
+	target := fileTarget{f: entry.File}
+	args := setAttrArgs{
+		valid: request.Valid, mode: request.Mode, uid: request.Uid, gid: request.Gid,
+		size: request.Size, atime: request.Atime, mtime: request.Mtime,
+	}
+	var st fuse.Status
+	apply := func() { st, _ = applySetAttrTo(target, args) }
+	if runner, ok := fs.(serverio.IdentityRunner); ok {
+		if rs := runner.RunAs(apply); !rs.Ok() {
+			return &proto.FSetAttrReply{Status: fserr.FromErrno(syscall.Errno(rs))}, nil
+		}
+	} else {
+		apply() // identity not enforceable (non-root server): runs as the server, like every other op
+	}
+	if !st.Ok() {
+		return &proto.FSetAttrReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	}
+	reply := &proto.FSetAttrReply{Status: proto.FsError_FS_OK}
+	if attr, gst := target.getAttr(); gst.Ok() {
+		reply.Attributes = toProtoAttr(attr, &id)
+	}
+	return reply, nil
+}
+
 func (r *RpcFileServerImpl) Lseek(ctx context.Context, request *proto.LseekRequest) (*proto.LseekReply, error) {
 	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
 	if err != nil {

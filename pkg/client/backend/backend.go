@@ -229,6 +229,12 @@ type FileSystemBackend interface {
 	CopyFileRange(ctx context.Context, fhIn FileHandle, offIn uint64, fhOut FileHandle, offOut uint64, length, flags uint64) (uint64, proto.FsError)
 	// Lseek probes hole geometry (SEEK_DATA/SEEK_HOLE) on an open handle.
 	Lseek(ctx context.Context, fh FileHandle, offset uint64, whence uint32) (uint64, proto.FsError)
+	// FGetAttr / FSetAttr are fstat and fchmod/fchown/ftruncate/futimens on an
+	// open handle. The FUSE layer uses them for an orphaned inode (its name
+	// unlinked, or an ancestor directory deleted): such a file has no path,
+	// and its last-known path would name the wrong file.
+	FGetAttr(ctx context.Context, fh FileHandle) (*Attr, proto.FsError)
+	FSetAttr(ctx context.Context, fh FileHandle, in SetAttrIn) (*Attr, proto.FsError)
 
 	// Mkdir creates a directory and returns its attrs from the reply so the
 	// caller skips the trailing Stat. A nil Attr with FS_OK means the
