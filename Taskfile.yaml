@@ -2,6 +2,14 @@
 
 version: '3'
 
+vars:
+  # The protoc release the committed pkg/proto stubs are generated with (their
+  # "protoc vX.Y.Z" header). Pinned by digest; CI installs it via setup:protoc.
+  # >= 27 is required: the protos use edition 2023 (#263).
+  PROTOC_VERSION: '29.3'
+  PROTOC_SHA256: 3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
+  PROTOC_DIR: '{{.ROOT_DIR}}/.tools/protoc-{{.PROTOC_VERSION}}'
+
 tasks:
   setup:
     desc: Install all system packages and Go tools required to build, test, and develop gMountie (Linux/apt only).
@@ -33,7 +41,6 @@ tasks:
         sudo apt-get install -y \
           build-essential \
           pkg-config \
-          protobuf-compiler \
           fuse3 \
           libfuse3-dev \
           nodejs \
@@ -46,16 +53,37 @@ tasks:
       - sh: command -v go >/dev/null
         msg: "Go is not installed or not on PATH. Install Go 1.26+ first: https://go.dev/dl/"
     cmds:
+      - task: setup:protoc
       # Installs every entry in go.mod's `tool (...)` block (protoc-gen-go, protoc-gen-go-grpc) at its pinned version.
       - go install tool
       # goreleaser isn't pinned in go.mod (huge dep tree / CLI source doesn't build cleanly at the library version); install at @latest.
       - go install github.com/goreleaser/goreleaser/v2@latest
       - echo "Done. Ensure \"$(go env GOPATH)/bin\" is on your PATH."
 
-  gen:grpc:
+  setup:protoc:
+    desc: Install the pinned protoc release (digest-verified) into .tools/ — gen:grpc uses it, never a system protoc.
+    preconditions:
+      - sh: '[ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]'
+        msg: "setup:protoc fetches the linux-x86_64 build. Elsewhere, install protoc {{.PROTOC_VERSION}} and unpack it into {{.PROTOC_DIR}} (bin/protoc + include/)."
+    status:
+      - test -x {{.PROTOC_DIR}}/bin/protoc
     cmds:
       - |
-        protoc --go_out=. --go-grpc_out=. api/proto/*.proto
+        set -eu
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fsSL -o "$tmp/protoc.zip" \
+          https://github.com/protocolbuffers/protobuf/releases/download/v{{.PROTOC_VERSION}}/protoc-{{.PROTOC_VERSION}}-linux-x86_64.zip
+        echo "{{.PROTOC_SHA256}}  $tmp/protoc.zip" | sha256sum -c -
+        mkdir -p {{.PROTOC_DIR}}
+        unzip -o -q "$tmp/protoc.zip" -d {{.PROTOC_DIR}} bin/protoc 'include/*'
+        {{.PROTOC_DIR}}/bin/protoc --version
+
+  gen:grpc:
+    deps: [setup:protoc]
+    cmds:
+      - |
+        {{.PROTOC_DIR}}/bin/protoc --go_out=. --go-grpc_out=. api/proto/*.proto
 
   gen:mocks:
     cmds:

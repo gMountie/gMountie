@@ -51,3 +51,6 @@ dist-darwin/
 perf-out/
 # Stray perfbmf binary from `go build ./test/e2e/perf/cmd/perfbmf/` (no -o).
 /perfbmf
+
+# pinned dev tools (task setup:protoc)
+.tools/
