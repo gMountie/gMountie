@@ -729,9 +729,11 @@ func (s *ApplySuite) TestApply_GenFence_NonRevokedGenAppliesNormally() {
 	const vol = "vol"
 	s.bindVolume(vol)
 
-	// Revoke gen=5, but use gen=7 (valid) in the op.
+	// Revoke gen=5, but the op carries a live gen this server issued.
 	wmKey := watermark.Key{Identity: "test-user", Volume: vol}
 	s.Require().NoError(s.wmStore.RevokeGen(wmKey, 5))
+	g := s.arbiter.Request(s.sessionID, ".", "test-user", vol, "")
+	s.Require().NotZero(g.Gen)
 
 	ops := []*proto.WalOp{
 		{
@@ -740,7 +742,7 @@ func (s *ApplySuite) TestApply_GenFence_NonRevokedGenAppliesNormally() {
 				Mode: 0o755, SessionId: s.sessionID, RequestId: "r-live",
 			}},
 			Seq: 1,
-			Gen: 7, // valid gen, not revoked
+			Gen: g.Gen, // valid gen, not revoked
 		},
 	}
 	stream := newStubApplyStream(s.ctxWithSession(), ops...)
@@ -799,6 +801,9 @@ func (s *ApplySuite) TestApply_GenFence_AlreadyAckedRevokedGenSkippedByDedup() {
 	// Pre-seed watermark to 2 and revoke gen=3 (the gen of the already-applied ops).
 	s.Require().NoError(s.wmStore.Advance(wmKey, 2))
 	s.Require().NoError(s.wmStore.RevokeGen(wmKey, 3))
+	live := s.arbiter.Request(s.sessionID, ".", "test-user", vol, "")
+	s.Require().NotZero(live.Gen)
+	s.Require().NotEqual(uint64(3), live.Gen)
 
 	// Pre-create dirs matching already-applied ops.
 	s.Require().NoError(os.Mkdir(filepath.Join(s.dir, "old1"), 0o755))
@@ -814,13 +819,13 @@ func (s *ApplySuite) TestApply_GenFence_AlreadyAckedRevokedGenSkippedByDedup() {
 			Op:  mkdirOp(vol, "old2", 2, s.sessionID, "r2").Op,
 			Seq: 2, Gen: 3,
 		},
-		// seq=3 with a live gen (gen=4) — must be applied.
+		// seq=3 with a live gen — must be applied.
 		{
 			Op: &proto.WalOp_Mkdir{Mkdir: &proto.MkdirRequest{
 				Volume: vol, Caller: CreateCaller(0, 0, 0), Path: "new-dir",
 				Mode: 0o755, SessionId: s.sessionID, RequestId: "r3",
 			}},
-			Seq: 3, Gen: 4,
+			Seq: 3, Gen: live.Gen,
 		},
 	}
 	stream := newStubApplyStream(s.ctxWithSession(), ops...)
@@ -1062,4 +1067,69 @@ func (s *ApplySuite) TestApply_EachOpRunsAsItsCaller() {
 	mu.Lock()
 	defer mu.Unlock()
 	s.Equal([]uint32{0, 1001}, uids, "rebound once when the caller changed, not per op")
+}
+
+// TestApply_GenNeverIssuedIsRefused (#275): a replay tagged with a gen this
+// server never issued to the WAL identity — e.g. pending writes recorded
+// against ANOTHER server's same-named volume — must not be applied. It halts
+// with ESTALE (the client quarantines the ops, keeping them).
+func (s *ApplySuite) TestApply_GenNeverIssuedIsRefused() {
+	const vol, epoch = "vol", "foreign-epoch"
+	s.bindVolume(vol)
+	stream := newStubApplyStream(s.ctxWithSession(),
+		withEpoch(mkdirOp(vol, "from-another-server", 1, s.sessionID, "r1"), epoch, 7),
+	)
+	s.Require().NoError(s.server.Apply(stream))
+	s.Require().NotNil(stream.acked)
+	s.Equal(uint64(0), stream.acked.Watermark)
+	s.Equal(uint64(1), stream.acked.FailedSeq)
+	s.Equal(proto.FsError_FS_ESTALE, stream.acked.Fserr)
+	_, err := os.Stat(filepath.Join(s.dir, "from-another-server"))
+	s.True(os.IsNotExist(err), "an op with a never-issued gen must not land")
+}
+
+// TestApply_GenIssuedToAnotherEpochIsRefused (#275): gens are only meaningful
+// per WAL identity. A gen this server issued to a DIFFERENT wal.db (epoch) must
+// not authorize this one's replay.
+func (s *ApplySuite) TestApply_GenIssuedToAnotherEpochIsRefused() {
+	const vol = "vol"
+	s.bindVolume(vol)
+	g := s.arbiter.Request(s.sessionID, ".", "test-user", vol, "epoch-A")
+	s.Require().NotZero(g.Gen)
+	stream := newStubApplyStream(s.ctxWithSession(),
+		withEpoch(mkdirOp(vol, "wrong-epoch", 1, s.sessionID, "r1"), "epoch-B", g.Gen),
+	)
+	s.Require().NoError(s.server.Apply(stream))
+	s.Require().NotNil(stream.acked)
+	s.Equal(proto.FsError_FS_ESTALE, stream.acked.Fserr)
+	_, err := os.Stat(filepath.Join(s.dir, "wrong-epoch"))
+	s.True(os.IsNotExist(err))
+}
+
+// TestApply_GenGrantedMidStreamApplies: a grant issued while the stream is
+// running (the held set is cached per stream) must still authorize its ops.
+func (s *ApplySuite) TestApply_GenGrantedMidStreamApplies() {
+	const vol, epoch = "vol", "ep-mid"
+	s.bindVolume(vol)
+	g1 := s.arbiter.Request(s.sessionID, "a", "test-user", vol, epoch)
+	s.Require().NoError(os.Mkdir(filepath.Join(s.dir, "a"), 0o755))
+	s.Require().NoError(os.Mkdir(filepath.Join(s.dir, "b"), 0o755))
+	var g2gen uint64
+	second := mkdirOp(vol, "b/x", 2, s.sessionID, "r2")
+	stream := newStubApplyStream(s.ctxWithSession(),
+		withEpoch(mkdirOp(vol, "a/x", 1, s.sessionID, "r1"), epoch, g1.Gen),
+		second,
+	)
+	stream.onRecv = func(n int) {
+		if n == 1 {
+			g2 := s.arbiter.Request(s.sessionID, "b", "test-user", vol, epoch)
+			g2gen = g2.Gen
+			withEpoch(second, epoch, g2gen)
+		}
+	}
+	s.Require().NoError(s.server.Apply(stream))
+	s.Require().NotZero(g2gen)
+	s.Equal(proto.FsError_FS_OK, stream.acked.Fserr)
+	_, err := os.Stat(filepath.Join(s.dir, "b/x"))
+	s.NoError(err, "an op under a grant issued mid-stream must apply")
 }
