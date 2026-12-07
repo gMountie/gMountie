@@ -768,3 +768,25 @@ func (s *CoordinatorSuite) TestDrain_RefusalResolutionIsAtomic_NoWireWhileGrantR
 func TestCoordinatorSuite(t *testing.T) {
 	suite.Run(t, new(CoordinatorSuite))
 }
+
+// A path the Layer marks write-through (a hard-linked file, #267) goes to the
+// wire even under a delegation, and nothing is deferred for it.
+func (s *CoordinatorSuite) TestDrain_WriteThroughPathGoesToWire() {
+	s.grant("docs")
+	s.coord.writeThrough = func(_ context.Context, p string) bool { return p == "docs/linked" }
+	var wired []byte
+	wireFlush := func(_ context.Context, data []byte, _ int64, _ string) proto.FsError {
+		wired = data
+		return proto.FsError_FS_OK
+	}
+	s.Require().Equal(proto.FsError_FS_OK,
+		s.coord.Drain(context.Background(), "docs/linked", []byte("x"), 0, "req-wt", wireFlush))
+	s.Equal([]byte("x"), wired, "write-through path is written on the wire")
+	s.False(s.overlay.Has("docs/linked"), "nothing deferred for it")
+
+	wired = nil
+	s.Require().Equal(proto.FsError_FS_OK,
+		s.coord.Drain(context.Background(), "docs/single", []byte("y"), 0, "req-wt2", wireFlush))
+	s.Nil(wired, "other delegated paths still defer")
+	s.True(s.overlay.Has("docs/single"))
+}
