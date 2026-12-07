@@ -95,6 +95,11 @@ type overlayNode struct {
 	// tomb is true when this node represents a TOMBSTONE (pending delete/rename-away).
 	tomb bool
 
+	// modeChanged is true once a pending setattr changed the mode: the
+	// server's permission check must see it before the file is reopened
+	// (Layer.Open settles first — #266).
+	modeChanged bool
+
 	// baseDelta is true when this node was synthesised to record a mutation of
 	// a path that exists only in base (not created by this overlay). Task 10
 	// must merge the overlay attrs (filtered by valid) over the base Attr.
@@ -463,6 +468,7 @@ func (ov *Overlay) applySetAttr(op Op) {
 	}
 
 	if op.Valid&backend.FATTR_MODE != 0 {
+		n.modeChanged = true
 		n.mode = (n.mode & syscall.S_IFMT) | (op.Mode & 0o7777)
 		n.valid |= backend.FATTR_MODE
 	}
@@ -546,6 +552,30 @@ func (ov *Overlay) applyRemoveXAttr(op Op) {
 
 // ── Query methods ─────────────────────────────────────────────────────────────
 
+// SnapshotFile returns a private copy of an overlay-created regular file at
+// path — its attrs and pending bytes — for handles that outlive its name
+// (orphanFile). ok is false when the overlay does not fully own the file
+// (base-delta / flushed / tombstoned / not a regular file).
+func (ov *Overlay) SnapshotFile(path string) (*orphanFile, bool) {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	n, exists := ov.nodes[path]
+	if !exists || n.tomb || n.baseDelta || n.mode&syscall.S_IFMT != syscall.S_IFREG {
+		return nil, false
+	}
+	o := &orphanFile{attr: *n.attr(), data: n.data.clone()}
+	o.data.Truncate(int64(o.attr.Size))
+	return o, true
+}
+
+// PendingModeChange reports whether path has a pending (unflushed) chmod.
+func (ov *Overlay) PendingModeChange(path string) bool {
+	ov.mu.RLock()
+	defer ov.mu.RUnlock()
+	n, ok := ov.nodes[path]
+	return ok && !n.tomb && n.modeChanged
+}
+
 // Stat returns the pending attrs for path, whether there is any pending state
 // (ok), whether that state is a tombstone (tombstoned), and whether the node is
 // a base-delta (baseDelta) along with the FATTR_* valid mask.
@@ -565,22 +595,6 @@ func (ov *Overlay) applyRemoveXAttr(op Op) {
 // the authoritative target (a SetAttr truncate/extend). If FATTR_SIZE is NOT
 // set, the final file size = max(base.Size, attr.Size) — write intervals may
 // extend beyond the base EOF; attr.Size reflects only the pending data extent.
-// SnapshotFile returns a private copy of an overlay-created regular file at
-// path — its attrs and pending bytes — for handles that outlive its name
-// (orphanFile). ok is false when the overlay does not fully own the file
-// (base-delta / flushed / tombstoned / not a regular file).
-func (ov *Overlay) SnapshotFile(path string) (*orphanFile, bool) {
-	ov.mu.RLock()
-	defer ov.mu.RUnlock()
-	n, exists := ov.nodes[path]
-	if !exists || n.tomb || n.baseDelta || n.mode&syscall.S_IFMT != syscall.S_IFREG {
-		return nil, false
-	}
-	o := &orphanFile{attr: *n.attr(), data: n.data.clone()}
-	o.data.Truncate(int64(o.attr.Size))
-	return o, true
-}
-
 func (ov *Overlay) Stat(path string) (attr *backend.Attr, ok bool, tombstoned bool, baseDelta bool, valid uint32) {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()

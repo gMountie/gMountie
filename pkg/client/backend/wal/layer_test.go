@@ -1453,3 +1453,32 @@ func (s *LayerSuite) TestFsyncPathFlushesFirst() {
 	s.Equal([]string{"dir"}, spy.calls)
 	s.Positive(spy.sentAtCall[0], "the deferred mkdir/create were flushed before the dir fsync")
 }
+
+// TestDeferredXattrValueOwnsItsBytes: go-fuse reuses a request buffer for the
+// next request, so a deferred setxattr must own a copy of its value. It used
+// to alias the caller's buffer: the next request overwrote the pending value,
+// and the flush wrote that other request's bytes to the server (found while
+// fixing #266 — an XATTR_CREATE refused with EEXIST still landed its value).
+func (s *LayerSuite) TestDeferredXattrValueOwnsItsBytes() {
+	s.grant("dir")
+	_, err := s.fs.Mkdir(s.ctx, "dir", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, err)
+	_, _, st := s.layer.Create(s.ctx, "dir", "f", 0, 0o644)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	buf := []byte("v1")
+	s.Require().Equal(proto.FsError_FS_OK, s.layer.SetXAttr(s.ctx, "dir/f", "user.k", buf, 0))
+	copy(buf, "ZZ") // the buffer is reused for the next request
+
+	val, st := s.layer.GetXAttr(s.ctx, "dir/f", "user.k")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal("v1", string(val), "pending value in the overlay")
+	ops, rerr := s.log.Replay(0)
+	s.Require().NoError(rerr)
+	var logged []byte
+	for _, op := range ops {
+		if op.Kind == wal.OpSetXAttr {
+			logged = op.XattrValue
+		}
+	}
+	s.Equal("v1", string(logged), "value recorded in the log (what the flush replays)")
+}
