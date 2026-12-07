@@ -55,7 +55,7 @@ jobs:
           # Full history so Docusaurus can derive "last updated" times from git.
           fetch-depth: 0
       - name: Setup Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
