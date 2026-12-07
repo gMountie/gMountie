@@ -20,7 +20,6 @@ type fakeBackendForSubscriber struct {
 	attrInvals    []string
 	dataInvals    []string
 	dirInvals     []string
-	attrNegatives []string
 	xattrInvals   []string
 	subtreeInvals []string
 }
@@ -41,11 +40,6 @@ func (b *fakeBackendForSubscriber) invalidateDir(p string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dirInvals = append(b.dirInvals, p)
-}
-func (b *fakeBackendForSubscriber) putNegative(p string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.attrNegatives = append(b.attrNegatives, p)
 }
 func (b *fakeBackendForSubscriber) invalidateXAttr(p string) {
 	b.mu.Lock()
@@ -68,16 +62,18 @@ func (s *SubscribeConsumerSuite) TestHandleMutatedInvalidatesAll() {
 	s.Assert().ElementsMatch([]string{"a/b/c.txt", "a/b"}, be.attrInvals)
 	s.Assert().Equal([]string{"a/b/c.txt"}, be.dataInvals)
 	s.Assert().Equal([]string{"a/b"}, be.dirInvals)
-	s.Assert().Empty(be.attrNegatives)
 }
 
-func (s *SubscribeConsumerSuite) TestHandleDeletedAddsNegative() {
+// TestHandleDeletedOnlyInvalidates: a delete invalidates the path, its parent
+// and subtree — and records no negative entry (a stale event must not hide a
+// newer local create; see TestStaleRemoteDeleteDoesNotHideNewerLocalCreate).
+func (s *SubscribeConsumerSuite) TestHandleDeletedOnlyInvalidates() {
 	be := &fakeBackendForSubscriber{}
 	c := &subscribeConsumer{cache: be, validity: newValidityTracker(), rec: metrics.NopRecorder{}}
 	c.handle(&proto.SubscribeEvent{Kind: proto.SubscribeEvent_DELETED, Path: "dir/x"})
 	// Attr is invalidated for both the deleted path and its parent (unlink changes parent mtime).
 	s.Assert().ElementsMatch([]string{"dir/x", "dir"}, be.attrInvals)
-	s.Assert().Equal([]string{"dir/x"}, be.attrNegatives)
+	s.Assert().Equal([]string{"dir/x"}, be.dataInvals)
 }
 
 func (s *SubscribeConsumerSuite) TestHandleRenamedTouchesBothPaths() {
@@ -87,7 +83,6 @@ func (s *SubscribeConsumerSuite) TestHandleRenamedTouchesBothPaths() {
 	// Attr is invalidated for both renamed paths and both parents (rename changes mtime of both parent dirs).
 	s.Assert().ElementsMatch([]string{"src/old", "src", "dst/new", "dst"}, be.attrInvals)
 	s.Assert().ElementsMatch([]string{"src/old", "dst/new"}, be.dataInvals)
-	s.Assert().Contains(be.attrNegatives, "src/old")
 }
 
 func (s *SubscribeConsumerSuite) TestHandleHeartbeatIsNoop() {

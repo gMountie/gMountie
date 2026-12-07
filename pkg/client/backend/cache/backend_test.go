@@ -9,6 +9,7 @@ import (
 	metricsmocks "go.gmountie.dev/gmountie/internal/mocks/pkg/client/metrics"
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
+	"go.gmountie.dev/gmountie/pkg/client/metrics"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
 	"github.com/stretchr/testify/mock"
@@ -1301,4 +1302,28 @@ func (s *CachedBackendTestSuite) TestUnlinkedHandleBypassesCache() {
 	_, st := s.b.Read(context.Background(), h, 0, buf)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.NotEqual([]byte("NEWF"), buf, "the unlinked file's handle must not be served the new file's bytes")
+}
+
+// TestStaleRemoteDeleteDoesNotHideNewerLocalCreate: Subscribe events carry no
+// order relative to this client's own operations, so a peer's delete can
+// arrive after this client recreated the path (its own create is never echoed
+// back). The event must only invalidate: answering "does not exist" from a
+// negative entry hid the newer file for the negative TTL (torture
+// TestTwoClientsCache: B unlinks a/d, A creates symlink a/d, A's rename of
+// a/d then failed with ENOENT).
+func (s *CachedBackendTestSuite) TestStaleRemoteDeleteDoesNotHideNewerLocalCreate() {
+	link := &backend.Attr{Ino: 31, Mode: 0o120777}
+	s.inner.EXPECT().Symlink(mock.Anything, "../x", "a/d").Return(link, proto.FsError_FS_OK).Once()
+	_, st := s.b.Symlink(context.Background(), "../x", "a/d")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+
+	// The peer's (older) delete of a/d is delivered now.
+	c := &subscribeConsumer{cache: &subscribeBackendAdapter{b: s.b}, validity: s.b.validity, rec: metrics.NopRecorder{}}
+	c.handle(&proto.SubscribeEvent{Kind: proto.SubscribeEvent_DELETED, Path: "a/d"})
+
+	// The next lookup asks the server, which has the symlink.
+	s.inner.EXPECT().Stat(mock.Anything, "a/d").Return(link, proto.FsError_FS_OK).Once()
+	got, st := s.b.Stat(context.Background(), "a/d")
+	s.Require().Equal(proto.FsError_FS_OK, st, "a stale delete must not hide the newer local create")
+	s.Equal(uint64(31), got.Ino)
 }
