@@ -100,6 +100,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		wmKey       watermark.Key
 		keyResolved bool
 		revokedGens []uint64 // gen-fencing: reloaded when the fence epoch moves
+		heldGens    []uint64 // gens this server issued to the stream's WAL identity (lazy; reloaded on a miss)
 		fenceEpoch  uint64   // arbiter fence epoch revokedGens was loaded at
 		fs          pathfs.FileSystem
 		id          service.Identity
@@ -230,6 +231,29 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 				r.metrics.WalApplyFencedInc(wmKey.Volume)
 			}
 			return sendAck(seq, proto.FsError_FS_ESTALE)
+		}
+
+		// Issued-gen check (#275): a tagged op is only authorized by a gen THIS
+		// server issued to THIS WAL identity (principal, volume, wal_epoch) and
+		// still holds. Every way a grant leaves the table (release, fence, TTL)
+		// revokes its gen — caught just above — so a gen that is neither held
+		// nor revoked was never issued here: the log belongs to another server
+		// (a same-named volume elsewhere sharing the client's cache dir) or to
+		// a wiped server state. Applying it would write that data into the
+		// wrong volume. Halt like a fence: the client keeps the ops quarantined.
+		// The held set is cached per stream and reloaded on a miss, so a grant
+		// issued mid-stream still authorizes its ops.
+		if opGen := op.Gen; opGen > 0 && !containsGen(heldGens, opGen) {
+			heldGens = r.arbiter.HeldGens(wmKey.Identity, wmKey.Volume, wmKey.Epoch)
+			if !containsGen(heldGens, opGen) {
+				log.Log.Warn("wal apply: op carries a delegation gen this server never issued to this WAL identity (a log from another server, or from wiped server state); halting the stream — the client keeps the ops quarantined",
+					zap.String("volume", wmKey.Volume), zap.String("wal_epoch", wmKey.Epoch),
+					zap.Uint64("seq", seq), zap.Uint64("gen", opGen))
+				if r.metrics != nil {
+					r.metrics.WalApplyFencedInc(wmKey.Volume)
+				}
+				return sendAck(seq, proto.FsError_FS_ESTALE)
+			}
 		}
 
 		// Arbitrate against FOREIGN delegations, exactly like the unary
@@ -654,9 +678,12 @@ func arbitrateApplyOp(ctx context.Context, arb *delegation.Arbiter, sessionID, v
 // isRevokedGen reports whether gen appears in the revoked set.
 // The set is expected to be small (one entry per handoff), so a linear
 // scan is correct and avoids allocation for the common case (empty set).
-func isRevokedGen(gen uint64, revoked []uint64) bool {
-	for _, r := range revoked {
-		if r == gen {
+func isRevokedGen(gen uint64, revoked []uint64) bool { return containsGen(revoked, gen) }
+
+// containsGen reports whether gens holds gen.
+func containsGen(gens []uint64, gen uint64) bool {
+	for _, g := range gens {
+		if g == gen {
 			return true
 		}
 	}
