@@ -154,7 +154,25 @@ func (s *BackendClientTestSuite) SetupTest() {
 //     exercised even in non-coalescing tests
 func (s *BackendClientTestSuite) newHandle(cfg grpcclient.PerFileConfig) *walHandle {
 	leaf := newGrpcFileHandle(s.client, "testVolume", "/test/path", 1, 0, nil, 30*time.Second, "test-session", "epoch-1", cfg)
+	stopPrefetchOnCleanup(s.T(), leaf)
 	return newWalHandle(s.backend, leaf, cfg.WriteCoalesceBytes, nil)
+}
+
+// stopPrefetchOnCleanup stops h's readahead prefetches when the test ends, as
+// Release does (#292). Tests rarely release their handles, and a prefetch
+// still running after its test called the mocks bound to the NEXT test
+// (s.T() had moved on), failing it with an unmet stream expectation. Test
+// cleanups run last-in-first-out, so this runs before the mocks' assertions.
+func stopPrefetchOnCleanup(t *testing.T, h *grpcFileHandle) {
+	t.Cleanup(func() {
+		h.prefetchMu.Lock()
+		h.released = true
+		h.prefetchMu.Unlock()
+		if h.lifeCancel != nil {
+			h.lifeCancel()
+		}
+		h.prefetchWG.Wait()
+	})
 }
 
 // --- path-level ops ---
@@ -1721,6 +1739,7 @@ func (s *BackendClientTestSuite) TestSetAttr_CancelledParentDoesNotAbortRPC() {
 // When cfg.WriteCoalesceBytes > 0 the leaf is wrapped in a *walHandle.
 func (s *BackendClientTestSuite) newHandleAt(path string, fd uint64, cfg grpcclient.PerFileConfig) *walHandle {
 	leaf := newGrpcFileHandle(s.client, "testVolume", path, fd, 0, nil, 30*time.Second, "test-session", "epoch-1", cfg)
+	stopPrefetchOnCleanup(s.T(), leaf)
 	return newWalHandle(s.backend, leaf, cfg.WriteCoalesceBytes, nil)
 }
 

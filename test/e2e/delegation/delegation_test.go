@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -129,10 +130,41 @@ func newStack(t *testing.T, tc *utils.AppTestingContext, user, pass, volName str
 
 	cs := &clientStack{cl: cl, mgr: mgr, inv: inv, be: layerBe, cancelRecall: cancelRecall}
 
-	// Start the inline recall pump.
+	// Start the inline recall pump, and wait until the server has registered
+	// its stream: until then a recall of this stack's grants finds no stream,
+	// and the server hands the region off without telling the holder (#292).
+	before := recallStreams.Load()
 	go runRecallPump(recallCtx, cl, mgr)
+	require.Eventually(t, func() bool { return recallStreams.Load() > before }, 10*time.Second, 5*time.Millisecond,
+		"the server never registered this stack's Recall stream")
 
 	return cs
+}
+
+// recallStreams counts Recall streams the server has registered (the handler
+// registers before its first Recv). Stacks are built one at a time, so a
+// stack's own registration is the next increment.
+var recallStreams atomic.Int64
+
+// withRecallStreamCounter installs the server interceptor feeding
+// recallStreams; every test server of this package that newStack uses needs it.
+func withRecallStreamCounter() utils.TestOptions {
+	return utils.WithServerStreamInterceptors(func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if strings.HasSuffix(info.FullMethod, "/Recall") {
+			ss = &firstRecvCounter{ServerStream: ss}
+		}
+		return handler(srv, ss)
+	})
+}
+
+type firstRecvCounter struct {
+	grpc.ServerStream
+	once sync.Once
+}
+
+func (c *firstRecvCounter) RecvMsg(m any) error {
+	c.once.Do(func() { recallStreams.Add(1) })
+	return c.ServerStream.RecvMsg(m)
 }
 
 // runRecallPump mirrors mount.runRecallLoop: opens the bidi Recall stream,
@@ -206,6 +238,7 @@ func (s *DelegationCoherenceSuite) SetupSuite() {
 		// immediately. Set a short but non-zero value so recalls can complete.
 		utils.WithSessionGracePeriod(5*time.Second),
 		utils.WithDelegationPolicy(serverconfig.DelegationPolicySubtree),
+		withRecallStreamCounter(),
 	)
 	s.Require().NoError(err, "build AppTestingContext")
 	s.Require().NoError(tc.Start(), "start server")
