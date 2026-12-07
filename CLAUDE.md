@@ -17,7 +17,7 @@ CLI / server (root Taskfile):
 - `task test:coverage` — coverage run; filters out `internal/mocks`, `test/`, and `pkg/proto` from `coverage.out`
 - `task lint` — runs `golangci-lint` via `go run` (uses `.golangci.yaml`)
 - `task build` — `goreleaser build --snapshot --clean`
-- `task gen:grpc` — regenerates Go stubs from `api/proto/*.proto` (requires `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc`)
+- `task gen:grpc` — regenerates Go stubs from `api/proto/*.proto` with the digest-pinned protoc the Taskfile installs into `.tools/` (`task setup:protoc`; never a system protoc) and the `protoc-gen-go`/`protoc-gen-go-grpc` versions pinned in go.mod's tool block. The protos are edition 2023 with `utf8_validation = NONE`: names are bytes (#263)
 - `task gen:mocks` — wipes `internal/mocks` and regenerates via mockery (config in `.mockery.yml`)
 
 Run a single test: `go test -v -run TestName ./pkg/server/service/...` (Task has no single-test target).
