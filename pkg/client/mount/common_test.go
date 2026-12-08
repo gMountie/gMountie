@@ -11,7 +11,7 @@ import (
 	grpcmocks "go.gmountie.dev/gmountie/internal/mocks/pkg/client/grpc"
 	protomocks "go.gmountie.dev/gmountie/internal/mocks/pkg/proto"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 )

@@ -7,18 +7,17 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
-
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 // stubVolumes serves one volume's filesystem; the rest of the interface is
 // unused by volumeRootCheck.
 type stubVolumes struct {
 	service.VolumeService
-	fs pathfs.FileSystem
+	fs vfs.FileSystem
 }
 
-func (s stubVolumes) GetVolumeFileSystem(string) (pathfs.FileSystem, error) { return s.fs, nil }
+func (s stubVolumes) GetVolumeFileSystem(string) (vfs.FileSystem, error) { return s.fs, nil }
 
 // TestVolumeRootCheck (#269): readiness reports a volume whose root directory
 // was replaced after startup.

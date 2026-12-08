@@ -6,7 +6,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,13 +29,13 @@ type DirEntryPlus struct {
 	XattrListed bool     // true == listxattr ran successfully for this entry
 }
 
-// ReadDirPlusser is the optional capability extension to pathfs.FileSystem
+// ReadDirPlusser is the optional capability extension to vfs.FileSystem
 // for listing a directory together with per-entry attributes in one call.
-// pathfs.FileSystem is go-fuse's interface, so the capability cannot be added
+// vfs.FileSystem is go-fuse's interface, so the capability cannot be added
 // to it directly; callers type-assert and fall back to OpenDir + nil attrs
 // when the filesystem does not implement it.
 type ReadDirPlusser interface {
-	ReadDirPlus(name string, withXattr bool, context *fuse.Context) ([]DirEntryPlus, fuse.Status)
+	ReadDirPlus(name string, withXattr bool, context *fuse.Caller) ([]DirEntryPlus, syscall.Errno)
 }
 
 // ReadDirStreamer lists a directory in chunks of at most batch entries, handing
@@ -45,7 +45,7 @@ type ReadDirPlusser interface {
 // failure to open or read the directory; emit's error (the client went away)
 // is returned as err and stops the listing.
 type ReadDirStreamer interface {
-	ReadDirStream(name string, plus, withXattr bool, batch int, context *fuse.Context, emit func([]DirEntryPlus) error) (fuse.Status, error)
+	ReadDirStream(name string, plus, withXattr bool, batch int, context *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error)
 }
 
 // ReadDirPlus lists a directory beneath the volume root and stats every
@@ -65,7 +65,7 @@ type ReadDirStreamer interface {
 // listXattrAt; on success XattrListed is set so the client need not issue a
 // separate ListXAttr RPC. A per-entry listxattr failure (entry vanished,
 // ENOTSUP) leaves XattrListed=false — the client falls back gracefully.
-func (c *ConfinedLoopbackFileSystem) ReadDirPlus(name string, withXattr bool, ctx *fuse.Context) ([]DirEntryPlus, fuse.Status) {
+func (c *ConfinedLoopbackFileSystem) ReadDirPlus(name string, withXattr bool, ctx *fuse.Caller) ([]DirEntryPlus, syscall.Errno) {
 	var out []DirEntryPlus
 	st, _ := c.ReadDirStream(name, true, withXattr, 4096, ctx, func(chunk []DirEntryPlus) error {
 		out = append(out, chunk...)
@@ -83,7 +83,7 @@ func (c *ConfinedLoopbackFileSystem) ReadDirPlus(name string, withXattr bool, ct
 // ReadDirStream implements ReadDirStreamer; see ReadDirPlus for the
 // confinement and per-entry stat reasoning (the directory fd anchors every
 // fstatat).
-func (c *ConfinedLoopbackFileSystem) ReadDirStream(name string, plus, withXattr bool, batch int, _ *fuse.Context, emit func([]DirEntryPlus) error) (fuse.Status, error) {
+func (c *ConfinedLoopbackFileSystem) ReadDirStream(name string, plus, withXattr bool, batch int, _ *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error) {
 	f, st := c.openConfinedDirFile(name)
 	if st != fuse.OK {
 		return st, nil

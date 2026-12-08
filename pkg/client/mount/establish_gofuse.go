@@ -5,8 +5,8 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	gofuse "go.gmountie.dev/gmountie/pkg/client/fuse/gofuse"
 
-	gofs "github.com/hanwen/go-fuse/v2/fs"
-	"github.com/hanwen/go-fuse/v2/fuse"
+	gofs "github.com/hanwen/go-fuse/v3/fs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/pkg/errors"
 )
 

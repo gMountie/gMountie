@@ -13,7 +13,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -147,8 +147,8 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, request.Path); st != proto.FsError_FS_OK {
 			return &proto.OpenReply{Status: st}, nil
 		}
-		file, s := fs.Open(request.Path, request.Flags, createContext(ctx, request.Caller))
-		reply := &proto.OpenReply{Status: fserr.FromErrno(syscall.Errno(s))}
+		file, s := fs.Open(request.Path, request.Flags, createCaller(request.Caller))
+		reply := &proto.OpenReply{Status: fserr.FromErrno(s)}
 		if s == fuse.OK {
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
 			if reply.Fd == 0 {
@@ -172,8 +172,8 @@ func (r *RpcFileServerImpl) Create(ctx context.Context, request *proto.CreateReq
 		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, request.Path); st != proto.FsError_FS_OK {
 			return &proto.CreateReply{Status: st}, nil
 		}
-		file, s := fs.Create(request.Path, request.Flags, request.Mode, createContext(ctx, request.Caller))
-		reply := &proto.CreateReply{Status: fserr.FromErrno(syscall.Errno(s))}
+		file, s := fs.Create(request.Path, request.Flags, request.Mode, createCaller(request.Caller))
+		reply := &proto.CreateReply{Status: fserr.FromErrno(s)}
 		if s == fuse.OK {
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
 			if reply.Fd == 0 {
@@ -183,7 +183,7 @@ func (r *RpcFileServerImpl) Create(ctx context.Context, request *proto.CreateReq
 				return reply, nil
 			}
 			reply.Grant = grantFor(ctx, r.arbiter, request.SessionId, request.Volume, request.Delegation)
-			if attr, gst := fs.GetAttr(request.Path, createContext(ctx, request.Caller)); gst.Ok() {
+			if attr, gst := fs.GetAttr(request.Path, createCaller(request.Caller)); gst == fuse.OK {
 				reply.Attributes = toProtoAttr(attr, &id)
 				r.emitMutatedAttr(ctx, request.Volume, request.Path, attr)
 			} else {
@@ -223,13 +223,13 @@ func (r *RpcFileServerImpl) Read(request *proto.ReadRequest, stream proto.RpcFil
 		return stream.Send(&proto.ReadFrame{Status: st})
 	}
 
-	fileRead := func(buf []byte, off int64) (int, fuse.Status) {
+	fileRead := func(buf []byte, off int64) (int, syscall.Errno) {
 		res, st := entry.File.Read(buf, off)
-		if !st.Ok() {
+		if st != fuse.OK {
 			return 0, st
 		}
 		out, st := res.Bytes(buf)
-		if !st.Ok() {
+		if st != fuse.OK {
 			return 0, st
 		}
 		// ReadResult.Bytes may return a slice that does not alias buf (e.g. an
@@ -244,11 +244,11 @@ func (r *RpcFileServerImpl) Read(request *proto.ReadRequest, stream proto.RpcFil
 		}
 		return n, fuse.OK
 	}
-	emit := func(data []byte, st fuse.Status) error {
+	emit := func(data []byte, st syscall.Errno) error {
 		if len(data) > 0 {
 			r.metrics.BytesAdd(request.Volume, "out", float64(len(data)))
 		}
-		return stream.Send(&proto.ReadFrame{Data: data, Status: fserr.FromErrno(syscall.Errno(st))})
+		return stream.Send(&proto.ReadFrame{Data: data, Status: fserr.FromErrno(st)})
 	}
 	return r.streamer.Stream(stream.Context(), int(request.Size), request.Offset, fileRead, emit)
 }
@@ -338,13 +338,13 @@ func (r *RpcFileServerImpl) applyWriteStream(stream proto.RpcFile_WriteServer, f
 	sink := service.NewWriteFrameSink(file, first.Offset)
 	finalStatus := fuse.OK
 
-	if firstN, st := sink.WriteFrame(first.Data); !st.Ok() {
+	if firstN, st := sink.WriteFrame(first.Data); st != fuse.OK {
 		finalStatus = st
 	} else {
 		if firstN > 0 {
 			r.metrics.BytesAdd(first.Volume, "in", float64(firstN))
 		}
-		for finalStatus.Ok() {
+		for finalStatus == fuse.OK {
 			frame, recvErr := stream.Recv()
 			if errors.Is(recvErr, stdio.EOF) {
 				break
@@ -356,7 +356,7 @@ func (r *RpcFileServerImpl) applyWriteStream(stream proto.RpcFile_WriteServer, f
 				return nil, err
 			}
 			n, st := sink.WriteFrame(frame.Data)
-			if !st.Ok() {
+			if st != fuse.OK {
 				finalStatus = st
 				break
 			}
@@ -368,13 +368,13 @@ func (r *RpcFileServerImpl) applyWriteStream(stream proto.RpcFile_WriteServer, f
 
 	// On a non-OK terminal status we still want to drain the remainder of the
 	// stream so the client sees a clean half-close rather than RST_STREAM.
-	if !finalStatus.Ok() {
+	if finalStatus != fuse.OK {
 		if drainErr := drainWriteStream(stream); drainErr != nil {
 			return nil, drainErr
 		}
 	}
 
-	return &proto.WriteReply{Written: sink.Total(), Status: fserr.FromErrno(syscall.Errno(finalStatus))}, nil
+	return &proto.WriteReply{Written: sink.Total(), Status: fserr.FromErrno(finalStatus)}, nil
 }
 
 // validateContinuationFrame enforces the "either zero or matches frame 1"
@@ -424,7 +424,7 @@ func (r *RpcFileServerImpl) Fsync(ctx context.Context, request *proto.FsyncReque
 		return nil, status.Errorf(codes.NotFound, "fd %d not found in session", request.Fd)
 	}
 	defer entry.ReleaseRef()
-	return &proto.FsyncReply{Status: fserr.FromErrno(syscall.Errno(entry.File.Fsync(int(request.Flags))))}, nil
+	return &proto.FsyncReply{Status: fserr.FromErrno(entry.File.Fsync(int(request.Flags)))}, nil
 }
 
 func (r *RpcFileServerImpl) Release(ctx context.Context, request *proto.ReleaseRequest) (*proto.ReleaseReply, error) {
@@ -457,7 +457,7 @@ func (r *RpcFileServerImpl) Flush(ctx context.Context, request *proto.FlushReque
 		return nil, status.Errorf(codes.NotFound, "fd %d not found in session", request.Fd)
 	}
 	defer entry.ReleaseRef()
-	return &proto.FlushReply{Status: fserr.FromErrno(syscall.Errno(entry.File.Flush()))}, nil
+	return &proto.FlushReply{Status: fserr.FromErrno(entry.File.Flush())}, nil
 }
 
 func (r *RpcFileServerImpl) GetLk(ctx context.Context, request *proto.GetLkRequest) (*proto.GetLkReply, error) {
@@ -475,7 +475,7 @@ func (r *RpcFileServerImpl) GetLk(ctx context.Context, request *proto.GetLkReque
 	s := entry.File.GetLk(request.Owner, lock, request.Flags, out)
 	return &proto.GetLkReply{
 		Lk:     &proto.FileLock{Start: out.Start, End: out.End, Typ: fsconv.LockTypeToProto(out.Typ), Pid: out.Pid},
-		Status: fserr.FromErrno(syscall.Errno(s)),
+		Status: fserr.FromErrno(s),
 	}, nil
 }
 
@@ -490,7 +490,7 @@ func (r *RpcFileServerImpl) SetLk(ctx context.Context, request *proto.SetLkReque
 	}
 	defer entry.ReleaseRef()
 	lock := &fuse.FileLock{Start: request.Lk.Start, End: request.Lk.End, Typ: fsconv.LockTypeFromProto(request.Lk.Typ), Pid: request.Lk.Pid}
-	return &proto.SetLkReply{Status: fserr.FromErrno(syscall.Errno(entry.File.SetLk(request.Owner, lock, request.Flags)))}, nil
+	return &proto.SetLkReply{Status: fserr.FromErrno(entry.File.SetLk(request.Owner, lock, request.Flags))}, nil
 }
 
 func (r *RpcFileServerImpl) SetLkw(ctx context.Context, request *proto.SetLkwRequest) (*proto.SetLkwReply, error) {
@@ -504,7 +504,7 @@ func (r *RpcFileServerImpl) SetLkw(ctx context.Context, request *proto.SetLkwReq
 	}
 	defer entry.ReleaseRef()
 	lock := &fuse.FileLock{Start: request.Lk.Start, End: request.Lk.End, Typ: fsconv.LockTypeFromProto(request.Lk.Typ), Pid: request.Lk.Pid}
-	return &proto.SetLkwReply{Status: fserr.FromErrno(syscall.Errno(entry.File.SetLkw(request.Owner, lock, request.Flags)))}, nil
+	return &proto.SetLkwReply{Status: fserr.FromErrno(entry.File.SetLkw(request.Owner, lock, request.Flags))}, nil
 }
 
 // WriteAndFlush writes data at offset (if any) then flushes the fd, in one RPC.
@@ -550,18 +550,18 @@ func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteA
 		if len(req.Data) > 0 {
 			n, st := entry.File.Write(req.Data, req.Offset)
 			if st != fuse.OK {
-				reply.Status = fserr.FromErrno(syscall.Errno(st))
+				reply.Status = fserr.FromErrno(st)
 				return reply, nil // write error: skip flush, surface at close()
 			}
 			reply.Written = n
 		}
 		st := entry.File.Flush()
-		reply.Status = fserr.FromErrno(syscall.Errno(st))
+		reply.Status = fserr.FromErrno(st)
 		// final_attr is advisory and currently unused by the client (FUSE FLUSH
 		// returns no attrs to the kernel). The stat uses a nil caller — fine while
 		// it only feeds the bus version. A future client that consumes final_attr
 		// for a caller-scoped view would need a Caller field on WriteAndFlushRequest.
-		if attr, gst := fs.GetAttr(entry.Path(), createContext(ctx, nil)); gst.Ok() {
+		if attr, gst := fs.GetAttr(entry.Path(), createCaller(nil)); gst == fuse.OK {
 			reply.FinalAttr = toProtoAttr(attr, nil)
 			if st == fuse.OK {
 				r.emitMutatedAttr(ctx, req.Volume, entry.Path(), attr)
@@ -591,7 +591,7 @@ func (r *RpcFileServerImpl) Allocate(ctx context.Context, request *proto.Allocat
 		return &proto.AllocateReply{Status: st}, nil
 	}
 	s := entry.File.Allocate(request.Off, request.Size, request.Mode)
-	reply := &proto.AllocateReply{Status: fserr.FromErrno(syscall.Errno(s))}
+	reply := &proto.AllocateReply{Status: fserr.FromErrno(s)}
 	if s == fuse.OK {
 		r.emitMutatedFd(ctx, request.Volume, path, request.Caller)
 		reply.Grant = grantFor(ctx, r.arbiter, request.SessionId, request.Volume, request.Delegation)
@@ -661,7 +661,7 @@ func (r *RpcFileServerImpl) CopyFileRange(ctx context.Context, request *proto.Co
 			}
 			r.emitMutatedFd(ctx, request.Volume, path, request.Caller)
 		}
-		return &proto.CopyFileRangeReply{BytesCopied: copied, Status: fserr.FromErrno(syscall.Errno(st))}, nil
+		return &proto.CopyFileRangeReply{BytesCopied: copied, Status: fserr.FromErrno(st)}, nil
 	})
 }
 
@@ -687,8 +687,8 @@ func (r *RpcFileServerImpl) FGetAttr(ctx context.Context, request *proto.FGetAtt
 	}
 	defer entry.ReleaseRef()
 	attr, st := fileTarget{f: entry.File}.getAttr()
-	if !st.Ok() {
-		return &proto.FGetAttrReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	if st != fuse.OK {
+		return &proto.FGetAttrReply{Status: fserr.FromErrno(st)}, nil
 	}
 	return &proto.FGetAttrReply{Attributes: toProtoAttr(attr, &id), Status: proto.FsError_FS_OK}, nil
 }
@@ -717,20 +717,20 @@ func (r *RpcFileServerImpl) FSetAttr(ctx context.Context, request *proto.FSetAtt
 		valid: request.Valid, mode: request.Mode, uid: request.Uid, gid: request.Gid,
 		size: request.Size, atime: request.Atime, mtime: request.Mtime,
 	}
-	var st fuse.Status
+	var st syscall.Errno
 	apply := func() { st, _ = applySetAttrTo(target, args) }
 	if runner, ok := fs.(serverio.IdentityRunner); ok {
-		if rs := runner.RunAs(apply); !rs.Ok() {
-			return &proto.FSetAttrReply{Status: fserr.FromErrno(syscall.Errno(rs))}, nil
+		if rs := runner.RunAs(apply); rs != fuse.OK {
+			return &proto.FSetAttrReply{Status: fserr.FromErrno(rs)}, nil
 		}
 	} else {
 		apply() // identity not enforceable (non-root server): runs as the server, like every other op
 	}
-	if !st.Ok() {
-		return &proto.FSetAttrReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	if st != fuse.OK {
+		return &proto.FSetAttrReply{Status: fserr.FromErrno(st)}, nil
 	}
 	reply := &proto.FSetAttrReply{Status: proto.FsError_FS_OK}
-	if attr, gst := target.getAttr(); gst.Ok() {
+	if attr, gst := target.getAttr(); gst == fuse.OK {
 		reply.Attributes = toProtoAttr(attr, &id)
 	}
 	return reply, nil
@@ -753,5 +753,5 @@ func (r *RpcFileServerImpl) Lseek(ctx context.Context, request *proto.LseekReque
 		return &proto.LseekReply{Status: st}, nil
 	}
 	off, st := serverio.Lseek(entry.File, request.Offset, uint32(fsconv.WhenceFromProto(request.Whence)))
-	return &proto.LseekReply{Offset: off, Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	return &proto.LseekReply{Offset: off, Status: fserr.FromErrno(st)}, nil
 }

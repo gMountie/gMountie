@@ -6,9 +6,9 @@ import (
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
 // toProtoAttr maps a server-side FUSE Attr to the wire Attr, including the
@@ -50,9 +50,9 @@ func toProtoAttr(a *fuse.Attr, id *service.Identity) *proto.Attr {
 // versionAfter re-Stats path on fs and returns the freshness token for use in
 // an Emit call. Returns 0 if GetAttr fails — the event still fires; the client
 // falls back to GetAttrIfChanged.
-func versionAfter(ctx context.Context, fs pathfs.FileSystem, path string, caller *proto.Caller) uint64 {
-	attr, st := fs.GetAttr(path, createContext(ctx, caller))
-	if !st.Ok() || attr == nil {
+func versionAfter(ctx context.Context, fs vfs.FileSystem, path string, caller *proto.Caller) uint64 {
+	attr, st := fs.GetAttr(path, createCaller(caller))
+	if st != fuse.OK || attr == nil {
 		return 0
 	}
 	return serverio.VersionFromAttr(attr)
@@ -73,12 +73,13 @@ func CallerFromProto(c *proto.Caller) *service.Caller {
 	return out
 }
 
-// createContext creates a new fuse.Context from the given context.Context.
+// createCaller converts the wire caller to the FUSE caller the file system
+// takes.
 // A nil caller (or nil caller.Owner) is treated as uid/gid/pid = 0 — the
 // downstream filesystem layer is responsible for rejecting requests that
 // require a real caller identity (e.g. the assume-user middleware will fail
 // authentication checks on uid 0 if the server isn't running as root).
-func createContext(ctx context.Context, caller *proto.Caller) *fuse.Context {
+func createCaller(caller *proto.Caller) *fuse.Caller {
 	var uid, gid, pid uint32
 	if caller != nil {
 		pid = caller.Pid
@@ -87,11 +88,8 @@ func createContext(ctx context.Context, caller *proto.Caller) *fuse.Context {
 			gid = caller.Owner.Gid
 		}
 	}
-	return &fuse.Context{
-		Caller: fuse.Caller{
-			Owner: fuse.Owner{Uid: uid, Gid: gid},
-			Pid:   pid,
-		},
-		Cancel: ctx.Done(),
+	return &fuse.Caller{
+		Owner: fuse.Owner{Uid: uid, Gid: gid},
+		Pid:   pid,
 	}
 }

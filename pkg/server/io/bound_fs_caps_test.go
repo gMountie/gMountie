@@ -6,9 +6,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 // BoundFSCapsSuite exercises the three credential paths in the identity-bound
@@ -47,7 +47,7 @@ func (s *BoundFSCapsSuite) SetupTest() {
 // newBoundFS builds a ConfinedLoopbackFileSystem over s.tempDir wrapped by an
 // identity-bound FS (a resolverBoundFS over a constant resolver) with the
 // supplied identity.
-func (s *BoundFSCapsSuite) newBoundFS(id *Identity) pathfs.FileSystem {
+func (s *BoundFSCapsSuite) newBoundFS(id *Identity) vfs.FileSystem {
 	base, err := NewLocalFilesystem(s.tempDir)
 	s.Require().NoError(err)
 	return NewIdentityBoundFS(base, id)
@@ -59,7 +59,7 @@ func (s *BoundFSCapsSuite) TestDacReadSearchReadsForeignFile() {
 	id := &Identity{Uid: 65501, Gid: 65501, Gids: []uint32{65501}, Caps: []string{CapDacReadSearch}}
 	fs := s.newBoundFS(id)
 
-	file, st := fs.Open("secret.txt", syscall.O_RDONLY, &fuse.Context{})
+	file, st := fs.Open("secret.txt", syscall.O_RDONLY, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, st, "Open O_RDONLY should succeed with dac_read_search")
 	s.Require().NotNil(file)
 	defer file.Release()
@@ -78,7 +78,7 @@ func (s *BoundFSCapsSuite) TestDacReadSearchCannotWriteForeignFile() {
 	id := &Identity{Uid: 65501, Gid: 65501, Gids: []uint32{65501}, Caps: []string{CapDacReadSearch}}
 	fs := s.newBoundFS(id)
 
-	_, st := fs.Open("secret.txt", syscall.O_WRONLY, &fuse.Context{})
+	_, st := fs.Open("secret.txt", syscall.O_WRONLY, &fuse.Caller{})
 	s.Require().Equal(fuse.EACCES, st, "Open O_WRONLY should be denied without dac_override")
 }
 
@@ -88,7 +88,7 @@ func (s *BoundFSCapsSuite) TestDacOverrideWritesForeignFile() {
 	id := &Identity{Uid: 65501, Gid: 65501, Gids: []uint32{65501}, Caps: []string{CapDacOverride}}
 	fs := s.newBoundFS(id)
 
-	file, st := fs.Open("secret.txt", syscall.O_WRONLY, &fuse.Context{})
+	file, st := fs.Open("secret.txt", syscall.O_WRONLY, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, st, "Open O_WRONLY should succeed with dac_override")
 	s.Require().NotNil(file)
 	defer file.Release()
@@ -104,7 +104,7 @@ func (s *BoundFSCapsSuite) TestDacOverrideCreateChownsToPrincipal() {
 	fs := s.newBoundFS(id)
 
 	// Create a new file.
-	file, st := fs.Create("newfile.txt", syscall.O_WRONLY, 0o644, &fuse.Context{})
+	file, st := fs.Create("newfile.txt", syscall.O_WRONLY, 0o644, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, st, "Create should succeed with dac_override")
 	if file != nil {
 		file.Release()
@@ -118,7 +118,7 @@ func (s *BoundFSCapsSuite) TestDacOverrideCreateChownsToPrincipal() {
 	s.Require().EqualValues(65501, sysStat.Uid, "newfile.txt should be owned by uid 65501, not root")
 
 	// Mkdir: same chown expectation.
-	mst := fs.Mkdir("newdir", 0o755, &fuse.Context{})
+	mst := fs.Mkdir("newdir", 0o755, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, mst, "Mkdir should succeed with dac_override")
 
 	dinfo, err := os.Stat(filepath.Join(s.tempDir, "newdir"))
@@ -134,6 +134,6 @@ func (s *BoundFSCapsSuite) TestNoCapsUnchangedBehavior() {
 	id := &Identity{Uid: 65501, Gid: 65501, Gids: []uint32{65501}} // no caps
 	fs := s.newBoundFS(id)
 
-	_, st := fs.Open("secret.txt", syscall.O_RDONLY, &fuse.Context{})
+	_, st := fs.Open("secret.txt", syscall.O_RDONLY, &fuse.Caller{})
 	s.Require().Equal(fuse.EACCES, st, "no-caps path should be denied: setfsuid removes root bypass")
 }

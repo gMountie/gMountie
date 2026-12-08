@@ -28,7 +28,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"

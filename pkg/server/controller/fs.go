@@ -12,11 +12,10 @@ import (
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -66,15 +65,15 @@ func (r *RpcServerImpl) GetAttr(ctx context.Context, request *proto.GetAttrReque
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.GetAttrReply{Status: st}, nil
 	}
-	attr, st := fs.GetAttr(request.Path, createContext(ctx, request.Caller))
+	attr, st := fs.GetAttr(request.Path, createCaller(request.Caller))
 	if attr == nil {
 		return &proto.GetAttrReply{
-			Status: fserr.FromErrno(syscall.Errno(st)),
+			Status: fserr.FromErrno(st),
 		}, nil
 	}
 	reply := &proto.GetAttrReply{
 		Attributes: toProtoAttr(attr, &id),
-		Status:     fserr.FromErrno(syscall.Errno(st)),
+		Status:     fserr.FromErrno(st),
 	}
 	return reply, nil
 }
@@ -101,7 +100,7 @@ func (r *RpcServerImpl) Mkdir(ctx context.Context, request *proto.MkdirRequest) 
 			Caller: request.Caller,
 		})
 		if res.Status != fuse.OK {
-			return &proto.MkdirReply{Status: applyOpProtoStatus(res.Status)}, nil
+			return &proto.MkdirReply{Status: applyOpProtoStatus(res.Status)}, nil //nolint:nilerr // the status (a syscall.Errno) goes in the reply
 		}
 		// ONE trailing stat serves both the reply attrs and the event seed —
 		// see statAttrsAndEmit for the stat-fail partial-success contract.
@@ -182,8 +181,8 @@ func (r *RpcServerImpl) Readlink(ctx context.Context, request *proto.ReadlinkReq
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.ReadlinkReply{Status: st}, nil
 	}
-	target, st := fs.Readlink(request.Path, createContext(ctx, request.Caller))
-	return &proto.ReadlinkReply{Target: target, Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	target, st := fs.Readlink(request.Path, createCaller(request.Caller))
+	return &proto.ReadlinkReply{Target: target, Status: fserr.FromErrno(st)}, nil
 }
 
 // Symlink creates the link and, on success, returns the LINK's own attrs in
@@ -209,7 +208,7 @@ func (r *RpcServerImpl) Symlink(ctx context.Context, request *proto.SymlinkReque
 			Caller: request.Caller,
 		})
 		if res.Status != fuse.OK {
-			return &proto.SymlinkReply{Status: applyOpProtoStatus(res.Status)}, nil
+			return &proto.SymlinkReply{Status: applyOpProtoStatus(res.Status)}, nil //nolint:nilerr // the status (a syscall.Errno) goes in the reply
 		}
 		// ONE trailing stat for both reply attrs and event seed — see
 		// statAttrsAndEmit for the stat-fail partial-success contract.
@@ -239,7 +238,7 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 	if st := arbitrateContention(stream.Context(), r.arbiter, sessionIDFromContext(stream.Context()), req.Volume, req.Path); st != proto.FsError_FS_OK {
 		return stream.Send(&proto.ReadDirBatch{Status: st})
 	}
-	fctx := createContext(stream.Context(), req.Caller)
+	fctx := createCaller(req.Caller)
 	send := func(entries []serverio.DirEntryPlus) error {
 		batch := &proto.ReadDirBatch{Entries: make([]*proto.DirEntryPlus, len(entries))}
 		for i, e := range entries {
@@ -264,7 +263,7 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 		sent++
 		return send(chunk)
 	}
-	var st fuse.Status
+	var st syscall.Errno
 	var sendErr error
 	if rds, ok := fs.(serverio.ReadDirStreamer); ok {
 		st, sendErr = rds.ReadDirStream(req.Path, req.Plus, req.Plus && req.WithXattr, readDirBatchSize, fctx, emit)
@@ -280,7 +279,7 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 				all = append(all, serverio.DirEntryPlus{Entry: d})
 			}
 		}
-		for st.Ok() && len(all) > 0 && sendErr == nil {
+		for st == fuse.OK && len(all) > 0 && sendErr == nil {
 			n := min(len(all), readDirBatchSize)
 			sendErr = emit(all[:n])
 			all = all[n:]
@@ -289,10 +288,10 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 	if sendErr != nil {
 		return sendErr
 	}
-	if !st.Ok() {
+	if st != fuse.OK {
 		// In-band status; after earlier batches it ends the listing (the
 		// client checks every batch's status).
-		return stream.Send(&proto.ReadDirBatch{Status: fserr.FromErrno(syscall.Errno(st))})
+		return stream.Send(&proto.ReadDirBatch{Status: fserr.FromErrno(st)})
 	}
 	if sent == 0 {
 		// An EMPTY directory still sends one empty OK batch so the client can
@@ -360,8 +359,8 @@ func (r *RpcServerImpl) Access(ctx context.Context, request *proto.AccessRequest
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.AccessReply{Status: st}, nil
 	}
-	st := fs.Access(request.Path, request.Mode, createContext(ctx, request.Caller))
-	return &proto.AccessReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	st := fs.Access(request.Path, request.Mode, createCaller(request.Caller))
+	return &proto.AccessReply{Status: fserr.FromErrno(st)}, nil
 }
 
 // FsyncPath makes a file or directory durable on the server's disk (see
@@ -377,8 +376,8 @@ func (r *RpcServerImpl) FsyncPath(ctx context.Context, request *proto.FsyncPathR
 	if !ok {
 		return &proto.FsyncPathReply{Status: proto.FsError_FS_ENOSYS}, nil
 	}
-	st := syncer.FsyncPath(request.Path, request.Datasync, createContext(ctx, request.Caller))
-	return &proto.FsyncPathReply{Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	st := syncer.FsyncPath(request.Path, request.Datasync, createCaller(request.Caller))
+	return &proto.FsyncPathReply{Status: fserr.FromErrno(st)}, nil
 }
 
 // fileTimeToTime maps a wire FileTime to a Go time pointer. A nil input yields
@@ -416,7 +415,7 @@ func (r *RpcServerImpl) SetAttr(ctx context.Context, request *proto.SetAttrReque
 		}
 		res := r.applySetAttrOp(ctx, fs, &id, request.Volume, request)
 		if res.Status != fuse.OK {
-			return &proto.SetAttrReply{Status: applyOpProtoStatus(res.Status)}, nil
+			return &proto.SetAttrReply{Status: applyOpProtoStatus(res.Status)}, nil //nolint:nilerr // the status (a syscall.Errno) goes in the reply
 		}
 		return &proto.SetAttrReply{
 			Status:     proto.FsError_FS_OK,
@@ -430,7 +429,7 @@ func (r *RpcServerImpl) SetAttr(ctx context.Context, request *proto.SetAttrReque
 // wire-contract order size→mode→owner→times, stopping at the first non-OK
 // status. mutated reports whether any step succeeded before returning, so a
 // partial failure can still invalidate client caches.
-func applySetAttr(fs pathfs.FileSystem, request *proto.SetAttrRequest, fctx *fuse.Context) (st fuse.Status, mutated bool) {
+func applySetAttr(fs vfs.FileSystem, request *proto.SetAttrRequest, fctx *fuse.Caller) (st syscall.Errno, mutated bool) {
 	return applySetAttrTo(pathTarget{fs: fs, path: request.Path, fctx: fctx}, setAttrArgs{
 		valid: request.Valid, mode: request.Mode, uid: request.Uid, gid: request.Gid,
 		size: request.Size, atime: request.Atime, mtime: request.Mtime,
@@ -448,36 +447,36 @@ type setAttrArgs struct {
 // setAttrTarget is what applySetAttrTo changes: a path (pathTarget) or an
 // open file (fileTarget, for orphaned inodes that no longer have a path).
 type setAttrTarget interface {
-	truncate(size uint64) fuse.Status
-	chmod(mode uint32) fuse.Status
-	chown(uid, gid uint32) fuse.Status
-	utimens(atime, mtime *time.Time) fuse.Status
-	getAttr() (*fuse.Attr, fuse.Status)
+	truncate(size uint64) syscall.Errno
+	chmod(mode uint32) syscall.Errno
+	chown(uid, gid uint32) syscall.Errno
+	utimens(atime, mtime *time.Time) syscall.Errno
+	getAttr() (*fuse.Attr, syscall.Errno)
 }
 
 type pathTarget struct {
-	fs   pathfs.FileSystem
+	fs   vfs.FileSystem
 	path string
-	fctx *fuse.Context
+	fctx *fuse.Caller
 }
 
-func (t pathTarget) truncate(size uint64) fuse.Status { return t.fs.Truncate(t.path, size, t.fctx) }
-func (t pathTarget) chmod(mode uint32) fuse.Status    { return t.fs.Chmod(t.path, mode, t.fctx) }
-func (t pathTarget) chown(uid, gid uint32) fuse.Status {
+func (t pathTarget) truncate(size uint64) syscall.Errno { return t.fs.Truncate(t.path, size, t.fctx) }
+func (t pathTarget) chmod(mode uint32) syscall.Errno    { return t.fs.Chmod(t.path, mode, t.fctx) }
+func (t pathTarget) chown(uid, gid uint32) syscall.Errno {
 	return t.fs.Chown(t.path, uid, gid, t.fctx)
 }
-func (t pathTarget) utimens(a, m *time.Time) fuse.Status { return t.fs.Utimens(t.path, a, m, t.fctx) }
-func (t pathTarget) getAttr() (*fuse.Attr, fuse.Status)  { return t.fs.GetAttr(t.path, t.fctx) }
+func (t pathTarget) utimens(a, m *time.Time) syscall.Errno { return t.fs.Utimens(t.path, a, m, t.fctx) }
+func (t pathTarget) getAttr() (*fuse.Attr, syscall.Errno)  { return t.fs.GetAttr(t.path, t.fctx) }
 
-type fileTarget struct{ f nodefs.File }
+type fileTarget struct{ f vfs.File }
 
-func (t fileTarget) truncate(size uint64) fuse.Status    { return t.f.Truncate(size) }
-func (t fileTarget) chmod(mode uint32) fuse.Status       { return t.f.Chmod(mode) }
-func (t fileTarget) chown(uid, gid uint32) fuse.Status   { return t.f.Chown(uid, gid) }
-func (t fileTarget) utimens(a, m *time.Time) fuse.Status { return t.f.Utimens(a, m) }
-func (t fileTarget) getAttr() (*fuse.Attr, fuse.Status) {
+func (t fileTarget) truncate(size uint64) syscall.Errno    { return t.f.Truncate(size) }
+func (t fileTarget) chmod(mode uint32) syscall.Errno       { return t.f.Chmod(mode) }
+func (t fileTarget) chown(uid, gid uint32) syscall.Errno   { return t.f.Chown(uid, gid) }
+func (t fileTarget) utimens(a, m *time.Time) syscall.Errno { return t.f.Utimens(a, m) }
+func (t fileTarget) getAttr() (*fuse.Attr, syscall.Errno) {
 	var out fuse.Attr
-	if st := t.f.GetAttr(&out); !st.Ok() {
+	if st := t.f.GetAttr(&out); st != fuse.OK {
 		return nil, st
 	}
 	return &out, fuse.OK
@@ -485,7 +484,7 @@ func (t fileTarget) getAttr() (*fuse.Attr, fuse.Status) {
 
 // applySetAttrTo applies args to t in the order size→mode→owner→times,
 // stopping at the first non-OK status (see applySetAttr).
-func applySetAttrTo(t setAttrTarget, args setAttrArgs) (st fuse.Status, mutated bool) {
+func applySetAttrTo(t setAttrTarget, args setAttrArgs) (st syscall.Errno, mutated bool) {
 	if args.valid&fuse.FATTR_SIZE != 0 {
 		if s := t.truncate(args.size); s != fuse.OK {
 			return s, mutated
@@ -505,7 +504,7 @@ func applySetAttrTo(t setAttrTarget, args setAttrArgs) (st fuse.Status, mutated 
 		// the request's zero value.
 		if args.valid&fuse.FATTR_UID == 0 || args.valid&fuse.FATTR_GID == 0 {
 			attr, s := t.getAttr()
-			if !s.Ok() {
+			if s != fuse.OK {
 				return s, mutated
 			}
 			if attr == nil {
@@ -563,8 +562,8 @@ func (r *RpcServerImpl) GetXAttr(ctx context.Context, request *proto.GetXAttrReq
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.GetXAttrReply{Status: st}, nil
 	}
-	data, st := fs.GetXAttr(request.Path, request.Attribute, createContext(ctx, request.Caller))
-	return &proto.GetXAttrReply{Data: data, Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	data, st := fs.GetXAttr(request.Path, request.Attribute, createCaller(request.Caller))
+	return &proto.GetXAttrReply{Data: data, Status: fserr.FromErrno(st)}, nil
 }
 
 func (r *RpcServerImpl) SetXAttr(ctx context.Context, request *proto.SetXAttrRequest) (*proto.SetXAttrReply, error) {
@@ -639,8 +638,8 @@ func (r *RpcServerImpl) ListXAttr(ctx context.Context, request *proto.ListXAttrR
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.ListXAttrReply{Status: st}, nil
 	}
-	attrs, st := fs.ListXAttr(request.Path, createContext(ctx, request.Caller))
-	return &proto.ListXAttrReply{Attributes: attrs, Status: fserr.FromErrno(syscall.Errno(st))}, nil
+	attrs, st := fs.ListXAttr(request.Path, createCaller(request.Caller))
+	return &proto.ListXAttrReply{Attributes: attrs, Status: fserr.FromErrno(st)}, nil
 }
 
 func (r *RpcServerImpl) GetAttrIfChanged(ctx context.Context, request *proto.GetAttrIfChangedRequest) (*proto.GetAttrIfChangedReply, error) {
@@ -668,8 +667,8 @@ func (r *RpcServerImpl) GetAttrIfChanged(ctx context.Context, request *proto.Get
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return nil, status.Error(codes.Unavailable, "delegation recall failed; retry")
 	}
-	attr, st := fs.GetAttr(request.Path, createContext(ctx, request.Caller))
-	if !st.Ok() || attr == nil {
+	attr, st := fs.GetAttr(request.Path, createCaller(request.Caller))
+	if st != fuse.OK || attr == nil {
 		if st == fuse.ENOENT {
 			return nil, status.Error(codes.NotFound, "path not found")
 		}

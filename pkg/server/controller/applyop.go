@@ -31,9 +31,9 @@ import (
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
 // pathOpKind identifies which filesystem operation PathOp describes.
@@ -78,14 +78,14 @@ type PathOp struct {
 	XData  []byte // SetXAttr: data
 	XFlags int    // SetXAttr: flags (XATTR_CREATE / XATTR_REPLACE)
 
-	// Caller is forwarded to createContext / emit helpers.
+	// Caller is forwarded to createCaller / emit helpers.
 	Caller *proto.Caller
 }
 
 // PathOpResult is the outcome of applyPathOp.
 // Attr is non-nil only for create-style ops (Mkdir, Symlink) on success.
 type PathOpResult struct {
-	Status fuse.Status
+	Status syscall.Errno
 	Attr   *proto.Attr
 }
 
@@ -103,12 +103,12 @@ type PathOpResult struct {
 // layer.
 func (r *RpcServerImpl) applyPathOp(
 	ctx context.Context,
-	fs pathfs.FileSystem,
+	fs vfs.FileSystem,
 	id *service.Identity,
 	volume string,
 	op PathOp,
 ) PathOpResult {
-	fctx := createContext(ctx, op.Caller)
+	fctx := createCaller(op.Caller)
 
 	switch op.Kind {
 	case opMkdir:
@@ -130,13 +130,13 @@ func (r *RpcServerImpl) applyPathOp(
 		}
 
 	case opRmdir:
-		s := r.deleteEmit(ctx, volume, op.Path, func() fuse.Status {
+		s := r.deleteEmit(ctx, volume, op.Path, func() syscall.Errno {
 			return fs.Rmdir(op.Path, fctx)
 		})
 		return PathOpResult{Status: s}
 
 	case opUnlink:
-		s := r.deleteEmit(ctx, volume, op.Path, func() fuse.Status {
+		s := r.deleteEmit(ctx, volume, op.Path, func() syscall.Errno {
 			return fs.Unlink(op.Path, fctx)
 		})
 		return PathOpResult{Status: s}
@@ -145,19 +145,19 @@ func (r *RpcServerImpl) applyPathOp(
 		if op.Flags != 0 {
 			return PathOpResult{Status: r.renameFlagsEmit(ctx, fs, volume, op, fctx)}
 		}
-		s := r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() fuse.Status {
+		s := r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() syscall.Errno {
 			return fs.Rename(op.OldName, op.NewName, fctx)
 		})
 		return PathOpResult{Status: s}
 
 	case opSetXAttr:
-		s := r.mutateEmit(ctx, fs, volume, op.Path, op.Caller, func() fuse.Status {
+		s := r.mutateEmit(ctx, fs, volume, op.Path, op.Caller, func() syscall.Errno {
 			return fs.SetXAttr(op.Path, op.XAttr, op.XData, op.XFlags, fctx)
 		})
 		return PathOpResult{Status: s}
 
 	case opRemoveXAttr:
-		s := r.mutateEmit(ctx, fs, volume, op.Path, op.Caller, func() fuse.Status {
+		s := r.mutateEmit(ctx, fs, volume, op.Path, op.Caller, func() syscall.Errno {
 			return fs.RemoveXAttr(op.Path, op.XAttr, fctx)
 		})
 		return PathOpResult{Status: s}
@@ -171,7 +171,7 @@ func (r *RpcServerImpl) applyPathOp(
 // SetAttrOpResult carries the result of applySetAttrOp.
 // Attr is non-nil only when the op succeeded and the trailing stat also succeeded.
 type SetAttrOpResult struct {
-	Status fuse.Status
+	Status syscall.Errno
 	Attr   *proto.Attr
 }
 
@@ -191,12 +191,12 @@ type SetAttrOpResult struct {
 //   - no-op (mutated == false, any s): no emit at all.
 func (r *RpcServerImpl) applySetAttrOp(
 	ctx context.Context,
-	fs pathfs.FileSystem,
+	fs vfs.FileSystem,
 	id *service.Identity,
 	volume string,
 	request *proto.SetAttrRequest,
 ) SetAttrOpResult {
-	fctx := createContext(ctx, request.Caller)
+	fctx := createCaller(request.Caller)
 	s, mutated := applySetAttr(fs, request, fctx)
 	if s != fuse.OK {
 		if mutated {
@@ -205,7 +205,7 @@ func (r *RpcServerImpl) applySetAttrOp(
 		return SetAttrOpResult{Status: s}
 	}
 	res := SetAttrOpResult{Status: fuse.OK}
-	if attr, gst := fs.GetAttr(request.Path, fctx); gst.Ok() {
+	if attr, gst := fs.GetAttr(request.Path, fctx); gst == fuse.OK {
 		res.Attr = toProtoAttr(attr, id)
 		if mutated {
 			r.emitMutatedAttr(ctx, volume, request.Path, attr)
@@ -216,9 +216,9 @@ func (r *RpcServerImpl) applySetAttrOp(
 	return res
 }
 
-// applyOpProtoStatus converts a fuse.Status from applyPathOp / applySetAttrOp
+// applyOpProtoStatus converts a syscall.Errno from applyPathOp / applySetAttrOp
 // to the proto wire enum. Provided as a convenience so callers do not need to
 // import syscall directly.
-func applyOpProtoStatus(s fuse.Status) proto.FsError {
-	return fserr.FromErrno(syscall.Errno(s))
+func applyOpProtoStatus(s syscall.Errno) proto.FsError {
+	return fserr.FromErrno(s)
 }

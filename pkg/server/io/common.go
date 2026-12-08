@@ -4,10 +4,10 @@ import (
 	"reflect"
 	"runtime"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
-type Middleware func(pathfs.FileSystem) pathfs.FileSystem
+type Middleware func(vfs.FileSystem) vfs.FileSystem
 
 // GetName returns the name of the middleware.
 func (m Middleware) GetName() string {

@@ -37,7 +37,7 @@ package controller
 //     so a long batch cut off mid-way is not replayed from its start.
 //
 // Create, WriteOp, and all path ops are path-based (no client fd): the server
-// opens/writes/closes a transient handle internally, using nodefs.File.Flush
+// opens/writes/closes a transient handle internally, using vfs.File.Flush
 // then Release. All three emit cache-invalidation events so subscribers see
 // the updated content when deferred writes land (same policy as unary handlers).
 //
@@ -50,9 +50,7 @@ import (
 	"io"
 	"syscall"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -61,6 +59,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/delegation"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
@@ -102,7 +101,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		revokedGens []uint64 // gen-fencing: reloaded when the fence epoch moves
 		heldGens    []uint64 // gens this server issued to the stream's WAL identity (lazy; reloaded on a miss)
 		fenceEpoch  uint64   // arbiter fence epoch revokedGens was loaded at
-		fs          pathfs.FileSystem
+		fs          vfs.FileSystem
 		id          service.Identity
 		boundOwner  *proto.Owner // caller owner fs/id are bound to
 		checkpoint  uint64       // watermark last durably advanced
@@ -292,7 +291,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 				// data loss + ENOENT cascade that broke `npm install`.
 				log.Log.Debug("wal apply: idempotent op skipped (desired state already holds)",
 					zap.Uint64("seq", seq), zap.String("op", kind), zap.String("path", path),
-					zap.String("fserr", fserr.FromErrno(syscall.Errno(st)).String()))
+					zap.String("fserr", fserr.FromErrno(st).String()))
 				committed = seq
 				continue
 			}
@@ -301,8 +300,8 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			// batch, so a single genuine failure can drop thousands of un-flushed ops.
 			log.Log.Warn("wal apply: op failed -> ordered halt (this op + all later ops in the batch are discarded)",
 				zap.Uint64("seq", seq), zap.String("op", kind), zap.String("path", path),
-				zap.String("fserr", fserr.FromErrno(syscall.Errno(st)).String()), zap.Int("errno", int(st)))
-			return sendAck(seq, fserr.FromErrno(syscall.Errno(st)))
+				zap.String("fserr", fserr.FromErrno(st).String()), zap.Int("errno", int(st)))
+			return sendAck(seq, fserr.FromErrno(st))
 		}
 		committed = seq
 		if committed-checkpoint >= applyCheckpointOps {
@@ -344,11 +343,11 @@ func sendAckOrErr(sendAck func(uint64, proto.FsError) error, seq uint64, err err
 // fs call + event emission.
 func (r *RpcServerImpl) applyWalOp(
 	ctx context.Context,
-	fs pathfs.FileSystem,
+	fs vfs.FileSystem,
 	id *service.Identity,
 	volume string,
 	op *proto.WalOp,
-) fuse.Status {
+) syscall.Errno {
 	switch v := op.Op.(type) {
 
 	case *proto.WalOp_Create:
@@ -480,8 +479,8 @@ func walOpKindPath(op *proto.WalOp) (string, string) {
 //
 // rename and every other (kind, errno) pair still ordered-halt. The extra
 // GetAttr runs only on the (rare) apply-error path, so its cost is negligible.
-func (r *RpcServerImpl) idempotentSkip(ctx context.Context, fs pathfs.FileSystem, op *proto.WalOp, st fuse.Status) bool {
-	errno := syscall.Errno(st)
+func (r *RpcServerImpl) idempotentSkip(ctx context.Context, fs vfs.FileSystem, op *proto.WalOp, st syscall.Errno) bool {
+	errno := st
 	switch v := op.Op.(type) {
 	case *proto.WalOp_Mkdir:
 		return errno == syscall.EEXIST &&
@@ -500,9 +499,9 @@ func (r *RpcServerImpl) idempotentSkip(ctx context.Context, fs pathfs.FileSystem
 // existingFileMode returns the full mode (including S_IFMT type bits) of path,
 // or 0 if it cannot be stat'd. fs.GetAttr is lstat-style (does not follow the
 // final symlink), so a symlink reports S_IFLNK.
-func existingFileMode(ctx context.Context, fs pathfs.FileSystem, path string, caller *proto.Caller) uint32 {
-	attr, gst := fs.GetAttr(path, createContext(ctx, caller))
-	if !gst.Ok() {
+func existingFileMode(ctx context.Context, fs vfs.FileSystem, path string, caller *proto.Caller) uint32 {
+	attr, gst := fs.GetAttr(path, createCaller(caller))
+	if gst != fuse.OK {
 		return 0
 	}
 	return attr.Mode
@@ -517,12 +516,12 @@ func existingFileMode(ctx context.Context, fs pathfs.FileSystem, path string, ca
 // unary Create handler in file.go).
 func (r *RpcServerImpl) applyCreate(
 	ctx context.Context,
-	fs pathfs.FileSystem,
+	fs vfs.FileSystem,
 	id *service.Identity,
 	volume string,
 	req *proto.CreateRequest,
-) fuse.Status {
-	fctx := createContext(ctx, req.Caller)
+) syscall.Errno {
+	fctx := createCaller(req.Caller)
 	file, st := fs.Create(req.Path, req.Flags, req.Mode, fctx)
 	if st != fuse.OK {
 		return st
@@ -535,7 +534,7 @@ func (r *RpcServerImpl) applyCreate(
 	file.Release()
 
 	// Emit cache-invalidation (same contract as unary Create).
-	if attr, gst := fs.GetAttr(req.Path, fctx); gst.Ok() {
+	if attr, gst := fs.GetAttr(req.Path, fctx); gst == fuse.OK {
 		r.emitMutatedAttr(ctx, volume, req.Path, attr)
 		_ = toProtoAttr(attr, id) // populate version token (return discarded here)
 	} else {
@@ -557,12 +556,12 @@ func (r *RpcServerImpl) applyCreate(
 // must see the updated content when deferred writes land.
 func (r *RpcServerImpl) applyWrite(
 	ctx context.Context,
-	fs pathfs.FileSystem,
+	fs vfs.FileSystem,
 	id *service.Identity,
 	volume string,
 	req *proto.WriteOp,
-) fuse.Status {
-	fctx := createContext(ctx, req.Caller)
+) syscall.Errno {
+	fctx := createCaller(req.Caller)
 	file, st := openForDeferredWrite(fs, req.Path, fctx)
 	if st != fuse.OK {
 		return st
@@ -582,7 +581,7 @@ func (r *RpcServerImpl) applyWrite(
 	}
 
 	// Emit cache-invalidation so subscribers see the updated content.
-	if attr, gst := fs.GetAttr(req.Path, fctx); gst.Ok() {
+	if attr, gst := fs.GetAttr(req.Path, fctx); gst == fuse.OK {
 		r.emitMutatedAttr(ctx, volume, req.Path, attr)
 		_ = toProtoAttr(attr, id)
 	} else {
@@ -602,13 +601,13 @@ func (r *RpcServerImpl) applyWrite(
 // runs with the caller's credentials, so the kernel allows it only for the
 // owner (or CAP_FOWNER), who could grant themselves write anyway: no new
 // right, and group/other bits never change.
-func openForDeferredWrite(fs pathfs.FileSystem, path string, fctx *fuse.Context) (nodefs.File, fuse.Status) {
+func openForDeferredWrite(fs vfs.FileSystem, path string, fctx *fuse.Caller) (vfs.File, syscall.Errno) {
 	file, st := fs.Open(path, syscall.O_WRONLY, fctx)
 	if st != fuse.EACCES {
 		return file, st
 	}
 	attr, gst := fs.GetAttr(path, fctx)
-	if !gst.Ok() || attr.Mode&syscall.S_IFMT != syscall.S_IFREG || attr.Mode&syscall.S_IWUSR != 0 {
+	if gst != fuse.OK || attr.Mode&syscall.S_IFMT != syscall.S_IFREG || attr.Mode&syscall.S_IWUSR != 0 {
 		return nil, st // not a mode-bits refusal the owner override can lift
 	}
 	perm := attr.Mode &^ syscall.S_IFMT
@@ -618,7 +617,7 @@ func openForDeferredWrite(fs pathfs.FileSystem, path string, fctx *fuse.Context)
 	file, ost := fs.Open(path, syscall.O_WRONLY, fctx)
 	if cst := fs.Chmod(path, perm, fctx); cst != fuse.OK {
 		log.Log.Warn("wal apply: restoring mode after owner-override open failed",
-			zap.String("path", path), zap.Uint32("mode", perm), zap.String("status", cst.String()))
+			zap.String("path", path), zap.Uint32("mode", perm), zap.String("status", cst.Error()))
 	}
 	return file, ost
 }

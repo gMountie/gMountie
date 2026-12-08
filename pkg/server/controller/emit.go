@@ -2,14 +2,15 @@ package controller
 
 import (
 	"context"
+	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"go.uber.org/zap"
 )
 
@@ -46,7 +47,7 @@ import (
 
 // mutateEmit runs op and, when it returns fuse.OK, emits the KindMutated
 // event for (volume, path) seeded with a fresh version from versionAfter.
-func (r *RpcServerImpl) mutateEmit(ctx context.Context, fs pathfs.FileSystem, volume, path string, caller *proto.Caller, op func() fuse.Status) fuse.Status {
+func (r *RpcServerImpl) mutateEmit(ctx context.Context, fs vfs.FileSystem, volume, path string, caller *proto.Caller, op func() syscall.Errno) syscall.Errno {
 	s := op()
 	if s == fuse.OK && r.bus.HasSubscribers(volume) {
 		r.bus.Emit(volume, path, versionAfter(ctx, fs, path, caller), serverio.KindMutated, sessionIDFromContext(ctx))
@@ -57,7 +58,7 @@ func (r *RpcServerImpl) mutateEmit(ctx context.Context, fs pathfs.FileSystem, vo
 // deleteEmit runs op and, when it returns fuse.OK, emits the KindDeleted
 // event for (volume, path). Deletions carry version 0 — there is nothing
 // left to stat.
-func (r *RpcServerImpl) deleteEmit(ctx context.Context, volume, path string, op func() fuse.Status) fuse.Status {
+func (r *RpcServerImpl) deleteEmit(ctx context.Context, volume, path string, op func() syscall.Errno) syscall.Errno {
 	s := op()
 	if s == fuse.OK && r.bus.HasSubscribers(volume) {
 		r.bus.Emit(volume, path, 0, serverio.KindDeleted, sessionIDFromContext(ctx))
@@ -86,9 +87,9 @@ func (r *RpcServerImpl) emitMutatedAttr(ctx context.Context, volume, path string
 // SetAttr and Create are siblings that handle the same pattern but have
 // different gating (mutated guard in SetAttr, fd-receiver in Create) —
 // they inline the block directly rather than routing through this helper.
-func (r *RpcServerImpl) statAttrsAndEmit(ctx context.Context, fs pathfs.FileSystem, volume, path string, id *service.Identity, fctx *fuse.Context) *proto.Attr {
+func (r *RpcServerImpl) statAttrsAndEmit(ctx context.Context, fs vfs.FileSystem, volume, path string, id *service.Identity, fctx *fuse.Caller) *proto.Attr {
 	attr, gst := fs.GetAttr(path, fctx)
-	if gst.Ok() {
+	if gst == fuse.OK {
 		r.emitMutatedAttr(ctx, volume, path, attr)
 		return toProtoAttr(attr, id)
 	}
@@ -99,7 +100,7 @@ func (r *RpcServerImpl) statAttrsAndEmit(ctx context.Context, fs pathfs.FileSyst
 	log.Log.Warn("post-op stat failed after successful mutation; returning nil attrs (client will fall back to Stat)",
 		zap.String("path", path),
 		zap.String("volume", volume),
-		zap.String("fuse_status", gst.String()),
+		zap.String("fuse_status", gst.Error()),
 		zap.Int("errno", int(gst)),
 		zap.Uint32("caller_uid", fctx.Uid),
 		zap.Uint32("caller_gid", fctx.Gid),
@@ -127,7 +128,7 @@ const exchangeSentinel = "\x00exchange"
 // names' events are swapped/emitted both ways so every client drops both.
 // Unknown or combined flags are refused with EINVAL — never silently run as
 // an overwriting rename.
-func (r *RpcServerImpl) renameFlagsEmit(ctx context.Context, fs pathfs.FileSystem, volume string, op PathOp, fctx *fuse.Context) fuse.Status {
+func (r *RpcServerImpl) renameFlagsEmit(ctx context.Context, fs vfs.FileSystem, volume string, op PathOp, fctx *fuse.Caller) syscall.Errno {
 	if op.Flags != renameNoReplace && op.Flags != renameExchange {
 		return fuse.EINVAL
 	}
@@ -136,7 +137,7 @@ func (r *RpcServerImpl) renameFlagsEmit(ctx context.Context, fs pathfs.FileSyste
 		return fuse.EINVAL
 	}
 	if op.Flags == renameNoReplace {
-		return r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() fuse.Status {
+		return r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() syscall.Errno {
 			return rf.RenameFlags(op.OldName, op.NewName, op.Flags, fctx)
 		})
 	}
@@ -157,7 +158,7 @@ func (r *RpcServerImpl) renameFlagsEmit(ctx context.Context, fs pathfs.FileSyste
 	return fuse.OK
 }
 
-func (r *RpcServerImpl) renameEmit(ctx context.Context, fs pathfs.FileSystem, volume, oldName, newName string, caller *proto.Caller, op func() fuse.Status) fuse.Status {
+func (r *RpcServerImpl) renameEmit(ctx context.Context, fs vfs.FileSystem, volume, oldName, newName string, caller *proto.Caller, op func() syscall.Errno) syscall.Errno {
 	s := op()
 	if s == fuse.OK && r.sessions != nil {
 		r.sessions.RenameOpenFiles(volume, oldName, newName)

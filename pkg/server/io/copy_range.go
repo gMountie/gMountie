@@ -2,10 +2,10 @@ package io
 
 import (
 	"math"
-	"os"
+	"syscall"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
+	"github.com/hanwen/go-fuse/v3/fuse"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -16,34 +16,6 @@ const (
 	copyBufSize = 1 << 20
 )
 
-// RawFdFile couples the loopback nodefs.File with its backing *os.File so
-// fd-level server ops (copy_file_range, lseek) can reach the raw
-// descriptor. All nodefs.File behavior — including Release closing the
-// fd — is delegated to the embedded loopback file.
-type RawFdFile struct {
-	nodefs.File
-	Raw *os.File
-}
-
-// Write is pwrite(2) on the raw fd. The loopback file writes through
-// os.File.WriteAt, which refuses any file opened with O_APPEND — and the server
-// keeps O_APPEND so appends from several clients land at the real end of file
-// (#265): on an O_APPEND fd Linux's pwrite ignores off and appends atomically.
-func (r *RawFdFile) Write(data []byte, off int64) (uint32, fuse.Status) {
-	n, err := unix.Pwrite(int(r.Raw.Fd()), data, off)
-	if err != nil {
-		return uint32(max(n, 0)), fuse.ToStatus(err)
-	}
-	return uint32(n), fuse.OK
-}
-
-// NewRawFdFile wraps an already-open *os.File. The loopback takes
-// ownership of f; its Release closes the descriptor, after which Raw must
-// not be used.
-func NewRawFdFile(f *os.File) *RawFdFile {
-	return &RawFdFile{File: nodefs.NewLoopbackFile(f), Raw: f}
-}
-
 // CopyFileRange copies up to length bytes from src@offIn to dst@offOut
 // entirely on the server. Fast path: copy_file_range(2) between raw fds
 // (reflink-fast on capable filesystems). Falls back to an interface-based
@@ -52,7 +24,7 @@ func NewRawFdFile(f *os.File) *RawFdFile {
 // a fallback trigger — per copy_file_range(2) it signals overlapping
 // ranges within one file and must propagate. Short copies (source EOF)
 // return the partial count with OK; callers reissue.
-func CopyFileRange(src, dst nodefs.File, offIn, offOut, length uint64) (uint64, fuse.Status) {
+func CopyFileRange(src, dst vfs.File, offIn, offOut, length uint64) (uint64, syscall.Errno) {
 	if length == 0 {
 		return 0, fuse.OK
 	}
@@ -71,7 +43,7 @@ func CopyFileRange(src, dst nodefs.File, offIn, offOut, length uint64) (uint64, 
 // unsupported here, try the generic loop" and is only ever reported
 // before any bytes moved — once data has been copied, partial progress
 // is returned as a short success instead.
-func copyRangeFd(src, dst *RawFdFile, offIn, offOut, length uint64) (copied uint64, st fuse.Status, fallback bool) {
+func copyRangeFd(src, dst *RawFdFile, offIn, offOut, length uint64) (copied uint64, st syscall.Errno, fallback bool) {
 	in, out := int64(offIn), int64(offOut)
 	for copied < length {
 		chunk := length - copied
@@ -116,9 +88,9 @@ func rangesOverlap(offIn, offOut, length uint64) bool {
 // nothing usable — skip the check rather than false-positive (volumes
 // are confined to one filesystem via RESOLVE_NO_XDEV, so Ino equality
 // implies same inode).
-func copyRangeGeneric(src, dst nodefs.File, offIn, offOut, length uint64) (uint64, fuse.Status) {
+func copyRangeGeneric(src, dst vfs.File, offIn, offOut, length uint64) (uint64, syscall.Errno) {
 	var sa, da fuse.Attr
-	if src.GetAttr(&sa).Ok() && dst.GetAttr(&da).Ok() &&
+	if src.GetAttr(&sa) == fuse.OK && dst.GetAttr(&da) == fuse.OK &&
 		sa.Ino != 0 && sa.Ino == da.Ino && rangesOverlap(offIn, offOut, length) {
 		return 0, fuse.EINVAL
 	}
@@ -130,11 +102,11 @@ func copyRangeGeneric(src, dst nodefs.File, offIn, offOut, length uint64) (uint6
 			chunk = rem
 		}
 		res, st := src.Read(buf[:chunk], int64(offIn+copied))
-		if !st.Ok() {
+		if st != fuse.OK {
 			return copied, st
 		}
 		data, st := res.Bytes(buf[:chunk])
-		if !st.Ok() {
+		if st != fuse.OK {
 			return copied, st
 		}
 		if len(data) == 0 { // source EOF
@@ -143,7 +115,7 @@ func copyRangeGeneric(src, dst nodefs.File, offIn, offOut, length uint64) (uint6
 		written := 0
 		for written < len(data) {
 			n, wst := dst.Write(data[written:], int64(offOut+copied)+int64(written))
-			if !wst.Ok() {
+			if wst != fuse.OK {
 				return copied + uint64(written), wst
 			}
 			if n == 0 {
@@ -163,7 +135,7 @@ func copyRangeGeneric(src, dst nodefs.File, offIn, offOut, length uint64) (uint6
 // Callers are responsible for restricting whence to SEEK_DATA/SEEK_HOLE
 // (the controller validates); other values would mutate the shared fd
 // offset via plain lseek semantics.
-func Lseek(f nodefs.File, offset uint64, whence uint32) (uint64, fuse.Status) {
+func Lseek(f vfs.File, offset uint64, whence uint32) (uint64, syscall.Errno) {
 	rf, ok := f.(*RawFdFile)
 	if !ok {
 		return 0, fuse.ENOTSUP

@@ -303,7 +303,7 @@ frame synchronously (gRPC `Send` marshals before returning).
 
 `pkg/server/controller/file.go` previously had an unconditional
 `copy(buf, out)` after `ReadResult.Bytes(buf)`. The loopback filesystem
-(`pathfs → nodefs loopbackFile.Read`) returns a `ReadResultFd` whose
+(`RawFdFile.Read`) returns a `ReadResultFd` whose
 `Bytes(buf)` issues `pread(2)` directly into `buf` and returns `buf[:n]`. The
 copy was a self-overlapping memmove of the entire frame for no benefit. It is
 now guarded: the copy only fires when `out` does not alias `buf` — which is the

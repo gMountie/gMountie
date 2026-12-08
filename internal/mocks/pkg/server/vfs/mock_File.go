@@ -2,13 +2,13 @@
 // github.com/vektra/mockery
 // template: testify
 
-package nodefs
+package vfs
 
 import (
+	"syscall"
 	"time"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -40,18 +40,18 @@ func (_m *MockFile) EXPECT() *MockFile_Expecter {
 }
 
 // Allocate provides a mock function for the type MockFile
-func (_mock *MockFile) Allocate(off uint64, size uint64, mode uint32) fuse.Status {
+func (_mock *MockFile) Allocate(off uint64, size uint64, mode uint32) syscall.Errno {
 	ret := _mock.Called(off, size, mode)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Allocate")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(uint64, uint64, uint32) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(uint64, uint64, uint32) syscall.Errno); ok {
 		r0 = returnFunc(off, size, mode)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -92,29 +92,29 @@ func (_c *MockFile_Allocate_Call) Run(run func(off uint64, size uint64, mode uin
 	return _c
 }
 
-func (_c *MockFile_Allocate_Call) Return(code fuse.Status) *MockFile_Allocate_Call {
-	_c.Call.Return(code)
+func (_c *MockFile_Allocate_Call) Return(errno syscall.Errno) *MockFile_Allocate_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_Allocate_Call) RunAndReturn(run func(off uint64, size uint64, mode uint32) fuse.Status) *MockFile_Allocate_Call {
+func (_c *MockFile_Allocate_Call) RunAndReturn(run func(off uint64, size uint64, mode uint32) syscall.Errno) *MockFile_Allocate_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Chmod provides a mock function for the type MockFile
-func (_mock *MockFile) Chmod(perms uint32) fuse.Status {
+func (_mock *MockFile) Chmod(perms uint32) syscall.Errno {
 	ret := _mock.Called(perms)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Chmod")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(uint32) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(uint32) syscall.Errno); ok {
 		r0 = returnFunc(perms)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -143,29 +143,29 @@ func (_c *MockFile_Chmod_Call) Run(run func(perms uint32)) *MockFile_Chmod_Call 
 	return _c
 }
 
-func (_c *MockFile_Chmod_Call) Return(status fuse.Status) *MockFile_Chmod_Call {
-	_c.Call.Return(status)
+func (_c *MockFile_Chmod_Call) Return(errno syscall.Errno) *MockFile_Chmod_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_Chmod_Call) RunAndReturn(run func(perms uint32) fuse.Status) *MockFile_Chmod_Call {
+func (_c *MockFile_Chmod_Call) RunAndReturn(run func(perms uint32) syscall.Errno) *MockFile_Chmod_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Chown provides a mock function for the type MockFile
-func (_mock *MockFile) Chown(uid uint32, gid uint32) fuse.Status {
+func (_mock *MockFile) Chown(uid uint32, gid uint32) syscall.Errno {
 	ret := _mock.Called(uid, gid)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Chown")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(uint32, uint32) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(uint32, uint32) syscall.Errno); ok {
 		r0 = returnFunc(uid, gid)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -200,29 +200,29 @@ func (_c *MockFile_Chown_Call) Run(run func(uid uint32, gid uint32)) *MockFile_C
 	return _c
 }
 
-func (_c *MockFile_Chown_Call) Return(status fuse.Status) *MockFile_Chown_Call {
-	_c.Call.Return(status)
+func (_c *MockFile_Chown_Call) Return(errno syscall.Errno) *MockFile_Chown_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_Chown_Call) RunAndReturn(run func(uid uint32, gid uint32) fuse.Status) *MockFile_Chown_Call {
+func (_c *MockFile_Chown_Call) RunAndReturn(run func(uid uint32, gid uint32) syscall.Errno) *MockFile_Chown_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Flush provides a mock function for the type MockFile
-func (_mock *MockFile) Flush() fuse.Status {
+func (_mock *MockFile) Flush() syscall.Errno {
 	ret := _mock.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for Flush")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func() fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func() syscall.Errno); ok {
 		r0 = returnFunc()
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -244,29 +244,29 @@ func (_c *MockFile_Flush_Call) Run(run func()) *MockFile_Flush_Call {
 	return _c
 }
 
-func (_c *MockFile_Flush_Call) Return(status fuse.Status) *MockFile_Flush_Call {
-	_c.Call.Return(status)
+func (_c *MockFile_Flush_Call) Return(errno syscall.Errno) *MockFile_Flush_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_Flush_Call) RunAndReturn(run func() fuse.Status) *MockFile_Flush_Call {
+func (_c *MockFile_Flush_Call) RunAndReturn(run func() syscall.Errno) *MockFile_Flush_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Fsync provides a mock function for the type MockFile
-func (_mock *MockFile) Fsync(flags int) fuse.Status {
+func (_mock *MockFile) Fsync(flags int) syscall.Errno {
 	ret := _mock.Called(flags)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Fsync")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(int) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(int) syscall.Errno); ok {
 		r0 = returnFunc(flags)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -295,29 +295,29 @@ func (_c *MockFile_Fsync_Call) Run(run func(flags int)) *MockFile_Fsync_Call {
 	return _c
 }
 
-func (_c *MockFile_Fsync_Call) Return(code fuse.Status) *MockFile_Fsync_Call {
-	_c.Call.Return(code)
+func (_c *MockFile_Fsync_Call) Return(errno syscall.Errno) *MockFile_Fsync_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_Fsync_Call) RunAndReturn(run func(flags int) fuse.Status) *MockFile_Fsync_Call {
+func (_c *MockFile_Fsync_Call) RunAndReturn(run func(flags int) syscall.Errno) *MockFile_Fsync_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // GetAttr provides a mock function for the type MockFile
-func (_mock *MockFile) GetAttr(out *fuse.Attr) fuse.Status {
+func (_mock *MockFile) GetAttr(out *fuse.Attr) syscall.Errno {
 	ret := _mock.Called(out)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetAttr")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(*fuse.Attr) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(*fuse.Attr) syscall.Errno); ok {
 		r0 = returnFunc(out)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -346,29 +346,29 @@ func (_c *MockFile_GetAttr_Call) Run(run func(out *fuse.Attr)) *MockFile_GetAttr
 	return _c
 }
 
-func (_c *MockFile_GetAttr_Call) Return(status fuse.Status) *MockFile_GetAttr_Call {
-	_c.Call.Return(status)
+func (_c *MockFile_GetAttr_Call) Return(errno syscall.Errno) *MockFile_GetAttr_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_GetAttr_Call) RunAndReturn(run func(out *fuse.Attr) fuse.Status) *MockFile_GetAttr_Call {
+func (_c *MockFile_GetAttr_Call) RunAndReturn(run func(out *fuse.Attr) syscall.Errno) *MockFile_GetAttr_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // GetLk provides a mock function for the type MockFile
-func (_mock *MockFile) GetLk(owner uint64, lk *fuse.FileLock, flags uint32, out *fuse.FileLock) fuse.Status {
+func (_mock *MockFile) GetLk(owner uint64, lk *fuse.FileLock, flags uint32, out *fuse.FileLock) syscall.Errno {
 	ret := _mock.Called(owner, lk, flags, out)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetLk")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(uint64, *fuse.FileLock, uint32, *fuse.FileLock) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(uint64, *fuse.FileLock, uint32, *fuse.FileLock) syscall.Errno); ok {
 		r0 = returnFunc(owner, lk, flags, out)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -415,64 +415,18 @@ func (_c *MockFile_GetLk_Call) Run(run func(owner uint64, lk *fuse.FileLock, fla
 	return _c
 }
 
-func (_c *MockFile_GetLk_Call) Return(code fuse.Status) *MockFile_GetLk_Call {
-	_c.Call.Return(code)
+func (_c *MockFile_GetLk_Call) Return(errno syscall.Errno) *MockFile_GetLk_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_GetLk_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32, out *fuse.FileLock) fuse.Status) *MockFile_GetLk_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// InnerFile provides a mock function for the type MockFile
-func (_mock *MockFile) InnerFile() nodefs.File {
-	ret := _mock.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for InnerFile")
-	}
-
-	var r0 nodefs.File
-	if returnFunc, ok := ret.Get(0).(func() nodefs.File); ok {
-		r0 = returnFunc()
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(nodefs.File)
-		}
-	}
-	return r0
-}
-
-// MockFile_InnerFile_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'InnerFile'
-type MockFile_InnerFile_Call struct {
-	*mock.Call
-}
-
-// InnerFile is a helper method to define mock.On call
-func (_e *MockFile_Expecter) InnerFile() *MockFile_InnerFile_Call {
-	return &MockFile_InnerFile_Call{Call: _e.mock.On("InnerFile")}
-}
-
-func (_c *MockFile_InnerFile_Call) Run(run func()) *MockFile_InnerFile_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run()
-	})
-	return _c
-}
-
-func (_c *MockFile_InnerFile_Call) Return(file nodefs.File) *MockFile_InnerFile_Call {
-	_c.Call.Return(file)
-	return _c
-}
-
-func (_c *MockFile_InnerFile_Call) RunAndReturn(run func() nodefs.File) *MockFile_InnerFile_Call {
+func (_c *MockFile_GetLk_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32, out *fuse.FileLock) syscall.Errno) *MockFile_GetLk_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Read provides a mock function for the type MockFile
-func (_mock *MockFile) Read(dest []byte, off int64) (fuse.ReadResult, fuse.Status) {
+func (_mock *MockFile) Read(dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	ret := _mock.Called(dest, off)
 
 	if len(ret) == 0 {
@@ -480,8 +434,8 @@ func (_mock *MockFile) Read(dest []byte, off int64) (fuse.ReadResult, fuse.Statu
 	}
 
 	var r0 fuse.ReadResult
-	var r1 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func([]byte, int64) (fuse.ReadResult, fuse.Status)); ok {
+	var r1 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func([]byte, int64) (fuse.ReadResult, syscall.Errno)); ok {
 		return returnFunc(dest, off)
 	}
 	if returnFunc, ok := ret.Get(0).(func([]byte, int64) fuse.ReadResult); ok {
@@ -491,10 +445,10 @@ func (_mock *MockFile) Read(dest []byte, off int64) (fuse.ReadResult, fuse.Statu
 			r0 = ret.Get(0).(fuse.ReadResult)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func([]byte, int64) fuse.Status); ok {
+	if returnFunc, ok := ret.Get(1).(func([]byte, int64) syscall.Errno); ok {
 		r1 = returnFunc(dest, off)
 	} else {
-		r1 = ret.Get(1).(fuse.Status)
+		r1 = ret.Get(1).(syscall.Errno)
 	}
 	return r0, r1
 }
@@ -529,12 +483,12 @@ func (_c *MockFile_Read_Call) Run(run func(dest []byte, off int64)) *MockFile_Re
 	return _c
 }
 
-func (_c *MockFile_Read_Call) Return(readResult fuse.ReadResult, status fuse.Status) *MockFile_Read_Call {
-	_c.Call.Return(readResult, status)
+func (_c *MockFile_Read_Call) Return(readResult fuse.ReadResult, errno syscall.Errno) *MockFile_Read_Call {
+	_c.Call.Return(readResult, errno)
 	return _c
 }
 
-func (_c *MockFile_Read_Call) RunAndReturn(run func(dest []byte, off int64) (fuse.ReadResult, fuse.Status)) *MockFile_Read_Call {
+func (_c *MockFile_Read_Call) RunAndReturn(run func(dest []byte, off int64) (fuse.ReadResult, syscall.Errno)) *MockFile_Read_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -572,59 +526,19 @@ func (_c *MockFile_Release_Call) RunAndReturn(run func()) *MockFile_Release_Call
 	return _c
 }
 
-// SetInode provides a mock function for the type MockFile
-func (_mock *MockFile) SetInode(inode *nodefs.Inode) {
-	_mock.Called(inode)
-	return
-}
-
-// MockFile_SetInode_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetInode'
-type MockFile_SetInode_Call struct {
-	*mock.Call
-}
-
-// SetInode is a helper method to define mock.On call
-//   - inode *nodefs.Inode
-func (_e *MockFile_Expecter) SetInode(inode interface{}) *MockFile_SetInode_Call {
-	return &MockFile_SetInode_Call{Call: _e.mock.On("SetInode", inode)}
-}
-
-func (_c *MockFile_SetInode_Call) Run(run func(inode *nodefs.Inode)) *MockFile_SetInode_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *nodefs.Inode
-		if args[0] != nil {
-			arg0 = args[0].(*nodefs.Inode)
-		}
-		run(
-			arg0,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFile_SetInode_Call) Return() *MockFile_SetInode_Call {
-	_c.Call.Return()
-	return _c
-}
-
-func (_c *MockFile_SetInode_Call) RunAndReturn(run func(inode *nodefs.Inode)) *MockFile_SetInode_Call {
-	_c.Run(run)
-	return _c
-}
-
 // SetLk provides a mock function for the type MockFile
-func (_mock *MockFile) SetLk(owner uint64, lk *fuse.FileLock, flags uint32) fuse.Status {
+func (_mock *MockFile) SetLk(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
 	ret := _mock.Called(owner, lk, flags)
 
 	if len(ret) == 0 {
 		panic("no return value specified for SetLk")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(uint64, *fuse.FileLock, uint32) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(uint64, *fuse.FileLock, uint32) syscall.Errno); ok {
 		r0 = returnFunc(owner, lk, flags)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -665,29 +579,29 @@ func (_c *MockFile_SetLk_Call) Run(run func(owner uint64, lk *fuse.FileLock, fla
 	return _c
 }
 
-func (_c *MockFile_SetLk_Call) Return(code fuse.Status) *MockFile_SetLk_Call {
-	_c.Call.Return(code)
+func (_c *MockFile_SetLk_Call) Return(errno syscall.Errno) *MockFile_SetLk_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_SetLk_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32) fuse.Status) *MockFile_SetLk_Call {
+func (_c *MockFile_SetLk_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno) *MockFile_SetLk_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // SetLkw provides a mock function for the type MockFile
-func (_mock *MockFile) SetLkw(owner uint64, lk *fuse.FileLock, flags uint32) fuse.Status {
+func (_mock *MockFile) SetLkw(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
 	ret := _mock.Called(owner, lk, flags)
 
 	if len(ret) == 0 {
 		panic("no return value specified for SetLkw")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(uint64, *fuse.FileLock, uint32) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(uint64, *fuse.FileLock, uint32) syscall.Errno); ok {
 		r0 = returnFunc(owner, lk, flags)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -728,73 +642,29 @@ func (_c *MockFile_SetLkw_Call) Run(run func(owner uint64, lk *fuse.FileLock, fl
 	return _c
 }
 
-func (_c *MockFile_SetLkw_Call) Return(code fuse.Status) *MockFile_SetLkw_Call {
-	_c.Call.Return(code)
+func (_c *MockFile_SetLkw_Call) Return(errno syscall.Errno) *MockFile_SetLkw_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_SetLkw_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32) fuse.Status) *MockFile_SetLkw_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// String provides a mock function for the type MockFile
-func (_mock *MockFile) String() string {
-	ret := _mock.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for String")
-	}
-
-	var r0 string
-	if returnFunc, ok := ret.Get(0).(func() string); ok {
-		r0 = returnFunc()
-	} else {
-		r0 = ret.Get(0).(string)
-	}
-	return r0
-}
-
-// MockFile_String_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'String'
-type MockFile_String_Call struct {
-	*mock.Call
-}
-
-// String is a helper method to define mock.On call
-func (_e *MockFile_Expecter) String() *MockFile_String_Call {
-	return &MockFile_String_Call{Call: _e.mock.On("String")}
-}
-
-func (_c *MockFile_String_Call) Run(run func()) *MockFile_String_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run()
-	})
-	return _c
-}
-
-func (_c *MockFile_String_Call) Return(s string) *MockFile_String_Call {
-	_c.Call.Return(s)
-	return _c
-}
-
-func (_c *MockFile_String_Call) RunAndReturn(run func() string) *MockFile_String_Call {
+func (_c *MockFile_SetLkw_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno) *MockFile_SetLkw_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Truncate provides a mock function for the type MockFile
-func (_mock *MockFile) Truncate(size uint64) fuse.Status {
+func (_mock *MockFile) Truncate(size uint64) syscall.Errno {
 	ret := _mock.Called(size)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Truncate")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(uint64) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(uint64) syscall.Errno); ok {
 		r0 = returnFunc(size)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -823,29 +693,29 @@ func (_c *MockFile_Truncate_Call) Run(run func(size uint64)) *MockFile_Truncate_
 	return _c
 }
 
-func (_c *MockFile_Truncate_Call) Return(status fuse.Status) *MockFile_Truncate_Call {
-	_c.Call.Return(status)
+func (_c *MockFile_Truncate_Call) Return(errno syscall.Errno) *MockFile_Truncate_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_Truncate_Call) RunAndReturn(run func(size uint64) fuse.Status) *MockFile_Truncate_Call {
+func (_c *MockFile_Truncate_Call) RunAndReturn(run func(size uint64) syscall.Errno) *MockFile_Truncate_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Utimens provides a mock function for the type MockFile
-func (_mock *MockFile) Utimens(atime *time.Time, mtime *time.Time) fuse.Status {
+func (_mock *MockFile) Utimens(atime *time.Time, mtime *time.Time) syscall.Errno {
 	ret := _mock.Called(atime, mtime)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Utimens")
 	}
 
-	var r0 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func(*time.Time, *time.Time) fuse.Status); ok {
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(*time.Time, *time.Time) syscall.Errno); ok {
 		r0 = returnFunc(atime, mtime)
 	} else {
-		r0 = ret.Get(0).(fuse.Status)
+		r0 = ret.Get(0).(syscall.Errno)
 	}
 	return r0
 }
@@ -880,18 +750,18 @@ func (_c *MockFile_Utimens_Call) Run(run func(atime *time.Time, mtime *time.Time
 	return _c
 }
 
-func (_c *MockFile_Utimens_Call) Return(status fuse.Status) *MockFile_Utimens_Call {
-	_c.Call.Return(status)
+func (_c *MockFile_Utimens_Call) Return(errno syscall.Errno) *MockFile_Utimens_Call {
+	_c.Call.Return(errno)
 	return _c
 }
 
-func (_c *MockFile_Utimens_Call) RunAndReturn(run func(atime *time.Time, mtime *time.Time) fuse.Status) *MockFile_Utimens_Call {
+func (_c *MockFile_Utimens_Call) RunAndReturn(run func(atime *time.Time, mtime *time.Time) syscall.Errno) *MockFile_Utimens_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Write provides a mock function for the type MockFile
-func (_mock *MockFile) Write(data []byte, off int64) (uint32, fuse.Status) {
+func (_mock *MockFile) Write(data []byte, off int64) (uint32, syscall.Errno) {
 	ret := _mock.Called(data, off)
 
 	if len(ret) == 0 {
@@ -899,8 +769,8 @@ func (_mock *MockFile) Write(data []byte, off int64) (uint32, fuse.Status) {
 	}
 
 	var r0 uint32
-	var r1 fuse.Status
-	if returnFunc, ok := ret.Get(0).(func([]byte, int64) (uint32, fuse.Status)); ok {
+	var r1 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func([]byte, int64) (uint32, syscall.Errno)); ok {
 		return returnFunc(data, off)
 	}
 	if returnFunc, ok := ret.Get(0).(func([]byte, int64) uint32); ok {
@@ -908,10 +778,10 @@ func (_mock *MockFile) Write(data []byte, off int64) (uint32, fuse.Status) {
 	} else {
 		r0 = ret.Get(0).(uint32)
 	}
-	if returnFunc, ok := ret.Get(1).(func([]byte, int64) fuse.Status); ok {
+	if returnFunc, ok := ret.Get(1).(func([]byte, int64) syscall.Errno); ok {
 		r1 = returnFunc(data, off)
 	} else {
-		r1 = ret.Get(1).(fuse.Status)
+		r1 = ret.Get(1).(syscall.Errno)
 	}
 	return r0, r1
 }
@@ -946,12 +816,12 @@ func (_c *MockFile_Write_Call) Run(run func(data []byte, off int64)) *MockFile_W
 	return _c
 }
 
-func (_c *MockFile_Write_Call) Return(written uint32, code fuse.Status) *MockFile_Write_Call {
-	_c.Call.Return(written, code)
+func (_c *MockFile_Write_Call) Return(written uint32, errno syscall.Errno) *MockFile_Write_Call {
+	_c.Call.Return(written, errno)
 	return _c
 }
 
-func (_c *MockFile_Write_Call) RunAndReturn(run func(data []byte, off int64) (uint32, fuse.Status)) *MockFile_Write_Call {
+func (_c *MockFile_Write_Call) RunAndReturn(run func(data []byte, off int64) (uint32, syscall.Errno)) *MockFile_Write_Call {
 	_c.Call.Return(run)
 	return _c
 }

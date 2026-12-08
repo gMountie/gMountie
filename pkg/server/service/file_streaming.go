@@ -6,8 +6,9 @@ package service
 import (
 	"context"
 	"sync"
+	"syscall"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/pkg/errors"
 )
 
@@ -52,8 +53,8 @@ func (s *ReadStreamer) Stream(
 	ctx context.Context,
 	totalSize int,
 	startOffset int64,
-	fileRead func(buf []byte, off int64) (n int, status fuse.Status),
-	emit func(data []byte, status fuse.Status) error,
+	fileRead func(buf []byte, off int64) (n int, status syscall.Errno),
+	emit func(data []byte, status syscall.Errno) error,
 ) error {
 	remaining := totalSize
 	off := startOffset
@@ -73,7 +74,7 @@ func (s *ReadStreamer) Stream(
 			chunk = s.frameSize
 		}
 		n, st := fileRead(buf[:chunk], off)
-		if !st.Ok() {
+		if st != fuse.OK {
 			return emit(nil, st)
 		}
 		if n == 0 {

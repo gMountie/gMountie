@@ -7,11 +7,11 @@ package service
 import (
 	"context"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	mock "github.com/stretchr/testify/mock"
 	"go.gmountie.dev/gmountie/pkg/common"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 // NewMockVolumeService creates a new instance of MockVolumeService. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
@@ -42,24 +42,24 @@ func (_m *MockVolumeService) EXPECT() *MockVolumeService_Expecter {
 }
 
 // BindIdentity provides a mock function for the type MockVolumeService
-func (_mock *MockVolumeService) BindIdentity(ctx context.Context, volume string, caller *service.Caller) (pathfs.FileSystem, service.Identity, error) {
+func (_mock *MockVolumeService) BindIdentity(ctx context.Context, volume string, caller *service.Caller) (vfs.FileSystem, service.Identity, error) {
 	ret := _mock.Called(ctx, volume, caller)
 
 	if len(ret) == 0 {
 		panic("no return value specified for BindIdentity")
 	}
 
-	var r0 pathfs.FileSystem
+	var r0 vfs.FileSystem
 	var r1 service.Identity
 	var r2 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *service.Caller) (pathfs.FileSystem, service.Identity, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *service.Caller) (vfs.FileSystem, service.Identity, error)); ok {
 		return returnFunc(ctx, volume, caller)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *service.Caller) pathfs.FileSystem); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *service.Caller) vfs.FileSystem); ok {
 		r0 = returnFunc(ctx, volume, caller)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(pathfs.FileSystem)
+			r0 = ret.Get(0).(vfs.FileSystem)
 		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(context.Context, string, *service.Caller) service.Identity); ok {
@@ -111,34 +111,34 @@ func (_c *MockVolumeService_BindIdentity_Call) Run(run func(ctx context.Context,
 	return _c
 }
 
-func (_c *MockVolumeService_BindIdentity_Call) Return(fileSystem pathfs.FileSystem, identity service.Identity, err error) *MockVolumeService_BindIdentity_Call {
+func (_c *MockVolumeService_BindIdentity_Call) Return(fileSystem vfs.FileSystem, identity service.Identity, err error) *MockVolumeService_BindIdentity_Call {
 	_c.Call.Return(fileSystem, identity, err)
 	return _c
 }
 
-func (_c *MockVolumeService_BindIdentity_Call) RunAndReturn(run func(ctx context.Context, volume string, caller *service.Caller) (pathfs.FileSystem, service.Identity, error)) *MockVolumeService_BindIdentity_Call {
+func (_c *MockVolumeService_BindIdentity_Call) RunAndReturn(run func(ctx context.Context, volume string, caller *service.Caller) (vfs.FileSystem, service.Identity, error)) *MockVolumeService_BindIdentity_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // GetVolumeFileSystem provides a mock function for the type MockVolumeService
-func (_mock *MockVolumeService) GetVolumeFileSystem(name string) (pathfs.FileSystem, error) {
+func (_mock *MockVolumeService) GetVolumeFileSystem(name string) (vfs.FileSystem, error) {
 	ret := _mock.Called(name)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetVolumeFileSystem")
 	}
 
-	var r0 pathfs.FileSystem
+	var r0 vfs.FileSystem
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) (pathfs.FileSystem, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(string) (vfs.FileSystem, error)); ok {
 		return returnFunc(name)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string) pathfs.FileSystem); ok {
+	if returnFunc, ok := ret.Get(0).(func(string) vfs.FileSystem); ok {
 		r0 = returnFunc(name)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(pathfs.FileSystem)
+			r0 = ret.Get(0).(vfs.FileSystem)
 		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
@@ -173,12 +173,12 @@ func (_c *MockVolumeService_GetVolumeFileSystem_Call) Run(run func(name string))
 	return _c
 }
 
-func (_c *MockVolumeService_GetVolumeFileSystem_Call) Return(fileSystem pathfs.FileSystem, err error) *MockVolumeService_GetVolumeFileSystem_Call {
+func (_c *MockVolumeService_GetVolumeFileSystem_Call) Return(fileSystem vfs.FileSystem, err error) *MockVolumeService_GetVolumeFileSystem_Call {
 	_c.Call.Return(fileSystem, err)
 	return _c
 }
 
-func (_c *MockVolumeService_GetVolumeFileSystem_Call) RunAndReturn(run func(name string) (pathfs.FileSystem, error)) *MockVolumeService_GetVolumeFileSystem_Call {
+func (_c *MockVolumeService_GetVolumeFileSystem_Call) RunAndReturn(run func(name string) (vfs.FileSystem, error)) *MockVolumeService_GetVolumeFileSystem_Call {
 	_c.Call.Return(run)
 	return _c
 }

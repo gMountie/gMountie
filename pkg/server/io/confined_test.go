@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
 )
@@ -115,7 +115,7 @@ func (s *ConfinedOpenDirSuite) TestEntriesStatRelativeToTheDirectory() {
 	s.T().Chdir(cwd)
 
 	entries, st := s.fs.OpenDir("d", nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	var want unix.Stat_t
 	s.Require().NoError(unix.Lstat(filepath.Join(s.rootDir, "d", "f.txt"), &want))
@@ -150,7 +150,7 @@ func (s *FsyncPathSuite) SetupTest() {
 }
 
 func (s *FsyncPathSuite) TestSyncsFilesDirectoriesAndTheRoot() {
-	ctx := &fuse.Context{}
+	ctx := &fuse.Caller{}
 	for _, p := range []string{"dir/f", "dir", "", "wonly"} {
 		s.Equal(fuse.OK, s.fs.FsyncPath(p, false, ctx), "fsync %q", p)
 		s.Equal(fuse.OK, s.fs.FsyncPath(p, true, ctx), "fdatasync %q", p)
@@ -158,7 +158,7 @@ func (s *FsyncPathSuite) TestSyncsFilesDirectoriesAndTheRoot() {
 }
 
 func (s *FsyncPathSuite) TestMissingAndEscapingPathsFail() {
-	ctx := &fuse.Context{}
+	ctx := &fuse.Caller{}
 	s.Equal(fuse.ENOENT, s.fs.FsyncPath("dir/missing", false, ctx))
 	s.NotEqual(fuse.OK, s.fs.FsyncPath("../outside", false, ctx), "confined: cannot reach above the root")
 }

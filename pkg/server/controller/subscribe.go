@@ -5,9 +5,9 @@ import (
 
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"golang.org/x/sys/unix"
 )
 
@@ -44,7 +44,7 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 	if err := stream.Send(&proto.SubscribeEvent{Kind: proto.SubscribeEvent_HEARTBEAT}); err != nil {
 		return err
 	}
-	fctx := createContext(ctx, request.Caller)
+	fctx := createCaller(request.Caller)
 	for {
 		select {
 		case <-ctx.Done():
@@ -78,7 +78,7 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 // of a rename (gone), and a dangling symlink (access() follows links) — those
 // events were dropped, so peers kept serving the removed entry, or a stale
 // negative one for a new symlink, until their TTL expired.
-func accessibleToPrincipal(boundFS pathfs.FileSystem, ev serverio.Event, fctx *fuse.Context) bool {
+func accessibleToPrincipal(boundFS vfs.FileSystem, ev serverio.Event, fctx *fuse.Caller) bool {
 	switch ev.Kind {
 	case serverio.KindHeartbeat:
 		return true
@@ -98,8 +98,8 @@ func accessibleToPrincipal(boundFS pathfs.FileSystem, ev serverio.Event, fctx *f
 }
 
 // canLookupIn reports whether the principal may resolve names inside dir.
-func canLookupIn(boundFS pathfs.FileSystem, dir string, fctx *fuse.Context) bool {
-	return boundFS.Access(dir, unix.X_OK, fctx).Ok()
+func canLookupIn(boundFS vfs.FileSystem, dir string, fctx *fuse.Caller) bool {
+	return boundFS.Access(dir, unix.X_OK, fctx) == fuse.OK
 }
 
 // parentDir returns the volume-relative parent of p ("" for a top-level

@@ -8,8 +8,8 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/principal"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -239,7 +239,7 @@ func (s *BindIdentitySuite) TestDefaultConfigNeverRoutesExecutor() {
 	defer func() { identityEnforceable, newConstantResolverBoundFS = origEnforceable, origCtor }()
 	identityEnforceable = func() bool { return true }
 	calls := 0
-	newConstantResolverBoundFS = func(fs pathfs.FileSystem, fn io.IdentityResolveFunc, p string, id io.Identity, workers int) pathfs.FileSystem {
+	newConstantResolverBoundFS = func(fs vfs.FileSystem, fn io.IdentityResolveFunc, p string, id io.Identity, workers int) vfs.FileSystem {
 		calls++
 		return origCtor(fs, fn, p, id, workers)
 	}
@@ -263,7 +263,7 @@ func (s *BindIdentitySuite) TestExplicitWorkersRoutesExecutor() {
 	defer func() { identityEnforceable, newConstantResolverBoundFS = origEnforceable, origCtor }()
 	identityEnforceable = func() bool { return true }
 	calls, gotWorkers := 0, 0
-	newConstantResolverBoundFS = func(fs pathfs.FileSystem, fn io.IdentityResolveFunc, p string, id io.Identity, workers int) pathfs.FileSystem {
+	newConstantResolverBoundFS = func(fs vfs.FileSystem, fn io.IdentityResolveFunc, p string, id io.Identity, workers int) vfs.FileSystem {
 		calls++
 		gotWorkers = workers
 		return io.NewResolverBoundFS(fs, fn, p)

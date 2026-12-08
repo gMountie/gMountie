@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 type ReapSuite struct{ suite.Suite }
@@ -21,7 +21,7 @@ func (s *ReapSuite) newManager() *sessionManagerImpl {
 // countingFile counts Release() calls so a test can assert a session's fds are
 // released exactly once even when multiple reap paths could race.
 type countingFile struct {
-	nodefs.File
+	vfs.File
 	releases *atomic.Int32
 }
 
@@ -31,7 +31,7 @@ func (f *countingFile) Release() { f.releases.Add(1) }
 // a *sessionImpl reference via Get before the session was reaped must not be
 // able to re-populate the drained fd table. RegisterFile on a reaped session
 // returns the 0 sentinel (an invalid fd the controller maps to EBADF),
-// Release()s the file it was handed so no nodefs.File leaks, and leaves the
+// Release()s the file it was handed so no vfs.File leaks, and leaves the
 // open-files gauge untouched so it can't be permanently elevated.
 func (s *ReapSuite) TestRegisterFileAfterReap_NoLeak() {
 	fm := newFakeSessionMetrics()
@@ -46,7 +46,7 @@ func (s *ReapSuite) TestRegisterFileAfterReap_NoLeak() {
 	s.Require().Equal(1, n)
 
 	var releases atomic.Int32
-	fd := sess.RegisterFile("vol", "/p", &countingFile{File: nodefs.NewDefaultFile(), releases: &releases})
+	fd := sess.RegisterFile("vol", "/p", &countingFile{File: vfs.DefaultFile{}, releases: &releases})
 
 	s.EqualValues(0, fd, "RegisterFile on a reaped session must return the 0 sentinel")
 	s.EqualValues(1, releases.Load(), "the file handed to a reaped session must be Released, not leaked")
@@ -99,7 +99,7 @@ func (s *ReapSuite) TestReapIf_AfterMarkDisconnected_ReleasesOnceAndCancelsReape
 	sess, err := m.Get(id)
 	s.Require().NoError(err)
 	var releases atomic.Int32
-	sess.RegisterFile("vol", "/p", &countingFile{File: nodefs.NewDefaultFile(), releases: &releases})
+	sess.RegisterFile("vol", "/p", &countingFile{File: vfs.DefaultFile{}, releases: &releases})
 
 	m.MarkDisconnected(id) // schedules a grace reaper (won't fire for an hour)
 	n := m.ReapIf(func(_, serial string) bool { return serial == "dead" })

@@ -17,17 +17,17 @@ func testAuthedCtx(p string) context.Context {
 	return principal.WithPrincipal(context.Background(), p)
 }
 
-type CreateContextTestSuite struct {
+type CreateCallerTestSuite struct {
 	suite.Suite
 }
 
-func (s *CreateContextTestSuite) TestCreateContext_NilCallerDoesNotPanic() {
+func (s *CreateCallerTestSuite) TestCreateCaller_NilCallerDoesNotPanic() {
 	defer func() {
 		if r := recover(); r != nil {
-			s.T().Fatalf("createContext panicked on nil caller: %v", r)
+			s.T().Fatalf("createCaller panicked on nil caller: %v", r)
 		}
 	}()
-	c := createContext(context.Background(), nil)
+	c := createCaller(nil)
 	s.NotNil(c)
 	s.Equal(uint32(0), c.Uid)
 	s.Equal(uint32(0), c.Gid)
@@ -35,5 +35,5 @@ func (s *CreateContextTestSuite) TestCreateContext_NilCallerDoesNotPanic() {
 }
 
 func TestCreateContextTestSuite(t *testing.T) {
-	suite.Run(t, new(CreateContextTestSuite))
+	suite.Run(t, new(CreateCallerTestSuite))
 }

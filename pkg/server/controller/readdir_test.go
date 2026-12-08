@@ -6,12 +6,12 @@ import (
 	"os"
 	"path/filepath"
 
-	pathfs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -149,7 +149,7 @@ func (s *RpcServerTestSuite) TestReadDirFuseFailureTerminalBatch() {
 // implement ReadDirPlusser (here: a bare mock), plus=true degrades to the
 // OpenDir listing with nil attrs instead of failing.
 func (s *RpcServerTestSuite) TestReadDirPlusFallbackWithoutCapability() {
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().OpenDir("/", mock.Anything).

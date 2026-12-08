@@ -2,7 +2,7 @@
 
 package mount
 
-import "github.com/hanwen/go-fuse/v2/fuse"
+import "github.com/hanwen/go-fuse/v3/fuse"
 
 // enableKillPrivCap advertises CAP_HANDLE_KILLPRIV_V2 on opts so the kernel
 // marks files S_NOSEC and stops issuing a per-write security.capability

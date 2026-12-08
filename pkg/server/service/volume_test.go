@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"go.gmountie.dev/gmountie/pkg/server/config"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -52,7 +52,7 @@ func (s *VolumeServiceTestSuite) TestGetVolumeFileSystem_Success() {
 	// Verify
 	s.Require().NoError(err)
 	s.Assert().NotNil(fs)
-	s.Assert().Implements((*pathfs.FileSystem)(nil), fs)
+	s.Assert().Implements((*vfs.FileSystem)(nil), fs)
 }
 
 func (s *VolumeServiceTestSuite) TestGetVolumeFileSystem_NotFound() {
@@ -68,7 +68,7 @@ func (s *VolumeServiceTestSuite) TestGetVolumeFileSystem_NotFound() {
 func (s *VolumeServiceTestSuite) TestNewVolumeService_WithMiddleware() {
 	// Setup
 	middlewareCalled := false
-	testMiddleware := func(fs pathfs.FileSystem) pathfs.FileSystem {
+	testMiddleware := func(fs vfs.FileSystem) vfs.FileSystem {
 		middlewareCalled = true
 		return fs
 	}
@@ -101,7 +101,7 @@ func (s *VolumeServiceTestSuite) TestNewVolumeService_EmptyVolumes() {
 func (s *VolumeServiceTestSuite) TestNewVolumeService_MultipleMiddleware() {
 	// Setup
 	middlewareCalls := 0
-	testMiddleware := func(fs pathfs.FileSystem) pathfs.FileSystem {
+	testMiddleware := func(fs vfs.FileSystem) vfs.FileSystem {
 		middlewareCalls++
 		return fs
 	}

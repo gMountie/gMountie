@@ -80,6 +80,16 @@ linters:
           deny:
             - pkg: go.gmountie.dev/gmountie/pkg/server
               desc: "pkg/client must not import pkg/server; move shared vocabulary to pkg/common"
+        # go-fuse v3 only. v2 (and its pathfs/nodefs path APIs) is gone; the
+        # server's file system interface is its own, pkg/server/vfs.
+        gofuse-v3-only:
+          files:
+            - $all
+          deny:
+            - pkg: github.com/hanwen/go-fuse/v2
+              desc: "go-fuse v2 is replaced by v3"
+            - pkg: github.com/hanwen/go-fuse/fuse
+              desc: "this is go-fuse v1; use github.com/hanwen/go-fuse/v3"
 
     errcheck:
       # Type assertions like `s, _ := x.(*Foo)` can hide nil-pointer bugs.

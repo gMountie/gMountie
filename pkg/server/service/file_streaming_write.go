@@ -1,11 +1,15 @@
 package service
 
-import "github.com/hanwen/go-fuse/v2/fuse"
+import (
+	"syscall"
+
+	"github.com/hanwen/go-fuse/v3/fuse"
+)
 
 // FuseFileWriter is the narrow interface WriteFrameSink needs from a backing
 // FUSE file. Keeps the sink unit-testable without a real go-fuse file.
 type FuseFileWriter interface {
-	Write(data []byte, off int64) (uint32, fuse.Status)
+	Write(data []byte, off int64) (uint32, syscall.Errno)
 }
 
 // WriteFrameSink writes incoming frames sequentially to an open file, tracking
@@ -26,12 +30,12 @@ func NewWriteFrameSink(f FuseFileWriter, startOffset int64) *WriteFrameSink {
 // empty data slice is treated as a no-op (returns OK). On non-OK status from
 // the backing file, the partial byte count from that call is returned and the
 // running totals are left untouched so callers can surface the errno cleanly.
-func (w *WriteFrameSink) WriteFrame(data []byte) (uint32, fuse.Status) {
+func (w *WriteFrameSink) WriteFrame(data []byte) (uint32, syscall.Errno) {
 	if len(data) == 0 {
 		return 0, fuse.OK
 	}
 	n, st := w.file.Write(data, w.offset)
-	if !st.Ok() {
+	if st != fuse.OK {
 		return n, st
 	}
 	w.offset += int64(n)

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 type SessionManagerTestSuite struct {
@@ -55,7 +55,7 @@ func (s *SessionManagerTestSuite) TestSessionFdTableRegisterAndLookup() {
 	sess, err := s.mgr.Get(id)
 	s.Require().NoError(err)
 
-	fd := sess.RegisterFile("vol", "/some/path", nodefs.NewDefaultFile())
+	fd := sess.RegisterFile("vol", "/some/path", vfs.DefaultFile{})
 	s.Assert().NotZero(fd)
 
 	entry, ok := sess.GetFile(fd)
@@ -72,10 +72,10 @@ func (s *SessionManagerTestSuite) TestRenameOpenFilesFollowsRenames() {
 	s.Require().NoError(err)
 	sessA, _ := s.mgr.Get(idA)
 	sessB, _ := s.mgr.Get(idB)
-	file := sessA.RegisterFile("vol", "d/f", nodefs.NewDefaultFile())
-	nested := sessB.RegisterFile("vol", "d/sub/g", nodefs.NewDefaultFile())
-	sibling := sessB.RegisterFile("vol", "dd/f", nodefs.NewDefaultFile())
-	other := sessA.RegisterFile("other", "d/f", nodefs.NewDefaultFile())
+	file := sessA.RegisterFile("vol", "d/f", vfs.DefaultFile{})
+	nested := sessB.RegisterFile("vol", "d/sub/g", vfs.DefaultFile{})
+	sibling := sessB.RegisterFile("vol", "dd/f", vfs.DefaultFile{})
+	other := sessA.RegisterFile("other", "d/f", vfs.DefaultFile{})
 	pathOf := func(sess Session, fd uint64) string {
 		e, ok := sess.GetFile(fd)
 		s.Require().True(ok)
@@ -96,7 +96,7 @@ func (s *SessionManagerTestSuite) TestSessionReleaseFile() {
 	id, err := s.mgr.Create("test-user", "")
 	s.Require().NoError(err)
 	sess, _ := s.mgr.Get(id)
-	fd := sess.RegisterFile("vol", "/p", nodefs.NewDefaultFile())
+	fd := sess.RegisterFile("vol", "/p", vfs.DefaultFile{})
 
 	sess.ReleaseFile(fd)
 	_, ok := sess.GetFile(fd)
@@ -107,7 +107,7 @@ func (s *SessionManagerTestSuite) TestDisconnectThenGraceExpiryReapsFds() {
 	id, err := s.mgr.Create("test-user", "")
 	s.Require().NoError(err)
 	sess, _ := s.mgr.Get(id)
-	fd := sess.RegisterFile("vol", "/p", nodefs.NewDefaultFile())
+	fd := sess.RegisterFile("vol", "/p", vfs.DefaultFile{})
 
 	s.mgr.MarkDisconnected(id)
 
@@ -178,12 +178,12 @@ func (s *SessionManagerTestSuite) TestOpenFilesPerSessionAreCapped() {
 	s.Require().NoError(err)
 	sess, err := mgr.Get(id)
 	s.Require().NoError(err)
-	s.NotZero(sess.RegisterFile("vol", "/a", nodefs.NewDefaultFile()))
-	fd2 := sess.RegisterFile("vol", "/b", nodefs.NewDefaultFile())
+	s.NotZero(sess.RegisterFile("vol", "/a", vfs.DefaultFile{}))
+	fd2 := sess.RegisterFile("vol", "/b", vfs.DefaultFile{})
 	s.NotZero(fd2)
-	s.Zero(sess.RegisterFile("vol", "/c", nodefs.NewDefaultFile()), "third open must be refused")
+	s.Zero(sess.RegisterFile("vol", "/c", vfs.DefaultFile{}), "third open must be refused")
 	sess.ReleaseFile(fd2)
-	s.NotZero(sess.RegisterFile("vol", "/c", nodefs.NewDefaultFile()), "a slot frees up after Release")
+	s.NotZero(sess.RegisterFile("vol", "/c", vfs.DefaultFile{}), "a slot frees up after Release")
 	s.Require().NoError(mgr.Stop(context.Background()))
 }
 
@@ -191,7 +191,7 @@ func (s *SessionManagerTestSuite) TestResumeBeforeGraceCancelsReap() {
 	id, err := s.mgr.Create("test-user", "")
 	s.Require().NoError(err)
 	sess, _ := s.mgr.Get(id)
-	fd := sess.RegisterFile("vol", "/p", nodefs.NewDefaultFile())
+	fd := sess.RegisterFile("vol", "/p", vfs.DefaultFile{})
 
 	s.mgr.MarkDisconnected(id)
 
@@ -220,7 +220,7 @@ func (s *SessionManagerTestSuite) TestStopReleasesAllFds() {
 	id, err := s.mgr.Create("test-user", "")
 	s.Require().NoError(err)
 	sess, _ := s.mgr.Get(id)
-	_ = sess.RegisterFile("vol", "/p", nodefs.NewDefaultFile())
+	_ = sess.RegisterFile("vol", "/p", vfs.DefaultFile{})
 
 	err = s.mgr.Stop(context.Background())
 	s.Require().NoError(err)
@@ -338,11 +338,11 @@ func (s *SessionManagerTestSuite) TestDoOnceLRUEvictsOldEntries() {
 	s.Assert().Equal(1, calls, "evicted request_id must re-execute")
 }
 
-// releaseRecorder is a nodefs.File stub that records Release calls. inFlight,
+// releaseRecorder is a vfs.File stub that records Release calls. inFlight,
 // when set, lets Release detect overlap with an op that still holds a ref —
 // the exact race the FileEntry refcount exists to prevent.
 type releaseRecorder struct {
-	nodefs.File
+	vfs.File
 	releases             atomic.Int32
 	inFlight             *atomic.Int32
 	releasedWithInFlight atomic.Int32
@@ -363,7 +363,7 @@ func (s *SessionManagerTestSuite) TestReleaseFileWaitsForInFlightRef() {
 	s.Require().NoError(err)
 	sess, _ := s.mgr.Get(id)
 
-	rec := &releaseRecorder{File: nodefs.NewDefaultFile()}
+	rec := &releaseRecorder{File: vfs.DefaultFile{}}
 	fd := sess.RegisterFile("vol", "/p", rec)
 	entry, ok := sess.GetFile(fd)
 	s.Require().True(ok)
@@ -387,7 +387,7 @@ func (s *SessionManagerTestSuite) TestReleaseAllWaitsForInFlightRef() {
 	s.Require().NoError(err)
 	sess, _ := s.mgr.Get(id)
 
-	rec := &releaseRecorder{File: nodefs.NewDefaultFile()}
+	rec := &releaseRecorder{File: vfs.DefaultFile{}}
 	fd := sess.RegisterFile("vol", "/p", rec)
 	entry, ok := sess.GetFile(fd)
 	s.Require().True(ok)
@@ -409,7 +409,7 @@ func (s *SessionManagerTestSuite) TestConcurrentOpsNeverRaceWithRelease() {
 	sess, _ := s.mgr.Get(id)
 
 	var inFlight atomic.Int32
-	rec := &releaseRecorder{File: nodefs.NewDefaultFile(), inFlight: &inFlight}
+	rec := &releaseRecorder{File: vfs.DefaultFile{}, inFlight: &inFlight}
 	fd := sess.RegisterFile("vol", "/p", rec)
 	entry, ok := sess.GetFile(fd)
 	s.Require().True(ok)
@@ -528,7 +528,7 @@ func (s *SessionManagerTestSuite) TestOpenFilesGaugeFollowsRegisterAndRelease() 
 	s.Require().NoError(err)
 	sess, _ := mgr.Get(id)
 
-	fd := sess.RegisterFile("photos", "/p", nodefs.NewDefaultFile())
+	fd := sess.RegisterFile("photos", "/p", vfs.DefaultFile{})
 	s.Equal(1, fm.openFor("photos"))
 
 	sess.ReleaseFile(fd)
@@ -551,8 +551,8 @@ func (s *SessionManagerTestSuite) TestOpenFilesGaugeDecrementsOnReap() {
 	id, err := mgr.Create("test-user", "")
 	s.Require().NoError(err)
 	sess, _ := mgr.Get(id)
-	sess.RegisterFile("photos", "/a", nodefs.NewDefaultFile())
-	sess.RegisterFile("docs", "/b", nodefs.NewDefaultFile())
+	sess.RegisterFile("photos", "/a", vfs.DefaultFile{})
+	sess.RegisterFile("docs", "/b", vfs.DefaultFile{})
 	s.Equal(1, fm.openFor("photos"))
 	s.Equal(1, fm.openFor("docs"))
 
@@ -565,7 +565,7 @@ func (s *SessionManagerTestSuite) TestOpenFilesGaugeDecrementsOnReap() {
 // TestRegisterFileDuringReapNeverLeaks is the regression lock for the
 // RegisterFile-vs-reap race (CQ-H/CQ-M1). A RegisterFile that publishes its
 // entry just as a concurrent reap drains the fd table must not leave an orphaned
-// entry behind (a leaked nodefs.File plus a permanently elevated open-files
+// entry behind (a leaked vfs.File plus a permanently elevated open-files
 // gauge). The publish-then-recheck in RegisterFile must net every registration:
 // each fd is either drained by ReleaseAll or self-removed on the recheck. We
 // hammer RegisterFile against a reap over many rounds and assert the per-volume
@@ -588,7 +588,7 @@ func (s *SessionManagerTestSuite) TestRegisterFileDuringReapNeverLeaks() {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < perRound; i++ {
-				sess.RegisterFile("vol", "/p", nodefs.NewDefaultFile())
+				sess.RegisterFile("vol", "/p", vfs.DefaultFile{})
 			}
 		}()
 		// Reaper: win the claim and drain concurrently (same sequence the manager

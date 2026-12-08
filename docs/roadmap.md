@@ -294,7 +294,7 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
   - The transport readahead ring (cache **off** only) is not invalidated by local writes.
   - Server: Subscribe runs one identity-bound `Access` per event per subscriber; per-IP login rate limit (the global verification bound exists).
   - Go 1.27. (The go-fuse 2.12 bump is done — v2.12.1.)
-  - **go-fuse v3** — see [D2](#d2--go-fuse-v3-migration) (waiting for the v3.0.0 final; rc1 out).
+  - **go-fuse v3** — DONE on `v3.0.0-rc1`; next steps in [D2](#d2--go-fuse-v3-migration).
 
 ---
 
@@ -387,34 +387,27 @@ This is "Phase 9+" material. The Phase 4 protocol additions (`Attr.version`, `Ge
 
 ### D2 — go-fuse v3 migration
 
-go-fuse `v3.0.0-rc1` is out (we are on `v2.12.1`, the last v2). **Wait for the
-final v3.0.0**, then migrate in steps. Its `docs/v3.md` lists the changes; the
-parts that matter here:
+**DONE (on `v3.0.0-rc1`; move to the final v3.0.0 when it ships).**
 
-- **Client — small.** It uses only the `fs` node API, which is unchanged: an
-  import-path change plus context tweaks (`fuse.FromContext` returns a value;
-  `Call`/`CallFromContext` for request details). Kernel invalidation
-  (`Inode.NotifyEntry`/`NotifyContent`) keeps working. v3 cancels the request
-  context on a kernel interrupt — keep our deliberate
-  "don't abort on FUSE_INTERRUPT" handling (Go async-preemption `SIGURG`).
-- **Server — real work.** `pkg/server/io` (the confined loopback FS),
-  `controller` and `service` are built on `fuse/pathfs` and `fuse.Status`,
-  which v3 removes. The server never mounts anything — it only borrows
-  go-fuse's interface and types. Options: keep the server on v2's `pathfs`
-  while the client moves to v3 (the two import paths coexist in one module),
-  or move the server onto gMountie's own FS interface and drop go-fuse from it
-  entirely (cleaner; a sizeable refactor).
-- **New capabilities worth evaluating after the move:**
-  - **FSKit on macOS** (`fskit`: macFUSE 5.3+, macOS 15.4+, no kernel extension,
-    no cgo via purego) — the kextless macOS option, now that the cgofuse/FUSE-T
-    adapter is gone (v0.34). Needs short attr/entry timeouts there: FSKit has
-    no kernel notifications, so Subscribe invalidations can't reach the kernel.
-  - **Windows client** via WinFsp (`winfsp`, amd64/arm64) — gMountie has none today.
-  - **Mount handoff without unmounting** (`Server.Stop` + `Server.Dev` +
-    `NewServerFromDev`) — upgrade or restart the client process while the
-    mount stays up.
-  - No `fusermount` dependency (falls back to `mount(2)`/`umount(2)`); unmount
-    errors reported immediately.
+- **Client:** the `fs` node API was unchanged. The raw-level POSIX lock router
+  takes a `context.Context` instead of a cancel channel. The deliberate
+  "don't abort on FUSE_INTERRUPT" handling (Go async-preemption `SIGURG`) is
+  kept: transport calls detach from the request context.
+- **Server:** go-fuse's `pathfs`/`nodefs` were removed in v3, so the server got
+  its own interface, `pkg/server/vfs` (`FileSystem`, `File`, with `*fuse.Caller`
+  and `syscall.Errno`). The loopback file ops are ported onto `io.RawFdFile`.
+  The server still uses go-fuse's plain types (`fuse.Attr`, `DirEntry`,
+  `FileLock`, ...).
+- `fuse.Status` is `syscall.Errno` everywhere. depguard bans go-fuse v2.
 
-Order: client on v3 → evaluate FSKit/Windows/handoff → decide the server path.
+**Capabilities to evaluate next:**
+- **FSKit on macOS** (`fskit`: macFUSE 5.3+, macOS 15.4+, no kernel extension,
+  no cgo via purego) — the kextless macOS option. Needs short attr/entry
+  timeouts there: FSKit has no kernel notifications, so Subscribe
+  invalidations can't reach the kernel.
+- **Windows client** via WinFsp (`winfsp`, amd64/arm64) — gMountie has none today.
+- **Mount handoff without unmounting** (`Server.Stop` + `Server.Dev` +
+  `NewServerFromDev`) — upgrade or restart the client process while the mount
+  stays up.
+- No `fusermount` dependency (falls back to `mount(2)`/`umount(2)`).
 

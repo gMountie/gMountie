@@ -2,7 +2,7 @@
 
 package mount
 
-import "github.com/hanwen/go-fuse/v2/fuse"
+import "github.com/hanwen/go-fuse/v3/fuse"
 
 // applyGoFusePlatformOptions tunes go-fuse mount options for macFUSE. DirectMount
 // is a Linux-only fast path (mount(2) instead of mount_macfuse); macFUSE must go

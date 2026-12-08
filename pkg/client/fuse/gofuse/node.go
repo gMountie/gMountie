@@ -1,6 +1,6 @@
 // node.go bridges go-fuse v2 fs.NodeXXX interfaces to FileSystemBackend.
 // Each adapter method is intentionally thin: translate path/types,
-// delegate to the backend, and translate fuse.Status to syscall.Errno.
+// delegate to the backend, and translate syscall.Errno to syscall.Errno.
 //
 // A single node type serves both the mount root and every descendant —
 // go-fuse's Inode.Path(nil) already returns "" for the root inode, so no
@@ -24,8 +24,8 @@ import (
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
-	"github.com/hanwen/go-fuse/v2/fs"
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
 // sqliteShmSuffix is the SQLite WAL shared-memory sidecar suffix. SQLite
@@ -586,7 +586,7 @@ func (n *gMountieNode) Unlink(ctx context.Context, name string) syscall.Errno {
 func (n *gMountieNode) Rename(ctx context.Context, name string, newParent fs.InodeEmbedder, newName string, flags uint32) syscall.Errno {
 	np, ok := newParent.(*gMountieNode)
 	if !ok {
-		return syscall.Errno(fuse.EINVAL)
+		return fuse.EINVAL
 	}
 	op, ok1 := n.livePath()
 	npp, ok2 := np.livePath()
@@ -667,7 +667,7 @@ func (n *gMountieNode) Getxattr(ctx context.Context, attr string, dest []byte) (
 		return 0, goneIsStale(st)
 	}
 	if len(data) > len(dest) {
-		return uint32(len(data)), syscall.Errno(fuse.ERANGE)
+		return uint32(len(data)), fuse.ERANGE
 	}
 	return uint32(copy(dest, data)), 0
 }

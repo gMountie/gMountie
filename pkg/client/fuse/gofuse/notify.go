@@ -7,7 +7,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
-	"github.com/hanwen/go-fuse/v2/fs"
+	"github.com/hanwen/go-fuse/v3/fs"
 	"go.uber.org/zap"
 )
 

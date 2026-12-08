@@ -3,18 +3,18 @@ package controller
 import (
 	"context"
 	stdio "io"
+	"syscall"
 	"testing"
 	"time"
 
-	nodefs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/nodefs"
-	pathfs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	mockservice "go.gmountie.dev/gmountie/internal/mocks/pkg/server/service"
+	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc"
@@ -71,7 +71,7 @@ func (f *fakeWriteStream) Context() context.Context {
 // only the Write hook is exercised during these tests.
 type recordingWriter struct {
 	writes []writeOp
-	status fuse.Status
+	status syscall.Errno
 }
 
 type writeOp struct {
@@ -79,13 +79,13 @@ type writeOp struct {
 	offset int64
 }
 
-func (r *recordingWriter) Write(data []byte, off int64) (uint32, fuse.Status) {
+func (r *recordingWriter) Write(data []byte, off int64) (uint32, syscall.Errno) {
 	// Copy data — the controller is allowed to reuse the underlying buffer
 	// across iterations, but unit assertions need a stable snapshot.
 	dup := make([]byte, len(data))
 	copy(dup, data)
 	r.writes = append(r.writes, writeOp{data: dup, offset: off})
-	if !r.status.Ok() {
+	if r.status != fuse.OK {
 		return 0, r.status
 	}
 	return uint32(len(data)), fuse.OK
@@ -126,8 +126,8 @@ func (s *StreamingWriteSuite) TearDownTest() {
 // registerWriter pre-loads the session with a recording write sink and
 // returns the (fd, writer) pair.
 func (s *StreamingWriteSuite) registerWriter() (uint64, *recordingWriter) {
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Maybe()
 	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 	writer := &recordingWriter{status: fuse.OK}
@@ -329,7 +329,7 @@ func (s *StreamingWriteSuite) TestWrite_NoSubscribers_SkipsVersionStatAndEmit() 
 	spy := &spyBus{EventBus: s.bus}
 	server := NewRpcFileServer(s.fsService, s.sessionMgr, metrics.NewMetrics(), 1<<20, spy, nil)
 
-	mockFile := new(nodefs2.MockFile)
+	mockFile := new(vfsmock.MockFile)
 	writer := &recordingWriter{status: fuse.OK}
 	mockFile.EXPECT().
 		Write(mock.Anything, mock.AnythingOfType("int64")).
@@ -362,8 +362,8 @@ func (s *StreamingWriteSuite) TestWrite_WithSubscriber_EmitsVersionFromStat() {
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
 	defer cancel()
 
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	attr := &fuse.Attr{Ino: 9, Size: 7, Mtime: 1700000000}
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Once()
 	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(attr, fuse.OK).Once()

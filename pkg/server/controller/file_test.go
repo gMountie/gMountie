@@ -11,14 +11,13 @@ import (
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
 
-	nodefs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/nodefs"
-	pathfs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"
@@ -56,10 +55,10 @@ func (s *RpcFileServerTestSuite) TearDownTest() {
 
 func (s *RpcFileServerTestSuite) TestOpen() {
 	// Setup.
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Open("/test/path", uint32(0), mock.Anything).Return(nodefs.NewDefaultFile(), fuse.OK)
+	mockFs.EXPECT().Open("/test/path", uint32(0), mock.Anything).Return(vfs.DefaultFile{}, fuse.OK)
 
 	// Test.
 	request := &proto.OpenRequest{Volume: "testVolume", Path: "/test/path", Flags: 0, Caller: CreateCaller(0, 0, 0), SessionId: s.sessionID, RequestId: "test-req-open"}
@@ -73,10 +72,10 @@ func (s *RpcFileServerTestSuite) TestOpen() {
 
 func (s *RpcFileServerTestSuite) TestCreate() {
 	// Setup.
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Create("/test/path", uint32(0), uint32(0), mock.Anything).Return(nodefs.NewDefaultFile(), fuse.OK)
+	mockFs.EXPECT().Create("/test/path", uint32(0), uint32(0), mock.Anything).Return(vfs.DefaultFile{}, fuse.OK)
 	// GetAttr is called unconditionally on successful Create to populate reply.Attributes.
 	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(&fuse.Attr{Ino: 42, Mode: 0o100644}, fuse.OK)
 
@@ -96,8 +95,8 @@ func (s *RpcFileServerTestSuite) TestCreate() {
 
 func (s *RpcFileServerTestSuite) TestRead() {
 	// Setup.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/test/path", mockFile)
@@ -120,8 +119,8 @@ func (s *RpcFileServerTestSuite) TestRead() {
 
 func (s *RpcFileServerTestSuite) TestFsync() {
 	// Setup.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/test/path", mockFile)
@@ -141,8 +140,8 @@ func (s *RpcFileServerTestSuite) TestFsync() {
 
 func (s *RpcFileServerTestSuite) TestRelease() {
 	// Setup.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/test/path", mockFile)
@@ -160,8 +159,8 @@ func (s *RpcFileServerTestSuite) TestRelease() {
 
 func (s *RpcFileServerTestSuite) TestFlush() {
 	// Setup.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/test/path", mockFile)
@@ -180,7 +179,7 @@ func (s *RpcFileServerTestSuite) TestFlush() {
 }
 
 func (s *RpcFileServerTestSuite) TestOpenNonOkDoesNotRegisterFd() {
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	// Open returns a non-OK status.
 	mockFs.EXPECT().Open("/test/path", uint32(0), mock.Anything).
@@ -203,7 +202,7 @@ func (s *RpcFileServerTestSuite) TestOpenNonOkDoesNotRegisterFd() {
 }
 
 func (s *RpcFileServerTestSuite) TestCreateNonOkDoesNotRegisterFd() {
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().Create("/p", uint32(0), uint32(0), mock.Anything).
 		Return(nil, fuse.EACCES)
@@ -236,7 +235,7 @@ func (s *RpcFileServerTestSuite) TestUnknownSessionReturnsError() {
 }
 
 func (s *RpcFileServerTestSuite) TestOpenEmptyRequestIDFails() {
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 
 	request := &proto.OpenRequest{
@@ -252,10 +251,10 @@ func (s *RpcFileServerTestSuite) TestOpenEmptyRequestIDFails() {
 }
 
 func (s *RpcFileServerTestSuite) TestOpenDuplicateRequestIDReturnsCachedReply() {
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().Open("/p", uint32(0), mock.Anything).
-		Return(nodefs.NewDefaultFile(), fuse.OK).Once()
+		Return(vfs.DefaultFile{}, fuse.OK).Once()
 
 	request := &proto.OpenRequest{
 		Volume: "testVolume", Path: "/p", Flags: 0,
@@ -273,8 +272,8 @@ func (s *RpcFileServerTestSuite) TestOpenDuplicateRequestIDReturnsCachedReply() 
 
 func (s *RpcFileServerTestSuite) TestWriteAndFlushWritesThenFlushesAndReturnsAttr() {
 	// Setup: register a writable file and a filesystem that can stat it.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/waf.txt", mockFile)
@@ -300,8 +299,8 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushWritesThenFlushesAndReturnsAtt
 
 func (s *RpcFileServerTestSuite) TestWriteAndFlushEmptyDataIsPureFlush() {
 	// Setup: register a file; no write call expected, only flush + stat.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/waf2.txt", mockFile)
@@ -326,8 +325,8 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmptyDataIsPureFlush() {
 func (s *RpcFileServerTestSuite) TestWriteAndFlushWriteErrorSkipsFlush() {
 	// Setup: register a file whose Write returns EIO.
 	// Flush and GetAttr must NOT be called — unexpected mock calls would fail the test.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/err.txt", mockFile)
@@ -354,8 +353,8 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmitsMutationEventOnSuccess() 
 	defer cancel()
 
 	// Setup: register a writable file.
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/emit.txt", mockFile)
@@ -389,8 +388,8 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmitsMutationEventOnSuccess() 
 func (s *RpcFileServerTestSuite) TestWriteAfterRenameEmitsForNewPath() {
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
 	defer cancel()
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "old.txt", mockFile)
@@ -418,8 +417,8 @@ func (s *RpcFileServerTestSuite) TestWriteAfterRenameEmitsForNewPath() {
 // same request_id must replay the cached reply, not re-apply the write. The
 // .Once() pins on Write/Flush/GetAttr are the executed-exactly-once proof.
 func (s *RpcFileServerTestSuite) TestWriteAndFlush_ReplaySameRequestIDExecutesOnce() {
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/waf-replay.txt", mockFile)
@@ -451,8 +450,8 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlush_ReplaySameRequestIDExecutesOn
 // BOTH execute. Without the empty-id bypass, "" would be one shared cache key
 // and the second flush would be silently swallowed by the first one's reply.
 func (s *RpcFileServerTestSuite) TestWriteAndFlush_EmptyRequestIDExecutesEachCall() {
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/waf-noid.txt", mockFile)
@@ -480,8 +479,8 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlush_EmptyRequestIDExecutesEachCal
 // still get the cached reply — NOT EBADF — because a cache hit never touches
 // the fd table.
 func (s *RpcFileServerTestSuite) TestWriteAndFlush_ReplayAfterFdReleaseReturnsCachedReply() {
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/waf-released.txt", mockFile)
@@ -517,8 +516,8 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_ReplaySameRequestIDExecutesOn
 	// versionAfterPath consults GetVolumeFileSystem for the event seed; failing
 	// it just yields version 0, which is fine here.
 	s.fsService.On("GetVolumeFileSystem", mock.Anything).Return(nil, status.Error(codes.NotFound, "no fs")).Maybe()
-	src := new(nodefs2.MockFile)
-	dst := new(nodefs2.MockFile)
+	src := new(vfsmock.MockFile)
+	dst := new(vfsmock.MockFile)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	srcFd := sess.RegisterFile("testVolume", "/cfr-src", src)
 	dstFd := sess.RegisterFile("testVolume", "/cfr-dst", dst)
@@ -553,8 +552,8 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_ReplaySameRequestIDExecutesOn
 // current clients send) must not dedup against each other.
 func (s *RpcFileServerTestSuite) TestCopyFileRange_EmptyRequestIDExecutesEachCall() {
 	s.fsService.On("GetVolumeFileSystem", mock.Anything).Return(nil, status.Error(codes.NotFound, "no fs")).Maybe()
-	src := new(nodefs2.MockFile)
-	dst := new(nodefs2.MockFile)
+	src := new(vfsmock.MockFile)
+	dst := new(vfsmock.MockFile)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	srcFd := sess.RegisterFile("testVolume", "/cfr-src2", src)
 	dstFd := sess.RegisterFile("testVolume", "/cfr-dst2", dst)
@@ -584,8 +583,8 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_EmptyRequestIDExecutesEachCal
 // fds were released (reconnect scenario) must hit the cache, not EBADF.
 func (s *RpcFileServerTestSuite) TestCopyFileRange_ReplayAfterFdReleaseReturnsCachedReply() {
 	s.fsService.On("GetVolumeFileSystem", mock.Anything).Return(nil, status.Error(codes.NotFound, "no fs")).Maybe()
-	src := new(nodefs2.MockFile)
-	dst := new(nodefs2.MockFile)
+	src := new(vfsmock.MockFile)
+	dst := new(vfsmock.MockFile)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	srcFd := sess.RegisterFile("testVolume", "/cfr-src3", src)
 	dstFd := sess.RegisterFile("testVolume", "/cfr-dst3", dst)
@@ -677,7 +676,7 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_Happy() {
 // event on B's bus.
 func (s *RpcFileServerTestSuite) TestWriteAndFlushCrossVolumeFdRejected() {
 	// fd registered on volume A ("testVolume").
-	mockFile := new(nodefs2.MockFile)
+	mockFile := new(vfsmock.MockFile)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/secret.txt", mockFile)
 	mockFile.EXPECT().Release().Return().Maybe()
@@ -707,7 +706,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushCrossVolumeFdRejected() {
 // TestReadCrossVolumeFdRejected: same property for the streaming Read path —
 // the terminal frame carries EBADF and the file is never read.
 func (s *RpcFileServerTestSuite) TestReadCrossVolumeFdRejected() {
-	mockFile := new(nodefs2.MockFile)
+	mockFile := new(vfsmock.MockFile)
 	sess, _ := s.sessionMgr.Get(s.sessionID)
 	fd := sess.RegisterFile("testVolume", "/secret.txt", mockFile)
 	mockFile.EXPECT().Release().Return().Maybe()

@@ -4,7 +4,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -33,7 +32,7 @@ func (s *ResolverBoundFSSuite) TestResolveCalledPerOp() {
 		calls.Add(1)
 		return Identity{Uid: 1001, Gid: 1001, Gids: []uint32{1001}}, nil
 	})
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := NewResolverBoundFS(base, resolve, "alice").(*resolverBoundFS)
 
 	// Drive the resolve function 5 times directly.
@@ -52,7 +51,7 @@ func (s *ResolverBoundFSSuite) TestResolvePrincipalPassedThrough() {
 		got = append(got, principal)
 		return Identity{Uid: 1001, Gid: 1001, Gids: []uint32{1001}}, nil
 	})
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := NewResolverBoundFS(base, resolve, "alice").(*resolverBoundFS)
 
 	for range 3 {
@@ -81,7 +80,7 @@ func (s *ResolverBoundFSSuite) TestCacheSafety_ResolverUpdateReflectedImmediatel
 		call++
 		return answers[idx], nil
 	})
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := NewResolverBoundFS(base, resolve, "alice").(*resolverBoundFS)
 
 	id0, err := r.resolve("alice")
@@ -102,7 +101,7 @@ func (s *ResolverBoundFSSuite) TestWantsFchown_DacOverrideTriggersPostCreateChow
 	resolve := IdentityResolveFunc(func(principal string) (Identity, error) {
 		return Identity{Uid: 2000, Gid: 2001, Gids: []uint32{2001}, Caps: []string{"dac_override"}}, nil
 	})
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := NewResolverBoundFS(base, resolve, "bob").(*resolverBoundFS)
 
 	id, err := r.resolve(r.principal)
@@ -117,7 +116,7 @@ func (s *ResolverBoundFSSuite) TestWantsFchown_NoCap() {
 	resolve := IdentityResolveFunc(func(principal string) (Identity, error) {
 		return Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}}, nil
 	})
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := NewResolverBoundFS(base, resolve, "carol").(*resolverBoundFS)
 
 	id, err := r.resolve(r.principal)
