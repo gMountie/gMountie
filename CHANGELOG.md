@@ -4,6 +4,20 @@ All notable changes to gMountie. gMountie does not maintain backwards compatibil
 
 From v0.35.0 on, the release workflow writes each section from the merged PR titles ([conventional commits](https://www.conventionalcommits.org), see `cliff.toml`); sections up to v0.35.0 were written by hand.
 
+## [v0.36.0-alpha.1] — 2026-12-08
+
+### Breaking
+
+- move to go-fuse v3; the server has its own file system interface ([#319](https://github.com/gMountie/gMountie/pull/319))
+
+### Added
+
+- hard links (ln) through the mount ([#323](https://github.com/gMountie/gMountie/pull/323))
+
+### Fixed
+
+- **release:** load the git-cliff release notes (don't disable goreleaser's changelog) ([#318](https://github.com/gMountie/gMountie/pull/318))
+
 ## [v0.36.0-alpha.0] — 2026-12-08
 
 ### Added
