@@ -52,9 +52,10 @@ var _ FileSystemBackend = (*PassthroughBackend)(nil)
 func TestPassthroughSuite(t *testing.T) { suite.Run(t, new(PassthroughSuite)) }
 
 // wantMethods is the pinned method set of FileSystemBackend, in the sorted
-// order reflect reports. It is the contract that every embedding layer (the
-// cache and identity decorators, which embed PassthroughBackend and override
-// only the ops they handle) is reviewed against.
+// order reflect reports. The semantic layers (cache, identity, WAL, delegation)
+// spell out every method, so a new one fails to compile there; this pin is the
+// review prompt for the layers that still embed PassthroughBackend (the
+// observer, and test fakes), where a new op would forward silently.
 var wantMethods = []string{
 	"Access",
 	"Allocate",
@@ -110,9 +111,9 @@ func TestFileSystemBackendMethodSet(t *testing.T) {
 	// kept in that same order so a direct compare is sound.
 	if !reflect.DeepEqual(got, wantMethods) {
 		t.Fatalf("FileSystemBackend changed (method added/removed/renamed).\n"+
-			"Review EVERY semantic layer that embeds PassthroughBackend — cache "+
-			"(does the new op need invalidation?), identity (does it carry uid/gid "+
-			"to rewrite?), and any future write-path/WAL layer — then update "+
-			"wantMethods here.\n  got:  %v\n  want: %v", got, wantMethods)
+			"The semantic layers (cache, identity, WAL, delegation) no longer "+
+			"compile until they handle it. Review the layers that embed "+
+			"PassthroughBackend — the observer (should the new op be timed?) — "+
+			"then update wantMethods here.\n  got:  %v\n  want: %v", got, wantMethods)
 	}
 }

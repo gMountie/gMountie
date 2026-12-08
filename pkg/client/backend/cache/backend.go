@@ -32,16 +32,15 @@ type DelegationOracle interface {
 // sub-caches sharing one accountant. Construct via NewCachedBackend;
 // implements backend.FileSystemBackend.
 //
-// It embeds backend.PassthroughBackend (which holds the Inner backend and forwards
-// every op) and overrides the read-through, invalidating, handle-wrapping, and
-// lifecycle ops below. The pure unwrap-forward handle ops (Flush/Fsync/locks/
-// Lseek) and the non-cached forwards (GetAttrIfChanged/Readlink) ride the
-// embedded passthrough: both resolveHandle impls (memfs + gRPC) walk
-// FileHandle.Unwrap(), so forwarding a wrapped *cachedHandle reaches the same
-// leaf the old explicit unwrapHandle(fh) reached. A future interface method is
-// caught by backend.TestFileSystemBackendMethodSet, which forces a per-layer review.
+// It overrides the read-through, invalidating, handle-wrapping, and lifecycle
+// ops below. The pure unwrap-forward handle ops (Flush/Fsync/locks/Lseek) and
+// the non-cached forwards (GetAttrIfChanged/Readlink) are in forward.go: both
+// resolveHandle impls (memfs + gRPC) walk FileHandle.Unwrap(), so forwarding a
+// wrapped *cachedHandle reaches the same leaf the old explicit
+// unwrapHandle(fh) reached. Every op is written out, so a method added to
+// FileSystemBackend does not compile until this layer handles it.
 type cachedBackend struct {
-	backend.PassthroughBackend
+	Inner backend.FileSystemBackend
 	// open tracks open handles' paths so Rename/Unlink move or detach them.
 	open       backend.OpenPaths
 	cfg        Config
@@ -99,20 +98,20 @@ func NewCachedBackend(inner backend.FileSystemBackend, cfg Config, p *persist.Pe
 	}
 	acct := newAccountant(cfg.MemoryMaxBytes, deriveMaxEntries(cfg.MemoryMaxBytes))
 	b := &cachedBackend{
-		PassthroughBackend: backend.PassthroughBackend{Inner: inner},
-		cfg:                cfg,
-		acct:               acct,
-		attr:               newAttrCacheWithPersist(acct, cfg.AttrTTL, cfg.NegativeTTL, nil, p, rec),
-		dir:                newDirCacheWithPersist(acct, cfg.DirTTL, nil, p, rec),
-		data:               newDataCacheWithPersist(acct, cfg.ChunkSizeBytes, p, rec),
-		xattr:              newXAttrCache(acct, cfg.XAttrTTL, nil, rec),
-		getxattr:           newGetXAttrCache(cfg.XAttrTTL, nil),
-		statfs:             newStatfsCache(cfg.StatFsTTL, nil),
-		access:             newAccessCache(cfg.AttrTTL, nil),
-		validity:           newValidityTracker(),
-		oracle:             oracle,
-		persist:            p,
-		rec:                rec,
+		Inner:    inner,
+		cfg:      cfg,
+		acct:     acct,
+		attr:     newAttrCacheWithPersist(acct, cfg.AttrTTL, cfg.NegativeTTL, nil, p, rec),
+		dir:      newDirCacheWithPersist(acct, cfg.DirTTL, nil, p, rec),
+		data:     newDataCacheWithPersist(acct, cfg.ChunkSizeBytes, p, rec),
+		xattr:    newXAttrCache(acct, cfg.XAttrTTL, nil, rec),
+		getxattr: newGetXAttrCache(cfg.XAttrTTL, nil),
+		statfs:   newStatfsCache(cfg.StatFsTTL, nil),
+		access:   newAccessCache(cfg.AttrTTL, nil),
+		validity: newValidityTracker(),
+		oracle:   oracle,
+		persist:  p,
+		rec:      rec,
 	}
 	if !cfg.SubscribeEnabled {
 		// Subscribe disabled: freshness is TTL-driven only. Mark the
@@ -310,8 +309,8 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 
 // --- Read path ---
 
-// GetAttrIfChanged is NOT overridden: it forwards to Inner via the embedded
-// PassthroughBackend. It is the mechanism the gating logic in Stat/Lookup/
+// GetAttrIfChanged is NOT overridden: it forwards to Inner unchanged
+// (forward.go). It is the mechanism the gating logic in Stat/Lookup/
 // ListDir/Read drives (via b.Inner.GetAttrIfChanged in revalidate), not a
 // cacheable operation itself, so a bare forward is correct.
 
@@ -705,8 +704,8 @@ func (b *cachedBackend) Access(ctx context.Context, p string, mode uint32) proto
 	return st
 }
 
-// Readlink is NOT overridden: it forwards to Inner via the embedded
-// PassthroughBackend. The link target is content of the link inode, not the
+// Readlink is NOT overridden: it forwards to Inner unchanged
+// (forward.go). The link target is content of the link inode, not the
 // inode's attrs — it's small (PATH_MAX) and rarely re-read, so we don't add a
 // target cache yet.
 
@@ -830,8 +829,8 @@ func (b *cachedBackend) ListXAttr(ctx context.Context, p string) ([]string, prot
 	return names, st
 }
 
-// GetLk/SetLk/SetLkw are NOT overridden: they forward to Inner via the embedded
-// PassthroughBackend. The cache holds no lock state, and forwarding the wrapped
+// GetLk/SetLk/SetLkw are NOT overridden: they forward to Inner unchanged
+// (forward.go). The cache holds no lock state, and forwarding the wrapped
 // *cachedHandle reaches the leaf because Inner's resolveHandle walks
 // FileHandle.Unwrap() (same leaf the old explicit unwrapHandle reached).
 
@@ -914,8 +913,8 @@ func (b *cachedBackend) Release(ctx context.Context, fh backend.FileHandle) prot
 	return b.Inner.Release(ctx, unwrapHandle(fh))
 }
 
-// Flush/Fsync are NOT overridden: they forward to Inner via the embedded
-// PassthroughBackend. The cache has no write buffer of its own to drain (the
+// Flush/Fsync are NOT overridden: they forward to Inner unchanged
+// (forward.go). The cache has no write buffer of its own to drain (the
 // transport owns durability), and forwarding the wrapped *cachedHandle reaches
 // the leaf via Inner's Unwrap-walking resolveHandle.
 
@@ -956,7 +955,7 @@ const (
 	fallocInsertRange   = 0x20
 )
 
-// SetLk/SetLkw: see GetLk — not overridden, forwarded via PassthroughBackend.
+// SetLk/SetLkw: see GetLk — forwarded unchanged (forward.go).
 
 // CopyFileRange passes through, then invalidates the DESTINATION like a
 // Write of the copied range: the data cache for [offOut, offOut+n) and
@@ -974,7 +973,7 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 }
 
 // Lseek is NOT overridden — hole geometry isn't cached, so it forwards to Inner
-// via the embedded PassthroughBackend (wrapped handle reaches the leaf via the
+// unchanged (forward.go; wrapped handle reaches the leaf via the
 // Unwrap-walking resolveHandle).
 
 // FSetAttr (fchmod/ftruncate/... on an open handle) forwards, then drops the

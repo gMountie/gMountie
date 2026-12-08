@@ -37,11 +37,11 @@ import (
 const setAttrIDMask = backend.FATTR_UID | backend.FATTR_GID
 
 // layer is the identity-rewrite decorator over an inner FileSystemBackend. It
-// embeds backend.PassthroughBackend (which holds the Inner backend and forwards every
-// op) and overrides only the identity-bearing ops below.
+// rewrites the identity-bearing ops below; the rest forward unchanged
+// (forward.go).
 type layer struct {
-	backend.PassthroughBackend
-	rw *IDRewriter
+	Inner backend.FileSystemBackend
+	rw    *IDRewriter
 }
 
 // NewLayer wraps inner so attrs flowing up have their uid/gid rewritten
@@ -56,7 +56,7 @@ func NewLayer(inner backend.FileSystemBackend, rw *IDRewriter) backend.FileSyste
 	if rw == nil {
 		return inner
 	}
-	return &layer{PassthroughBackend: backend.PassthroughBackend{Inner: inner}, rw: rw}
+	return &layer{Inner: inner, rw: rw}
 }
 
 // inbound returns a COPY of a with its uid/gid rewritten server→local. It must
@@ -167,10 +167,8 @@ func (l *layer) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.
 
 // All other ops (Access, StatFs, xattr, Open/Read/Write/Release/Flush/Fsync/
 // Allocate, locks, CopyFileRange/Lseek, Rmdir/Unlink/Rename, Readlink, Close)
-// carry no identity-bearing payload and forward unchanged via the embedded
-// backend.PassthroughBackend.
+// carry no identity-bearing payload and forward unchanged (forward.go).
 
-// Compile-time assertion: the layer must satisfy the full backend surface
-// (here via promotion from the embedded PassthroughBackend + the overrides
-// above). A new interface method is caught by backend.TestFileSystemBackendMethodSet.
+// Compile-time assertion: every backend op is written out, so a method added to
+// FileSystemBackend does not compile until this layer handles it.
 var _ backend.FileSystemBackend = (*layer)(nil)
