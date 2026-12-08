@@ -314,14 +314,14 @@ func (r *resolverBoundFS) Access(ctx context.Context, name string, mode uint32, 
 	return st
 }
 
-func (r *resolverBoundFS) Link(ctx context.Context, oldName string, newName string, caller *fuse.Caller) syscall.Errno {
+// Link creates newName as another name of oldName's file, under the
+// principal's credentials (the kernel's protected_hardlinks checks apply to
+// it). Unlike the creating ops there is no dac_override post-create chown: the
+// link names an EXISTING file, and chowning it would take that file away from
+// its owner.
+func (r *resolverBoundFS) Link(ctx context.Context, oldName, newName string, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(id *Identity) {
-		st = r.inner.Link(ctx, oldName, newName, caller)
-		if st == fuse.OK {
-			r.maybeChownNew(ctx, newName, id, caller)
-		}
-	}); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Link(ctx, oldName, newName, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st

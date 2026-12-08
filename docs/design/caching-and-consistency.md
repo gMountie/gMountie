@@ -72,6 +72,20 @@ corresponds to a `fuse.Attr`. Keyed by path string. Entries carry an
 - **Persistence:** yes — gob-encoded `persistedAttr{Attr, Version, ExpiresAt,
   Negative}` in the `attr` bbolt bucket.
 
+**Hard-linked files are not cached.** The cache is keyed by path, and a
+non-directory with more than one link has other names: a write, chmod or
+unlink through one of them would leave this name's entry stale. So an attr
+with `Nlink > 1` (directories aside) is never stored, and such a file's
+`Stat` always reaches the server. The WAL layer writes these files through
+for the same reason (`multiLinked`).
+
+The FUSE adapter keeps one go-fuse inode for every name of a hard-linked
+file, and a node addresses the server by a path. When the inode has several
+names, it checks them against the inode number before use (`resolvedPath`),
+and drops a name another client deleted or renamed something over
+(`KernelNotifier`). Otherwise an op could reach whatever file now holds a
+stale name.
+
 ### 2.2 Directory cache
 
 Caches the `[]io.DirEntry` result of `ListDir`. Keyed by directory path.

@@ -94,12 +94,16 @@ const (
 	// opSymlink creates a symlink (often dangling): its target must read back
 	// through a deferred create, and it is renamed and unlinked like a file.
 	opSymlink
+	// opLink adds a hard link to a file: both names are one file from then on
+	// (writes through either show through both; renaming one onto the other
+	// does nothing).
+	opLink
 	numOpKinds
 )
 
 func (k opKind) String() string {
 	return [...]string{"mkdir", "write", "append", "truncate", "rename-file", "rename-dir", "unlink", "rmdir",
-		"rename-open", "punch", "symlink"}[k]
+		"rename-open", "punch", "symlink", "link"}[k]
 }
 
 // op is one generated operation.
@@ -114,7 +118,7 @@ type op struct {
 
 func (o op) String() string {
 	switch o.kind {
-	case opRenameFile, opRenameDir:
+	case opRenameFile, opRenameDir, opLink:
 		return fmt.Sprintf("%s %s -> %s", o.kind, o.p, o.dst)
 	case opSymlink:
 		return fmt.Sprintf("%s %s (-> %q)", o.kind, o.p, o.dst)
@@ -234,6 +238,13 @@ func gen(r *rand.Rand, m *model) op {
 			if len(entries) > 0 {
 				return op{kind: k, p: entries[r.IntN(len(entries))]}
 			}
+		case opLink:
+			if len(files) == 0 {
+				continue
+			}
+			if dst, ok := freeIn(dirs[r.IntN(len(dirs))]); ok {
+				return op{kind: k, p: files[r.IntN(len(files))], dst: dst}
+			}
 		case opSymlink:
 			if p, ok := freeIn(dirs[r.IntN(len(dirs))]); ok {
 				targets := []string{"../" + names[r.IntN(len(names))], names[r.IntN(len(names))] + "/x", "/abs/" + names[r.IntN(len(names))]}
@@ -297,6 +308,8 @@ func exec(root string, o op) error {
 		return os.Remove(abs(o.p))
 	case opSymlink:
 		return os.Symlink(o.dst, abs(o.p))
+	case opLink:
+		return os.Link(abs(o.p), abs(o.dst))
 	case opRenameOpen:
 		f, err := os.OpenFile(abs(o.p), os.O_WRONLY|os.O_APPEND, 0)
 		if err != nil {
@@ -335,6 +348,12 @@ func (m *model) apply(o op) {
 	case opMkdir:
 		m.m[o.p] = &node{dir: true}
 	case opWrite:
+		if n := m.m[o.p]; n != nil {
+			// O_TRUNC rewrites the existing file in place: every hard-link
+			// name of it sees the new contents.
+			n.data = append([]byte(nil), o.data...)
+			return
+		}
 		m.m[o.p] = &node{data: append([]byte(nil), o.data...)}
 	case opAppend:
 		n := m.m[o.p]
@@ -347,8 +366,13 @@ func (m *model) apply(o op) {
 			n.data = append(n.data, make([]byte, o.size-int64(len(n.data)))...)
 		}
 	case opRenameFile:
+		if m.m[o.dst] == m.m[o.p] {
+			return // two names of one file: rename(2) does nothing
+		}
 		m.m[o.dst] = m.m[o.p]
 		delete(m.m, o.p)
+	case opLink:
+		m.m[o.dst] = m.m[o.p]
 	case opRenameDir:
 		moved := map[string]*node{}
 		for p, n := range m.m {

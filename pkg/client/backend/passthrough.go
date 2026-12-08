@@ -122,6 +122,10 @@ func (p *PassthroughBackend) Readlink(ctx context.Context, path string) (string,
 func (p *PassthroughBackend) Symlink(ctx context.Context, target, linkPath string) (*Attr, proto.FsError) {
 	return p.Inner.Symlink(ctx, target, linkPath)
 }
+
+func (p *PassthroughBackend) Link(ctx context.Context, oldPath, newPath string) (*Attr, proto.FsError) {
+	return p.Inner.Link(ctx, oldPath, newPath)
+}
 func (p *PassthroughBackend) SetAttr(ctx context.Context, path string, in SetAttrIn) (*Attr, proto.FsError) {
 	return p.Inner.SetAttr(ctx, path, in)
 }

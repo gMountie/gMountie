@@ -54,6 +54,14 @@ func (l *layer) Symlink(ctx context.Context, target, linkPath string) (*backend.
 	return l.inner.Symlink(ctx, target, linkPath)
 }
 
+// Link records both names: the new one is created, and the existing file's
+// link count changes.
+func (l *layer) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	l.mgr.Record(oldPath)
+	l.mgr.Record(newPath)
+	return l.inner.Link(ctx, oldPath, newPath)
+}
+
 func (l *layer) Unlink(ctx context.Context, path string) proto.FsError {
 	l.mgr.Record(path)
 	return l.inner.Unlink(ctx, path)

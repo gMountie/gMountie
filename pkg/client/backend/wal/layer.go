@@ -700,8 +700,9 @@ func (l *Layer) settle(ctx context.Context, path string) proto.FsError {
 // multiLinked reports whether path names a pre-existing server file with more
 // than one hard link. Its pending state would be keyed by this one name, so a
 // read through another name would miss it (#267): mutations of such files are
-// never deferred. Overlay-created files have a single name (the client cannot
-// create hard links), and directories' link counts don't name other paths.
+// never deferred. Overlay-created files have a single name (Link refuses a
+// file with pending state, so a linked file is always a server file), and
+// directories' link counts don't name other paths.
 func (l *Layer) multiLinked(ctx context.Context, path string) bool {
 	if !l.mgr.IsDelegated(path) {
 		return false // not deferrable anyway: skip the stat
@@ -1160,6 +1161,27 @@ func (l *Layer) changesOwner(ctx context.Context, path string, in backend.SetAtt
 	}
 	return (in.Valid&backend.FATTR_UID != 0 && in.Uid != cur.Uid) ||
 		(in.Valid&backend.FATTR_GID != 0 && in.Gid != cur.Gid)
+}
+
+// Link is never deferred (deferred state is keyed by path, and a hard link
+// gives a file a second name), and it never forces a flush either. When
+// neither name nor any of their ancestors has pending state, the server
+// already has the tree the link needs and it goes straight through.
+// Otherwise it is refused with EXDEV, the "can't hard-link here, copy
+// instead" answer: flushing first would make every link a full WAL drain, and
+// git — which publishes every object with link(tmp, final) and falls back to
+// rename(2) — went from 5 to 1472 RPCs on a clone+commit. Callers fall back
+// (git renames, cp -l/rsync/pnpm copy); `ln` of a just-written file works once
+// its writes are flushed (fsync, close-to-open, or the flush window).
+// A linked file has more than one link on the server, so multiLinked writes
+// its later mutations through.
+func (l *Layer) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	for _, p := range []string{oldPath, newPath} {
+		if l.coord.Has(p) || l.coord.HasAncestor(p) {
+			return nil, proto.FsError_FS_EXDEV
+		}
+	}
+	return l.Inner.Link(ctx, oldPath, newPath)
 }
 
 // Symlink records a pending symlink create for delegated paths. Falls back to

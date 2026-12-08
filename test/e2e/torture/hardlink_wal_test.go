@@ -3,6 +3,7 @@ package torture
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 
@@ -46,4 +47,54 @@ func (s *TortureSuite) TestWALHardlinkReadYourOwnWrites() {
 	sb, err := os.ReadFile(filepath.Join(e.src, "h2"))
 	s.Require().NoError(err)
 	s.Equal("two", string(sb), "server after flush")
+}
+
+// TestWALHardlinkThroughTheMount: with write caching on, `ln` of a file whose
+// writes are still pending is refused with EXDEV (so git and friends fall
+// back to rename/copy instead of draining the WAL on every link); once the
+// writes are flushed the link goes through, both names are one file, and a
+// later write through either name shows through the other.
+func (s *TortureSuite) TestWALHardlinkThroughTheMount() {
+	e := s.newEnv(serverconfig.DelegationPolicyExclusive)
+	m := e.first.root
+	s.deferredDir(e)
+	s.Require().NoError(os.Mkdir(filepath.Join(m, "d"), 0o755))
+	a, b := filepath.Join(m, "a"), filepath.Join(m, "d", "b")
+	s.Require().NoError(os.WriteFile(a, []byte("pending"), 0o644))
+
+	s.Require().ErrorIs(os.Link(a, b), syscall.EXDEV, "a pending file is not linked")
+	_, err := os.Lstat(b)
+	s.Require().ErrorIs(err, os.ErrNotExist)
+
+	f, err := os.Open(a)
+	s.Require().NoError(err)
+	s.Require().NoError(f.Sync(), "flush the pending writes")
+	s.Require().NoError(f.Close())
+
+	s.Require().NoError(os.Link(a, b), "ln once nothing pending is involved")
+	got, err := os.ReadFile(b)
+	s.Require().NoError(err)
+	s.Equal("pending", string(got))
+
+	s.Require().NoError(os.WriteFile(b, []byte("via b"), 0o644))
+	got, err = os.ReadFile(a)
+	s.Require().NoError(err)
+	s.Equal("via b", string(got), "a write through b is read through a")
+	sa, err := os.Stat(a)
+	s.Require().NoError(err)
+	sb, err := os.Stat(b)
+	s.Require().NoError(err)
+	s.Equal(int64(len("via b")), sa.Size(), "a's size reflects the write through b")
+	s.Equal(uint64(2), sa.Sys().(*syscall.Stat_t).Nlink)
+	s.Equal(sa.Sys().(*syscall.Stat_t).Ino, sb.Sys().(*syscall.Stat_t).Ino)
+
+	s.Require().NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
+	var srvA, srvB unix.Stat_t
+	s.Require().NoError(unix.Stat(filepath.Join(e.src, "a"), &srvA))
+	s.Require().NoError(unix.Stat(filepath.Join(e.src, "d", "b"), &srvB))
+	s.Equal(srvA.Ino, srvB.Ino, "one file on the server")
+	s.Equal(uint64(2), srvA.Nlink)
+	content, err := os.ReadFile(filepath.Join(e.src, "a"))
+	s.Require().NoError(err)
+	s.Equal("via b", string(content))
 }

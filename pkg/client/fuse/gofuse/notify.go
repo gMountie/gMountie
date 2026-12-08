@@ -31,9 +31,12 @@ func KernelNotifier(root fs.InodeEmbedder) backend.RemoteChangeListener {
 			invalidate(root, c.Path, true)
 		case backend.RemoteDeleted:
 			invalidate(root, c.Path, false)
+			forget(root, c.Path)
 		case backend.RemoteRenamed:
 			invalidate(root, c.Path, false)
 			invalidate(root, c.NewPath, false)
+			forget(root, c.Path)
+			forget(root, c.NewPath) // a rename over it replaced what it named
 		}
 	}
 }
@@ -59,6 +62,33 @@ func invalidate(root fs.InodeEmbedder, p string, content bool) {
 	}
 	if errno := parent.NotifyEntry(name); errno != 0 {
 		log.Log.Debug("kernel entry invalidation failed", zap.String("path", p), zap.Error(errno))
+	}
+}
+
+// forget drops the name p from a hard-linked inode once the server says p was
+// deleted or renamed over. Invalidating the kernel dentry is not enough for a
+// hard-linked file: its one inode lists every name it was seen under, a node
+// addresses the server by the first of them (livePath), and a name that
+// another client deleted or renamed something over would route this client's
+// ops on the file to whatever now holds that name.
+//
+// Only inodes with more than one name are touched. Events arrive
+// asynchronously, so p may already have been looked up again and point at
+// the right inode; removing that name from an inode's ONLY name would orphan
+// it, while a hard-linked inode keeps its other names (and the next lookup
+// adds p back).
+func forget(root fs.InodeEmbedder, p string) {
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return
+	}
+	dir, name := path.Split(p)
+	parent := walk(root.EmbeddedInode(), strings.Trim(dir, "/"))
+	if parent == nil {
+		return
+	}
+	if child := parent.GetChild(name); child != nil && len(child.Parents()) > 1 {
+		parent.RmChild(name)
 	}
 }
 

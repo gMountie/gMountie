@@ -57,6 +57,9 @@ type node struct {
 	data []byte
 	// target is the link target for symlinks (stored verbatim).
 	target string
+	// names is how many directory entries name this non-directory node
+	// (hard links); 0 means 1.
+	names uint32
 	// children maps child name -> node for directories.
 	children map[string]*node
 
@@ -68,10 +71,10 @@ func (n *node) isDir() bool  { return n.mode&syscall.S_IFMT == modeDir }
 func (n *node) isLink() bool { return n.mode&syscall.S_IFMT == modeLink }
 
 // nlink computes the link count: dirs report 2 + subdir count (. + .. +
-// each child's ..), everything else reports 1. Good enough for the contract.
+// each child's ..), everything else its number of names (hard links).
 func (n *node) nlink() uint32 {
 	if !n.isDir() {
-		return 1
+		return max(n.names, 1)
 	}
 	nl := uint32(2)
 	for _, c := range n.children {
@@ -626,6 +629,41 @@ func (fs *memFS) Rmdir(_ context.Context, path string) proto.FsError {
 	return proto.FsError_FS_OK
 }
 
+// Link adds newPath as another name of the non-directory at oldPath.
+func (fs *memFS) Link(_ context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	target, st := fs.lookup(oldPath)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	if target.isDir() {
+		return nil, proto.FsError_FS_EPERM // link(2): directories can't be linked
+	}
+	parent, base, st := fs.parentOf(newPath)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	if _, ok := parent.children[base]; ok {
+		return nil, proto.FsError_FS_EEXIST
+	}
+	parent.children[base] = target
+	target.names = target.nlink() + 1
+	target.ctime = time.Now()
+	target.version++
+	parent.touch()
+	return target.attr(), proto.FsError_FS_OK
+}
+
+// dropName records that one directory entry naming n went away.
+func (n *node) dropName() {
+	if !n.isDir() && n.names > 1 {
+		n.names--
+		n.ctime = time.Now()
+		n.version++
+	}
+}
+
 func (fs *memFS) Unlink(_ context.Context, path string) proto.FsError {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -641,6 +679,7 @@ func (fs *memFS) Unlink(_ context.Context, path string) proto.FsError {
 		return proto.FsError_FS_EISDIR
 	}
 	delete(parent.children, base)
+	child.dropName()
 	parent.touch()
 	return proto.FsError_FS_OK
 }
@@ -664,6 +703,9 @@ func (fs *memFS) Rename(_ context.Context, oldPath, newPath string, flags uint32
 		return st
 	}
 	existing, exists := newParent.children[newBase]
+	if exists && existing == moving {
+		return proto.FsError_FS_OK // two names of one file: rename(2) does nothing
+	}
 	switch {
 	case flags == backend.RenameNoReplace && exists:
 		return proto.FsError_FS_EEXIST
@@ -687,6 +729,9 @@ func (fs *memFS) Rename(_ context.Context, oldPath, newPath string, flags uint32
 		}
 	}
 	delete(oldParent.children, oldBase)
+	if exists {
+		existing.dropName()
+	}
 	newParent.children[newBase] = moving
 	moving.ctime = time.Now()
 	moving.version++

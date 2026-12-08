@@ -2801,6 +2801,160 @@ func (x *SymlinkReply) GetGrant() *DelegationGrant {
 	return nil
 }
 
+// LinkRequest creates a hard link: new_path becomes another name of the file
+// at old_path (link(2)). Directories can't be linked.
+type LinkRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Volume        string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
+	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller" json:"caller,omitempty"`
+	OldPath       string                 `protobuf:"bytes,3,opt,name=old_path,json=oldPath" json:"old_path,omitempty"` // the existing file
+	NewPath       string                 `protobuf:"bytes,4,opt,name=new_path,json=newPath" json:"new_path,omitempty"` // the new name; must not exist
+	RequestId     string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId" json:"request_id,omitempty"`
+	SessionId     string                 `protobuf:"bytes,6,opt,name=session_id,json=sessionId" json:"session_id,omitempty"`
+	Delegation    *DelegationRequest     `protobuf:"bytes,7,opt,name=delegation" json:"delegation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkRequest) Reset() {
+	*x = LinkRequest{}
+	mi := &file_api_proto_fs_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkRequest) ProtoMessage() {}
+
+func (x *LinkRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fs_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkRequest.ProtoReflect.Descriptor instead.
+func (*LinkRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *LinkRequest) GetVolume() string {
+	if x != nil {
+		return x.Volume
+	}
+	return ""
+}
+
+func (x *LinkRequest) GetCaller() *Caller {
+	if x != nil {
+		return x.Caller
+	}
+	return nil
+}
+
+func (x *LinkRequest) GetOldPath() string {
+	if x != nil {
+		return x.OldPath
+	}
+	return ""
+}
+
+func (x *LinkRequest) GetNewPath() string {
+	if x != nil {
+		return x.NewPath
+	}
+	return ""
+}
+
+func (x *LinkRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *LinkRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *LinkRequest) GetDelegation() *DelegationRequest {
+	if x != nil {
+		return x.Delegation
+	}
+	return nil
+}
+
+type LinkReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        FsError                `protobuf:"varint,1,opt,name=status,enum=gmountie.FsError" json:"status,omitempty"`
+	Attributes    *Attr                  `protobuf:"bytes,2,opt,name=attributes" json:"attributes,omitempty"` // the file's attrs after the link (nlink raised); fills EntryOut
+	Grant         *DelegationGrant       `protobuf:"bytes,3,opt,name=grant" json:"grant,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkReply) Reset() {
+	*x = LinkReply{}
+	mi := &file_api_proto_fs_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkReply) ProtoMessage() {}
+
+func (x *LinkReply) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fs_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkReply.ProtoReflect.Descriptor instead.
+func (*LinkReply) Descriptor() ([]byte, []int) {
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *LinkReply) GetStatus() FsError {
+	if x != nil {
+		return x.Status
+	}
+	return FsError_FS_OK
+}
+
+func (x *LinkReply) GetAttributes() *Attr {
+	if x != nil {
+		return x.Attributes
+	}
+	return nil
+}
+
+func (x *LinkReply) GetGrant() *DelegationGrant {
+	if x != nil {
+		return x.Grant
+	}
+	return nil
+}
+
 type GetXAttrRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Volume        string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
@@ -2813,7 +2967,7 @@ type GetXAttrRequest struct {
 
 func (x *GetXAttrRequest) Reset() {
 	*x = GetXAttrRequest{}
-	mi := &file_api_proto_fs_proto_msgTypes[38]
+	mi := &file_api_proto_fs_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2825,7 +2979,7 @@ func (x *GetXAttrRequest) String() string {
 func (*GetXAttrRequest) ProtoMessage() {}
 
 func (x *GetXAttrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[38]
+	mi := &file_api_proto_fs_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2838,7 +2992,7 @@ func (x *GetXAttrRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetXAttrRequest.ProtoReflect.Descriptor instead.
 func (*GetXAttrRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{38}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *GetXAttrRequest) GetVolume() string {
@@ -2879,7 +3033,7 @@ type GetXAttrReply struct {
 
 func (x *GetXAttrReply) Reset() {
 	*x = GetXAttrReply{}
-	mi := &file_api_proto_fs_proto_msgTypes[39]
+	mi := &file_api_proto_fs_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2891,7 +3045,7 @@ func (x *GetXAttrReply) String() string {
 func (*GetXAttrReply) ProtoMessage() {}
 
 func (x *GetXAttrReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[39]
+	mi := &file_api_proto_fs_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2904,7 +3058,7 @@ func (x *GetXAttrReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetXAttrReply.ProtoReflect.Descriptor instead.
 func (*GetXAttrReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{39}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *GetXAttrReply) GetData() []byte {
@@ -2938,7 +3092,7 @@ type SetXAttrRequest struct {
 
 func (x *SetXAttrRequest) Reset() {
 	*x = SetXAttrRequest{}
-	mi := &file_api_proto_fs_proto_msgTypes[40]
+	mi := &file_api_proto_fs_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2950,7 +3104,7 @@ func (x *SetXAttrRequest) String() string {
 func (*SetXAttrRequest) ProtoMessage() {}
 
 func (x *SetXAttrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[40]
+	mi := &file_api_proto_fs_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2963,7 +3117,7 @@ func (x *SetXAttrRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetXAttrRequest.ProtoReflect.Descriptor instead.
 func (*SetXAttrRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{40}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SetXAttrRequest) GetVolume() string {
@@ -3039,7 +3193,7 @@ type SetXAttrReply struct {
 
 func (x *SetXAttrReply) Reset() {
 	*x = SetXAttrReply{}
-	mi := &file_api_proto_fs_proto_msgTypes[41]
+	mi := &file_api_proto_fs_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3051,7 +3205,7 @@ func (x *SetXAttrReply) String() string {
 func (*SetXAttrReply) ProtoMessage() {}
 
 func (x *SetXAttrReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[41]
+	mi := &file_api_proto_fs_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3064,7 +3218,7 @@ func (x *SetXAttrReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetXAttrReply.ProtoReflect.Descriptor instead.
 func (*SetXAttrReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{41}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *SetXAttrReply) GetStatus() FsError {
@@ -3096,7 +3250,7 @@ type RemoveXAttrRequest struct {
 
 func (x *RemoveXAttrRequest) Reset() {
 	*x = RemoveXAttrRequest{}
-	mi := &file_api_proto_fs_proto_msgTypes[42]
+	mi := &file_api_proto_fs_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3108,7 +3262,7 @@ func (x *RemoveXAttrRequest) String() string {
 func (*RemoveXAttrRequest) ProtoMessage() {}
 
 func (x *RemoveXAttrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[42]
+	mi := &file_api_proto_fs_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3121,7 +3275,7 @@ func (x *RemoveXAttrRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveXAttrRequest.ProtoReflect.Descriptor instead.
 func (*RemoveXAttrRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{42}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *RemoveXAttrRequest) GetVolume() string {
@@ -3183,7 +3337,7 @@ type RemoveXAttrReply struct {
 
 func (x *RemoveXAttrReply) Reset() {
 	*x = RemoveXAttrReply{}
-	mi := &file_api_proto_fs_proto_msgTypes[43]
+	mi := &file_api_proto_fs_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3195,7 +3349,7 @@ func (x *RemoveXAttrReply) String() string {
 func (*RemoveXAttrReply) ProtoMessage() {}
 
 func (x *RemoveXAttrReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[43]
+	mi := &file_api_proto_fs_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3208,7 +3362,7 @@ func (x *RemoveXAttrReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveXAttrReply.ProtoReflect.Descriptor instead.
 func (*RemoveXAttrReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{43}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *RemoveXAttrReply) GetStatus() FsError {
@@ -3236,7 +3390,7 @@ type ListXAttrRequest struct {
 
 func (x *ListXAttrRequest) Reset() {
 	*x = ListXAttrRequest{}
-	mi := &file_api_proto_fs_proto_msgTypes[44]
+	mi := &file_api_proto_fs_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3248,7 +3402,7 @@ func (x *ListXAttrRequest) String() string {
 func (*ListXAttrRequest) ProtoMessage() {}
 
 func (x *ListXAttrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[44]
+	mi := &file_api_proto_fs_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3261,7 +3415,7 @@ func (x *ListXAttrRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListXAttrRequest.ProtoReflect.Descriptor instead.
 func (*ListXAttrRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{44}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ListXAttrRequest) GetVolume() string {
@@ -3295,7 +3449,7 @@ type ListXAttrReply struct {
 
 func (x *ListXAttrReply) Reset() {
 	*x = ListXAttrReply{}
-	mi := &file_api_proto_fs_proto_msgTypes[45]
+	mi := &file_api_proto_fs_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3307,7 +3461,7 @@ func (x *ListXAttrReply) String() string {
 func (*ListXAttrReply) ProtoMessage() {}
 
 func (x *ListXAttrReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[45]
+	mi := &file_api_proto_fs_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3320,7 +3474,7 @@ func (x *ListXAttrReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListXAttrReply.ProtoReflect.Descriptor instead.
 func (*ListXAttrReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{45}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ListXAttrReply) GetAttributes() []string {
@@ -3356,7 +3510,7 @@ type CreateRequest struct {
 
 func (x *CreateRequest) Reset() {
 	*x = CreateRequest{}
-	mi := &file_api_proto_fs_proto_msgTypes[46]
+	mi := &file_api_proto_fs_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3368,7 +3522,7 @@ func (x *CreateRequest) String() string {
 func (*CreateRequest) ProtoMessage() {}
 
 func (x *CreateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[46]
+	mi := &file_api_proto_fs_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3381,7 +3535,7 @@ func (x *CreateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRequest.ProtoReflect.Descriptor instead.
 func (*CreateRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{46}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *CreateRequest) GetVolume() string {
@@ -3456,7 +3610,7 @@ type WriteOp struct {
 
 func (x *WriteOp) Reset() {
 	*x = WriteOp{}
-	mi := &file_api_proto_fs_proto_msgTypes[47]
+	mi := &file_api_proto_fs_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3468,7 +3622,7 @@ func (x *WriteOp) String() string {
 func (*WriteOp) ProtoMessage() {}
 
 func (x *WriteOp) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[47]
+	mi := &file_api_proto_fs_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3481,7 +3635,7 @@ func (x *WriteOp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteOp.ProtoReflect.Descriptor instead.
 func (*WriteOp) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{47}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *WriteOp) GetVolume() string {
@@ -3541,7 +3695,7 @@ type ReleaseOp struct {
 
 func (x *ReleaseOp) Reset() {
 	*x = ReleaseOp{}
-	mi := &file_api_proto_fs_proto_msgTypes[48]
+	mi := &file_api_proto_fs_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3553,7 +3707,7 @@ func (x *ReleaseOp) String() string {
 func (*ReleaseOp) ProtoMessage() {}
 
 func (x *ReleaseOp) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[48]
+	mi := &file_api_proto_fs_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3566,7 +3720,7 @@ func (x *ReleaseOp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseOp.ProtoReflect.Descriptor instead.
 func (*ReleaseOp) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{48}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ReleaseOp) GetVolume() string {
@@ -3632,7 +3786,7 @@ type WalOp struct {
 
 func (x *WalOp) Reset() {
 	*x = WalOp{}
-	mi := &file_api_proto_fs_proto_msgTypes[49]
+	mi := &file_api_proto_fs_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3644,7 +3798,7 @@ func (x *WalOp) String() string {
 func (*WalOp) ProtoMessage() {}
 
 func (x *WalOp) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[49]
+	mi := &file_api_proto_fs_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3657,7 +3811,7 @@ func (x *WalOp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WalOp.ProtoReflect.Descriptor instead.
 func (*WalOp) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{49}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *WalOp) GetOp() isWalOp_Op {
@@ -3871,7 +4025,7 @@ type ApplyAck struct {
 
 func (x *ApplyAck) Reset() {
 	*x = ApplyAck{}
-	mi := &file_api_proto_fs_proto_msgTypes[50]
+	mi := &file_api_proto_fs_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3883,7 +4037,7 @@ func (x *ApplyAck) String() string {
 func (*ApplyAck) ProtoMessage() {}
 
 func (x *ApplyAck) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fs_proto_msgTypes[50]
+	mi := &file_api_proto_fs_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3896,7 +4050,7 @@ func (x *ApplyAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyAck.ProtoReflect.Descriptor instead.
 func (*ApplyAck) Descriptor() ([]byte, []int) {
-	return file_api_proto_fs_proto_rawDescGZIP(), []int{50}
+	return file_api_proto_fs_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *ApplyAck) GetWatermark() uint64 {
@@ -4172,6 +4326,24 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\n" +
 	"attributes\x18\x02 \x01(\v2\x0e.gmountie.AttrR\n" +
 	"attributes\x12/\n" +
+	"\x05grant\x18\x03 \x01(\v2\x19.gmountie.DelegationGrantR\x05grant\"\x80\x02\n" +
+	"\vLinkRequest\x12\x16\n" +
+	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
+	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x19\n" +
+	"\bold_path\x18\x03 \x01(\tR\aoldPath\x12\x19\n" +
+	"\bnew_path\x18\x04 \x01(\tR\anewPath\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x06 \x01(\tR\tsessionId\x12;\n" +
+	"\n" +
+	"delegation\x18\a \x01(\v2\x1b.gmountie.DelegationRequestR\n" +
+	"delegation\"\x97\x01\n" +
+	"\tLinkReply\x12)\n" +
+	"\x06status\x18\x01 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12.\n" +
+	"\n" +
+	"attributes\x18\x02 \x01(\v2\x0e.gmountie.AttrR\n" +
+	"attributes\x12/\n" +
 	"\x05grant\x18\x03 \x01(\v2\x19.gmountie.DelegationGrantR\x05grant\"\x85\x01\n" +
 	"\x0fGetXAttrRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
@@ -4270,7 +4442,7 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\twatermark\x18\x01 \x01(\x04R\twatermark\x12\x1d\n" +
 	"\n" +
 	"failed_seq\x18\x02 \x01(\x04R\tfailedSeq\x12'\n" +
-	"\x05fserr\x18\x03 \x01(\x0e2\x11.gmountie.FsErrorR\x05fserr2\xc5\n" +
+	"\x05fserr\x18\x03 \x01(\x0e2\x11.gmountie.FsErrorR\x05fserr2\xf9\n" +
 	"\n" +
 	"\x05RpcFs\x12;\n" +
 	"\aGetAttr\x12\x18.gmountie.GetAttrRequest\x1a\x16.gmountie.GetAttrReply\x128\n" +
@@ -4282,7 +4454,8 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\x06Rename\x12\x17.gmountie.RenameRequest\x1a\x15.gmountie.RenameReply\x12>\n" +
 	"\bReadlink\x12\x19.gmountie.ReadlinkRequest\x1a\x17.gmountie.ReadlinkReply\x12A\n" +
 	"\tFsyncPath\x12\x1a.gmountie.FsyncPathRequest\x1a\x18.gmountie.FsyncPathReply\x12;\n" +
-	"\aSymlink\x12\x18.gmountie.SymlinkRequest\x1a\x16.gmountie.SymlinkReply\x12>\n" +
+	"\aSymlink\x12\x18.gmountie.SymlinkRequest\x1a\x16.gmountie.SymlinkReply\x122\n" +
+	"\x04Link\x12\x15.gmountie.LinkRequest\x1a\x13.gmountie.LinkReply\x12>\n" +
 	"\bGetXAttr\x12\x19.gmountie.GetXAttrRequest\x1a\x17.gmountie.GetXAttrReply\x12>\n" +
 	"\bSetXAttr\x12\x19.gmountie.SetXAttrRequest\x1a\x17.gmountie.SetXAttrReply\x12G\n" +
 	"\vRemoveXAttr\x12\x1c.gmountie.RemoveXAttrRequest\x1a\x1a.gmountie.RemoveXAttrReply\x12A\n" +
@@ -4308,7 +4481,7 @@ func file_api_proto_fs_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_fs_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_proto_fs_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_api_proto_fs_proto_msgTypes = make([]protoimpl.MessageInfo, 53)
 var file_api_proto_fs_proto_goTypes = []any{
 	(SubscribeEvent_Kind)(0),          // 0: gmountie.SubscribeEvent.Kind
 	(*DirEntry)(nil),                  // 1: gmountie.DirEntry
@@ -4349,150 +4522,159 @@ var file_api_proto_fs_proto_goTypes = []any{
 	(*RenameReply)(nil),               // 36: gmountie.RenameReply
 	(*SymlinkRequest)(nil),            // 37: gmountie.SymlinkRequest
 	(*SymlinkReply)(nil),              // 38: gmountie.SymlinkReply
-	(*GetXAttrRequest)(nil),           // 39: gmountie.GetXAttrRequest
-	(*GetXAttrReply)(nil),             // 40: gmountie.GetXAttrReply
-	(*SetXAttrRequest)(nil),           // 41: gmountie.SetXAttrRequest
-	(*SetXAttrReply)(nil),             // 42: gmountie.SetXAttrReply
-	(*RemoveXAttrRequest)(nil),        // 43: gmountie.RemoveXAttrRequest
-	(*RemoveXAttrReply)(nil),          // 44: gmountie.RemoveXAttrReply
-	(*ListXAttrRequest)(nil),          // 45: gmountie.ListXAttrRequest
-	(*ListXAttrReply)(nil),            // 46: gmountie.ListXAttrReply
-	(*CreateRequest)(nil),             // 47: gmountie.CreateRequest
-	(*WriteOp)(nil),                   // 48: gmountie.WriteOp
-	(*ReleaseOp)(nil),                 // 49: gmountie.ReleaseOp
-	(*WalOp)(nil),                     // 50: gmountie.WalOp
-	(*ApplyAck)(nil),                  // 51: gmountie.ApplyAck
-	(FsError)(0),                      // 52: gmountie.FsError
-	(*Owner)(nil),                     // 53: gmountie.Owner
-	(*Caller)(nil),                    // 54: gmountie.Caller
-	(XAttrCreateMode)(0),              // 55: gmountie.XAttrCreateMode
+	(*LinkRequest)(nil),               // 39: gmountie.LinkRequest
+	(*LinkReply)(nil),                 // 40: gmountie.LinkReply
+	(*GetXAttrRequest)(nil),           // 41: gmountie.GetXAttrRequest
+	(*GetXAttrReply)(nil),             // 42: gmountie.GetXAttrReply
+	(*SetXAttrRequest)(nil),           // 43: gmountie.SetXAttrRequest
+	(*SetXAttrReply)(nil),             // 44: gmountie.SetXAttrReply
+	(*RemoveXAttrRequest)(nil),        // 45: gmountie.RemoveXAttrRequest
+	(*RemoveXAttrReply)(nil),          // 46: gmountie.RemoveXAttrReply
+	(*ListXAttrRequest)(nil),          // 47: gmountie.ListXAttrRequest
+	(*ListXAttrReply)(nil),            // 48: gmountie.ListXAttrReply
+	(*CreateRequest)(nil),             // 49: gmountie.CreateRequest
+	(*WriteOp)(nil),                   // 50: gmountie.WriteOp
+	(*ReleaseOp)(nil),                 // 51: gmountie.ReleaseOp
+	(*WalOp)(nil),                     // 52: gmountie.WalOp
+	(*ApplyAck)(nil),                  // 53: gmountie.ApplyAck
+	(FsError)(0),                      // 54: gmountie.FsError
+	(*Owner)(nil),                     // 55: gmountie.Owner
+	(*Caller)(nil),                    // 56: gmountie.Caller
+	(XAttrCreateMode)(0),              // 57: gmountie.XAttrCreateMode
 }
 var file_api_proto_fs_proto_depIdxs = []int32{
-	52, // 0: gmountie.RecallAck.fserr:type_name -> gmountie.FsError
-	53, // 1: gmountie.Attr.owner:type_name -> gmountie.Owner
-	54, // 2: gmountie.GetAttrRequest.caller:type_name -> gmountie.Caller
-	9,  // 3: gmountie.GetAttrReply.attributes:type_name -> gmountie.Attr
-	52, // 4: gmountie.GetAttrReply.status:type_name -> gmountie.FsError
-	54, // 5: gmountie.GetAttrIfChangedRequest.caller:type_name -> gmountie.Caller
-	9,  // 6: gmountie.GetAttrIfChangedReply.attrs:type_name -> gmountie.Attr
-	54, // 7: gmountie.SubscribeRequest.caller:type_name -> gmountie.Caller
-	0,  // 8: gmountie.SubscribeEvent.kind:type_name -> gmountie.SubscribeEvent.Kind
-	54, // 9: gmountie.UnlinkRequest.caller:type_name -> gmountie.Caller
-	2,  // 10: gmountie.UnlinkRequest.delegation:type_name -> gmountie.DelegationRequest
-	52, // 11: gmountie.UnlinkReply.status:type_name -> gmountie.FsError
-	3,  // 12: gmountie.UnlinkReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 13: gmountie.AccessRequest.caller:type_name -> gmountie.Caller
-	52, // 14: gmountie.AccessReply.status:type_name -> gmountie.FsError
-	54, // 15: gmountie.FsyncPathRequest.caller:type_name -> gmountie.Caller
-	52, // 16: gmountie.FsyncPathReply.status:type_name -> gmountie.FsError
-	54, // 17: gmountie.ReadlinkRequest.caller:type_name -> gmountie.Caller
-	52, // 18: gmountie.ReadlinkReply.status:type_name -> gmountie.FsError
-	54, // 19: gmountie.SetAttrRequest.caller:type_name -> gmountie.Caller
-	8,  // 20: gmountie.SetAttrRequest.atime:type_name -> gmountie.FileTime
-	8,  // 21: gmountie.SetAttrRequest.mtime:type_name -> gmountie.FileTime
-	2,  // 22: gmountie.SetAttrRequest.delegation:type_name -> gmountie.DelegationRequest
-	9,  // 23: gmountie.SetAttrReply.attributes:type_name -> gmountie.Attr
-	52, // 24: gmountie.SetAttrReply.status:type_name -> gmountie.FsError
-	3,  // 25: gmountie.SetAttrReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 26: gmountie.ReadDirRequest.caller:type_name -> gmountie.Caller
-	1,  // 27: gmountie.DirEntryPlus.entry:type_name -> gmountie.DirEntry
-	9,  // 28: gmountie.DirEntryPlus.attributes:type_name -> gmountie.Attr
-	29, // 29: gmountie.ReadDirBatch.entries:type_name -> gmountie.DirEntryPlus
-	52, // 30: gmountie.ReadDirBatch.status:type_name -> gmountie.FsError
-	54, // 31: gmountie.MkdirRequest.caller:type_name -> gmountie.Caller
-	2,  // 32: gmountie.MkdirRequest.delegation:type_name -> gmountie.DelegationRequest
-	52, // 33: gmountie.MkdirReply.status:type_name -> gmountie.FsError
-	9,  // 34: gmountie.MkdirReply.attributes:type_name -> gmountie.Attr
-	3,  // 35: gmountie.MkdirReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 36: gmountie.RmdirRequest.caller:type_name -> gmountie.Caller
-	2,  // 37: gmountie.RmdirRequest.delegation:type_name -> gmountie.DelegationRequest
-	52, // 38: gmountie.RmdirReply.status:type_name -> gmountie.FsError
-	3,  // 39: gmountie.RmdirReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 40: gmountie.RenameRequest.caller:type_name -> gmountie.Caller
-	2,  // 41: gmountie.RenameRequest.delegation:type_name -> gmountie.DelegationRequest
-	52, // 42: gmountie.RenameReply.status:type_name -> gmountie.FsError
-	3,  // 43: gmountie.RenameReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 44: gmountie.SymlinkRequest.caller:type_name -> gmountie.Caller
-	2,  // 45: gmountie.SymlinkRequest.delegation:type_name -> gmountie.DelegationRequest
-	52, // 46: gmountie.SymlinkReply.status:type_name -> gmountie.FsError
-	9,  // 47: gmountie.SymlinkReply.attributes:type_name -> gmountie.Attr
-	3,  // 48: gmountie.SymlinkReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 49: gmountie.GetXAttrRequest.caller:type_name -> gmountie.Caller
-	52, // 50: gmountie.GetXAttrReply.status:type_name -> gmountie.FsError
-	54, // 51: gmountie.SetXAttrRequest.caller:type_name -> gmountie.Caller
-	55, // 52: gmountie.SetXAttrRequest.flags:type_name -> gmountie.XAttrCreateMode
-	2,  // 53: gmountie.SetXAttrRequest.delegation:type_name -> gmountie.DelegationRequest
-	52, // 54: gmountie.SetXAttrReply.status:type_name -> gmountie.FsError
-	3,  // 55: gmountie.SetXAttrReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 56: gmountie.RemoveXAttrRequest.caller:type_name -> gmountie.Caller
-	2,  // 57: gmountie.RemoveXAttrRequest.delegation:type_name -> gmountie.DelegationRequest
-	52, // 58: gmountie.RemoveXAttrReply.status:type_name -> gmountie.FsError
-	3,  // 59: gmountie.RemoveXAttrReply.grant:type_name -> gmountie.DelegationGrant
-	54, // 60: gmountie.ListXAttrRequest.caller:type_name -> gmountie.Caller
-	52, // 61: gmountie.ListXAttrReply.status:type_name -> gmountie.FsError
-	54, // 62: gmountie.CreateRequest.caller:type_name -> gmountie.Caller
-	2,  // 63: gmountie.CreateRequest.delegation:type_name -> gmountie.DelegationRequest
-	54, // 64: gmountie.WriteOp.caller:type_name -> gmountie.Caller
-	54, // 65: gmountie.ReleaseOp.caller:type_name -> gmountie.Caller
-	47, // 66: gmountie.WalOp.create:type_name -> gmountie.CreateRequest
-	48, // 67: gmountie.WalOp.write:type_name -> gmountie.WriteOp
-	31, // 68: gmountie.WalOp.mkdir:type_name -> gmountie.MkdirRequest
-	33, // 69: gmountie.WalOp.rmdir:type_name -> gmountie.RmdirRequest
-	18, // 70: gmountie.WalOp.unlink:type_name -> gmountie.UnlinkRequest
-	35, // 71: gmountie.WalOp.rename:type_name -> gmountie.RenameRequest
-	37, // 72: gmountie.WalOp.symlink:type_name -> gmountie.SymlinkRequest
-	26, // 73: gmountie.WalOp.set_attr:type_name -> gmountie.SetAttrRequest
-	41, // 74: gmountie.WalOp.set_xattr:type_name -> gmountie.SetXAttrRequest
-	43, // 75: gmountie.WalOp.remove_xattr:type_name -> gmountie.RemoveXAttrRequest
-	49, // 76: gmountie.WalOp.release:type_name -> gmountie.ReleaseOp
-	52, // 77: gmountie.ApplyAck.fserr:type_name -> gmountie.FsError
-	12, // 78: gmountie.RpcFs.GetAttr:input_type -> gmountie.GetAttrRequest
-	10, // 79: gmountie.RpcFs.StatFs:input_type -> gmountie.StatFsRequest
-	18, // 80: gmountie.RpcFs.Unlink:input_type -> gmountie.UnlinkRequest
-	20, // 81: gmountie.RpcFs.Access:input_type -> gmountie.AccessRequest
-	31, // 82: gmountie.RpcFs.Mkdir:input_type -> gmountie.MkdirRequest
-	33, // 83: gmountie.RpcFs.Rmdir:input_type -> gmountie.RmdirRequest
-	35, // 84: gmountie.RpcFs.Rename:input_type -> gmountie.RenameRequest
-	24, // 85: gmountie.RpcFs.Readlink:input_type -> gmountie.ReadlinkRequest
-	22, // 86: gmountie.RpcFs.FsyncPath:input_type -> gmountie.FsyncPathRequest
-	37, // 87: gmountie.RpcFs.Symlink:input_type -> gmountie.SymlinkRequest
-	39, // 88: gmountie.RpcFs.GetXAttr:input_type -> gmountie.GetXAttrRequest
-	41, // 89: gmountie.RpcFs.SetXAttr:input_type -> gmountie.SetXAttrRequest
-	43, // 90: gmountie.RpcFs.RemoveXAttr:input_type -> gmountie.RemoveXAttrRequest
-	45, // 91: gmountie.RpcFs.ListXAttr:input_type -> gmountie.ListXAttrRequest
-	14, // 92: gmountie.RpcFs.GetAttrIfChanged:input_type -> gmountie.GetAttrIfChangedRequest
-	16, // 93: gmountie.RpcFs.Subscribe:input_type -> gmountie.SubscribeRequest
-	26, // 94: gmountie.RpcFs.SetAttr:input_type -> gmountie.SetAttrRequest
-	28, // 95: gmountie.RpcFs.ReadDir:input_type -> gmountie.ReadDirRequest
-	7,  // 96: gmountie.RpcFs.Recall:input_type -> gmountie.RecallAck
-	50, // 97: gmountie.RpcFs.Apply:input_type -> gmountie.WalOp
-	4,  // 98: gmountie.RpcFs.ReleaseDelegations:input_type -> gmountie.ReleaseDelegationsRequest
-	13, // 99: gmountie.RpcFs.GetAttr:output_type -> gmountie.GetAttrReply
-	11, // 100: gmountie.RpcFs.StatFs:output_type -> gmountie.StatFsReply
-	19, // 101: gmountie.RpcFs.Unlink:output_type -> gmountie.UnlinkReply
-	21, // 102: gmountie.RpcFs.Access:output_type -> gmountie.AccessReply
-	32, // 103: gmountie.RpcFs.Mkdir:output_type -> gmountie.MkdirReply
-	34, // 104: gmountie.RpcFs.Rmdir:output_type -> gmountie.RmdirReply
-	36, // 105: gmountie.RpcFs.Rename:output_type -> gmountie.RenameReply
-	25, // 106: gmountie.RpcFs.Readlink:output_type -> gmountie.ReadlinkReply
-	23, // 107: gmountie.RpcFs.FsyncPath:output_type -> gmountie.FsyncPathReply
-	38, // 108: gmountie.RpcFs.Symlink:output_type -> gmountie.SymlinkReply
-	40, // 109: gmountie.RpcFs.GetXAttr:output_type -> gmountie.GetXAttrReply
-	42, // 110: gmountie.RpcFs.SetXAttr:output_type -> gmountie.SetXAttrReply
-	44, // 111: gmountie.RpcFs.RemoveXAttr:output_type -> gmountie.RemoveXAttrReply
-	46, // 112: gmountie.RpcFs.ListXAttr:output_type -> gmountie.ListXAttrReply
-	15, // 113: gmountie.RpcFs.GetAttrIfChanged:output_type -> gmountie.GetAttrIfChangedReply
-	17, // 114: gmountie.RpcFs.Subscribe:output_type -> gmountie.SubscribeEvent
-	27, // 115: gmountie.RpcFs.SetAttr:output_type -> gmountie.SetAttrReply
-	30, // 116: gmountie.RpcFs.ReadDir:output_type -> gmountie.ReadDirBatch
-	6,  // 117: gmountie.RpcFs.Recall:output_type -> gmountie.RecallMsg
-	51, // 118: gmountie.RpcFs.Apply:output_type -> gmountie.ApplyAck
-	5,  // 119: gmountie.RpcFs.ReleaseDelegations:output_type -> gmountie.ReleaseDelegationsReply
-	99, // [99:120] is the sub-list for method output_type
-	78, // [78:99] is the sub-list for method input_type
-	78, // [78:78] is the sub-list for extension type_name
-	78, // [78:78] is the sub-list for extension extendee
-	0,  // [0:78] is the sub-list for field type_name
+	54,  // 0: gmountie.RecallAck.fserr:type_name -> gmountie.FsError
+	55,  // 1: gmountie.Attr.owner:type_name -> gmountie.Owner
+	56,  // 2: gmountie.GetAttrRequest.caller:type_name -> gmountie.Caller
+	9,   // 3: gmountie.GetAttrReply.attributes:type_name -> gmountie.Attr
+	54,  // 4: gmountie.GetAttrReply.status:type_name -> gmountie.FsError
+	56,  // 5: gmountie.GetAttrIfChangedRequest.caller:type_name -> gmountie.Caller
+	9,   // 6: gmountie.GetAttrIfChangedReply.attrs:type_name -> gmountie.Attr
+	56,  // 7: gmountie.SubscribeRequest.caller:type_name -> gmountie.Caller
+	0,   // 8: gmountie.SubscribeEvent.kind:type_name -> gmountie.SubscribeEvent.Kind
+	56,  // 9: gmountie.UnlinkRequest.caller:type_name -> gmountie.Caller
+	2,   // 10: gmountie.UnlinkRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 11: gmountie.UnlinkReply.status:type_name -> gmountie.FsError
+	3,   // 12: gmountie.UnlinkReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 13: gmountie.AccessRequest.caller:type_name -> gmountie.Caller
+	54,  // 14: gmountie.AccessReply.status:type_name -> gmountie.FsError
+	56,  // 15: gmountie.FsyncPathRequest.caller:type_name -> gmountie.Caller
+	54,  // 16: gmountie.FsyncPathReply.status:type_name -> gmountie.FsError
+	56,  // 17: gmountie.ReadlinkRequest.caller:type_name -> gmountie.Caller
+	54,  // 18: gmountie.ReadlinkReply.status:type_name -> gmountie.FsError
+	56,  // 19: gmountie.SetAttrRequest.caller:type_name -> gmountie.Caller
+	8,   // 20: gmountie.SetAttrRequest.atime:type_name -> gmountie.FileTime
+	8,   // 21: gmountie.SetAttrRequest.mtime:type_name -> gmountie.FileTime
+	2,   // 22: gmountie.SetAttrRequest.delegation:type_name -> gmountie.DelegationRequest
+	9,   // 23: gmountie.SetAttrReply.attributes:type_name -> gmountie.Attr
+	54,  // 24: gmountie.SetAttrReply.status:type_name -> gmountie.FsError
+	3,   // 25: gmountie.SetAttrReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 26: gmountie.ReadDirRequest.caller:type_name -> gmountie.Caller
+	1,   // 27: gmountie.DirEntryPlus.entry:type_name -> gmountie.DirEntry
+	9,   // 28: gmountie.DirEntryPlus.attributes:type_name -> gmountie.Attr
+	29,  // 29: gmountie.ReadDirBatch.entries:type_name -> gmountie.DirEntryPlus
+	54,  // 30: gmountie.ReadDirBatch.status:type_name -> gmountie.FsError
+	56,  // 31: gmountie.MkdirRequest.caller:type_name -> gmountie.Caller
+	2,   // 32: gmountie.MkdirRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 33: gmountie.MkdirReply.status:type_name -> gmountie.FsError
+	9,   // 34: gmountie.MkdirReply.attributes:type_name -> gmountie.Attr
+	3,   // 35: gmountie.MkdirReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 36: gmountie.RmdirRequest.caller:type_name -> gmountie.Caller
+	2,   // 37: gmountie.RmdirRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 38: gmountie.RmdirReply.status:type_name -> gmountie.FsError
+	3,   // 39: gmountie.RmdirReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 40: gmountie.RenameRequest.caller:type_name -> gmountie.Caller
+	2,   // 41: gmountie.RenameRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 42: gmountie.RenameReply.status:type_name -> gmountie.FsError
+	3,   // 43: gmountie.RenameReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 44: gmountie.SymlinkRequest.caller:type_name -> gmountie.Caller
+	2,   // 45: gmountie.SymlinkRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 46: gmountie.SymlinkReply.status:type_name -> gmountie.FsError
+	9,   // 47: gmountie.SymlinkReply.attributes:type_name -> gmountie.Attr
+	3,   // 48: gmountie.SymlinkReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 49: gmountie.LinkRequest.caller:type_name -> gmountie.Caller
+	2,   // 50: gmountie.LinkRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 51: gmountie.LinkReply.status:type_name -> gmountie.FsError
+	9,   // 52: gmountie.LinkReply.attributes:type_name -> gmountie.Attr
+	3,   // 53: gmountie.LinkReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 54: gmountie.GetXAttrRequest.caller:type_name -> gmountie.Caller
+	54,  // 55: gmountie.GetXAttrReply.status:type_name -> gmountie.FsError
+	56,  // 56: gmountie.SetXAttrRequest.caller:type_name -> gmountie.Caller
+	57,  // 57: gmountie.SetXAttrRequest.flags:type_name -> gmountie.XAttrCreateMode
+	2,   // 58: gmountie.SetXAttrRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 59: gmountie.SetXAttrReply.status:type_name -> gmountie.FsError
+	3,   // 60: gmountie.SetXAttrReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 61: gmountie.RemoveXAttrRequest.caller:type_name -> gmountie.Caller
+	2,   // 62: gmountie.RemoveXAttrRequest.delegation:type_name -> gmountie.DelegationRequest
+	54,  // 63: gmountie.RemoveXAttrReply.status:type_name -> gmountie.FsError
+	3,   // 64: gmountie.RemoveXAttrReply.grant:type_name -> gmountie.DelegationGrant
+	56,  // 65: gmountie.ListXAttrRequest.caller:type_name -> gmountie.Caller
+	54,  // 66: gmountie.ListXAttrReply.status:type_name -> gmountie.FsError
+	56,  // 67: gmountie.CreateRequest.caller:type_name -> gmountie.Caller
+	2,   // 68: gmountie.CreateRequest.delegation:type_name -> gmountie.DelegationRequest
+	56,  // 69: gmountie.WriteOp.caller:type_name -> gmountie.Caller
+	56,  // 70: gmountie.ReleaseOp.caller:type_name -> gmountie.Caller
+	49,  // 71: gmountie.WalOp.create:type_name -> gmountie.CreateRequest
+	50,  // 72: gmountie.WalOp.write:type_name -> gmountie.WriteOp
+	31,  // 73: gmountie.WalOp.mkdir:type_name -> gmountie.MkdirRequest
+	33,  // 74: gmountie.WalOp.rmdir:type_name -> gmountie.RmdirRequest
+	18,  // 75: gmountie.WalOp.unlink:type_name -> gmountie.UnlinkRequest
+	35,  // 76: gmountie.WalOp.rename:type_name -> gmountie.RenameRequest
+	37,  // 77: gmountie.WalOp.symlink:type_name -> gmountie.SymlinkRequest
+	26,  // 78: gmountie.WalOp.set_attr:type_name -> gmountie.SetAttrRequest
+	43,  // 79: gmountie.WalOp.set_xattr:type_name -> gmountie.SetXAttrRequest
+	45,  // 80: gmountie.WalOp.remove_xattr:type_name -> gmountie.RemoveXAttrRequest
+	51,  // 81: gmountie.WalOp.release:type_name -> gmountie.ReleaseOp
+	54,  // 82: gmountie.ApplyAck.fserr:type_name -> gmountie.FsError
+	12,  // 83: gmountie.RpcFs.GetAttr:input_type -> gmountie.GetAttrRequest
+	10,  // 84: gmountie.RpcFs.StatFs:input_type -> gmountie.StatFsRequest
+	18,  // 85: gmountie.RpcFs.Unlink:input_type -> gmountie.UnlinkRequest
+	20,  // 86: gmountie.RpcFs.Access:input_type -> gmountie.AccessRequest
+	31,  // 87: gmountie.RpcFs.Mkdir:input_type -> gmountie.MkdirRequest
+	33,  // 88: gmountie.RpcFs.Rmdir:input_type -> gmountie.RmdirRequest
+	35,  // 89: gmountie.RpcFs.Rename:input_type -> gmountie.RenameRequest
+	24,  // 90: gmountie.RpcFs.Readlink:input_type -> gmountie.ReadlinkRequest
+	22,  // 91: gmountie.RpcFs.FsyncPath:input_type -> gmountie.FsyncPathRequest
+	37,  // 92: gmountie.RpcFs.Symlink:input_type -> gmountie.SymlinkRequest
+	39,  // 93: gmountie.RpcFs.Link:input_type -> gmountie.LinkRequest
+	41,  // 94: gmountie.RpcFs.GetXAttr:input_type -> gmountie.GetXAttrRequest
+	43,  // 95: gmountie.RpcFs.SetXAttr:input_type -> gmountie.SetXAttrRequest
+	45,  // 96: gmountie.RpcFs.RemoveXAttr:input_type -> gmountie.RemoveXAttrRequest
+	47,  // 97: gmountie.RpcFs.ListXAttr:input_type -> gmountie.ListXAttrRequest
+	14,  // 98: gmountie.RpcFs.GetAttrIfChanged:input_type -> gmountie.GetAttrIfChangedRequest
+	16,  // 99: gmountie.RpcFs.Subscribe:input_type -> gmountie.SubscribeRequest
+	26,  // 100: gmountie.RpcFs.SetAttr:input_type -> gmountie.SetAttrRequest
+	28,  // 101: gmountie.RpcFs.ReadDir:input_type -> gmountie.ReadDirRequest
+	7,   // 102: gmountie.RpcFs.Recall:input_type -> gmountie.RecallAck
+	52,  // 103: gmountie.RpcFs.Apply:input_type -> gmountie.WalOp
+	4,   // 104: gmountie.RpcFs.ReleaseDelegations:input_type -> gmountie.ReleaseDelegationsRequest
+	13,  // 105: gmountie.RpcFs.GetAttr:output_type -> gmountie.GetAttrReply
+	11,  // 106: gmountie.RpcFs.StatFs:output_type -> gmountie.StatFsReply
+	19,  // 107: gmountie.RpcFs.Unlink:output_type -> gmountie.UnlinkReply
+	21,  // 108: gmountie.RpcFs.Access:output_type -> gmountie.AccessReply
+	32,  // 109: gmountie.RpcFs.Mkdir:output_type -> gmountie.MkdirReply
+	34,  // 110: gmountie.RpcFs.Rmdir:output_type -> gmountie.RmdirReply
+	36,  // 111: gmountie.RpcFs.Rename:output_type -> gmountie.RenameReply
+	25,  // 112: gmountie.RpcFs.Readlink:output_type -> gmountie.ReadlinkReply
+	23,  // 113: gmountie.RpcFs.FsyncPath:output_type -> gmountie.FsyncPathReply
+	38,  // 114: gmountie.RpcFs.Symlink:output_type -> gmountie.SymlinkReply
+	40,  // 115: gmountie.RpcFs.Link:output_type -> gmountie.LinkReply
+	42,  // 116: gmountie.RpcFs.GetXAttr:output_type -> gmountie.GetXAttrReply
+	44,  // 117: gmountie.RpcFs.SetXAttr:output_type -> gmountie.SetXAttrReply
+	46,  // 118: gmountie.RpcFs.RemoveXAttr:output_type -> gmountie.RemoveXAttrReply
+	48,  // 119: gmountie.RpcFs.ListXAttr:output_type -> gmountie.ListXAttrReply
+	15,  // 120: gmountie.RpcFs.GetAttrIfChanged:output_type -> gmountie.GetAttrIfChangedReply
+	17,  // 121: gmountie.RpcFs.Subscribe:output_type -> gmountie.SubscribeEvent
+	27,  // 122: gmountie.RpcFs.SetAttr:output_type -> gmountie.SetAttrReply
+	30,  // 123: gmountie.RpcFs.ReadDir:output_type -> gmountie.ReadDirBatch
+	6,   // 124: gmountie.RpcFs.Recall:output_type -> gmountie.RecallMsg
+	53,  // 125: gmountie.RpcFs.Apply:output_type -> gmountie.ApplyAck
+	5,   // 126: gmountie.RpcFs.ReleaseDelegations:output_type -> gmountie.ReleaseDelegationsReply
+	105, // [105:127] is the sub-list for method output_type
+	83,  // [83:105] is the sub-list for method input_type
+	83,  // [83:83] is the sub-list for extension type_name
+	83,  // [83:83] is the sub-list for extension extendee
+	0,   // [0:83] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_fs_proto_init() }
@@ -4501,7 +4683,7 @@ func file_api_proto_fs_proto_init() {
 		return
 	}
 	file_api_proto_common_proto_init()
-	file_api_proto_fs_proto_msgTypes[49].OneofWrappers = []any{
+	file_api_proto_fs_proto_msgTypes[51].OneofWrappers = []any{
 		(*WalOp_Create)(nil),
 		(*WalOp_Write)(nil),
 		(*WalOp_Mkdir)(nil),
@@ -4520,7 +4702,7 @@ func file_api_proto_fs_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_fs_proto_rawDesc), len(file_api_proto_fs_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   51,
+			NumMessages:   53,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

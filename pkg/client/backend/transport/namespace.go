@@ -253,6 +253,32 @@ func (b *BackendClient) Symlink(ctx context.Context, target, linkPath string) (*
 	return attrFromProto(res.GetAttributes()), proto.FsError_FS_OK
 }
 
+// Link creates newPath as a hard link to oldPath. Mutating — request_id
+// stamped outside retry for idempotency. The reply carries the file's attrs
+// after the link (nil with FS_OK when the server's trailing stat failed).
+func (b *BackendClient) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	res, st := mutatePath(b, ctx, "Link",
+		func(ctx context.Context, requestID string) (*proto.LinkReply, error) {
+			return b.client.Fs().Link(ctx, &proto.LinkRequest{
+				Volume:     b.volume,
+				Caller:     callerFromCtx(ctx),
+				OldPath:    oldPath,
+				NewPath:    newPath,
+				SessionId:  b.client.SessionID(),
+				RequestId:  requestID,
+				Delegation: b.delegationReq(),
+			}, grpc.WaitForReady(true))
+		},
+		func(r *proto.LinkReply) proto.FsError { return r.Status },
+		zap.String("old_path", oldPath), zap.String("new_path", newPath),
+	)
+	if st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	b.applyGrant(res.GetGrant())
+	return attrFromProto(res.GetAttributes()), proto.FsError_FS_OK
+}
+
 // StatFs returns filesystem statistics for the volume containing path.
 func (b *BackendClient) StatFs(ctx context.Context, path string) (*backend.StatFs, proto.FsError) {
 	res, err := retryOp(b.client, ctx, "StatFs", classIdempotentRead, b.client.MetaTimeout(),

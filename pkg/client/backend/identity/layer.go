@@ -128,6 +128,11 @@ func (l *layer) Symlink(ctx context.Context, target, linkPath string) (*backend.
 	return l.inbound(a), st
 }
 
+func (l *layer) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	a, st := l.Inner.Link(ctx, oldPath, newPath)
+	return l.inbound(a), st
+}
+
 // --- Outbound (rewrite the SetAttr request flowing down) ---
 
 func (l *layer) SetAttr(ctx context.Context, path string, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {

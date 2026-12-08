@@ -194,6 +194,65 @@ func RunBackendContract(t *testing.T, name string, newBackend func() backend.Fil
 		assert.Equal(t, proto.FsError_FS_ENOENT, st, "unlinked file is gone")
 	})
 
+	t.Run(name+"/HardLinkSharesTheFile", func(t *testing.T) {
+		fh, _, st := b.Create(ctx, "", "h1", uint32(0), 0o644)
+		require.Equal(t, proto.FsError_FS_OK, st)
+		_, st = b.Write(ctx, fh, 0, []byte("one"))
+		require.Equal(t, proto.FsError_FS_OK, st)
+		require.Equal(t, proto.FsError_FS_OK, b.Release(ctx, fh))
+
+		a, st := b.Link(ctx, "h1", "h2")
+		require.Equal(t, proto.FsError_FS_OK, st)
+		if a != nil {
+			assert.Equal(t, uint32(2), a.Nlink, "the reply carries the raised link count")
+		}
+		a1, st := b.Stat(ctx, "h1")
+		require.Equal(t, proto.FsError_FS_OK, st)
+		a2, st := b.Stat(ctx, "h2")
+		require.Equal(t, proto.FsError_FS_OK, st)
+		assert.Equal(t, a1.Ino, a2.Ino, "both names are one file")
+		assert.Equal(t, uint32(2), a1.Nlink)
+		assert.Equal(t, uint32(2), a2.Nlink)
+
+		// A write through one name is read through the other.
+		fh, st = b.Open(ctx, "h2", uint32(syscall.O_RDWR))
+		require.Equal(t, proto.FsError_FS_OK, st)
+		_, st = b.Write(ctx, fh, 0, []byte("TWO"))
+		require.Equal(t, proto.FsError_FS_OK, st)
+		require.Equal(t, proto.FsError_FS_OK, b.Release(ctx, fh))
+		fh, st = b.Open(ctx, "h1", uint32(syscall.O_RDONLY))
+		require.Equal(t, proto.FsError_FS_OK, st)
+		buf := make([]byte, 3)
+		n, st := b.Read(ctx, fh, 0, buf)
+		require.Equal(t, proto.FsError_FS_OK, st)
+		assert.Equal(t, "TWO", string(buf[:n]))
+		require.Equal(t, proto.FsError_FS_OK, b.Release(ctx, fh))
+
+		// Unlinking one name leaves the file under the other.
+		require.Equal(t, proto.FsError_FS_OK, b.Unlink(ctx, "h1"))
+		a2, st = b.Stat(ctx, "h2")
+		require.Equal(t, proto.FsError_FS_OK, st)
+		assert.Equal(t, uint32(1), a2.Nlink)
+	})
+
+	t.Run(name+"/HardLinkErrors", func(t *testing.T) {
+		_, st := b.Mkdir(ctx, "linkdir", 0o755)
+		require.Equal(t, proto.FsError_FS_OK, st)
+		_, st = b.Link(ctx, "linkdir", "linkdir2")
+		assert.Equal(t, proto.FsError_FS_EPERM, st, "directories can't be linked")
+
+		fh, _, st := b.Create(ctx, "", "le1", uint32(0), 0o644)
+		require.Equal(t, proto.FsError_FS_OK, st)
+		require.Equal(t, proto.FsError_FS_OK, b.Release(ctx, fh))
+		fh, _, st = b.Create(ctx, "", "le2", uint32(0), 0o644)
+		require.Equal(t, proto.FsError_FS_OK, st)
+		require.Equal(t, proto.FsError_FS_OK, b.Release(ctx, fh))
+		_, st = b.Link(ctx, "le1", "le2")
+		assert.Equal(t, proto.FsError_FS_EEXIST, st)
+		_, st = b.Link(ctx, "missing", "le3")
+		assert.Equal(t, proto.FsError_FS_ENOENT, st)
+	})
+
 	t.Run(name+"/SymlinkReadlinkRoundtrip", func(t *testing.T) {
 		target := "some/target/path"
 		_, st := b.Symlink(ctx, target, "link")

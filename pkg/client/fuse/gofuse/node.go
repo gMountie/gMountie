@@ -99,6 +99,37 @@ func (n *gMountieNode) livePath() (p string, ok bool) {
 	return strings.Join(segs, "/"), true
 }
 
+// resolvedPath is livePath, verified for a hard-linked inode. Such an inode
+// lists every name it was seen under, and one may be stale: another client may
+// have deleted it or renamed something over it, and an event can arrive late
+// or (for this client's own changes) never. Addressing the server through a
+// stale name would hit whatever file now holds it, so each name is checked
+// against the inode number and the first that still names this file is used.
+// Directories and single-name files (nearly every node) cost nothing extra.
+func (n *gMountieNode) resolvedPath(ctx context.Context) (string, bool) {
+	p, ok := n.livePath()
+	parents := n.Parents()
+	if !ok || len(parents) <= 1 {
+		return p, ok
+	}
+	want := n.StableAttr().Ino
+	for _, ip := range parents {
+		dir, ok := ip.Parent.Operations().(*gMountieNode)
+		if !ok {
+			continue
+		}
+		dp, ok := dir.livePath()
+		if !ok {
+			continue
+		}
+		cand := childPath(dp, ip.Name)
+		if a, st := n.backend.Stat(ctx, cand); st == proto.FsError_FS_OK && a != nil && a.Ino == want {
+			return cand, true
+		}
+	}
+	return p, ok // no name verified (all stale or unreachable): the first, as before
+}
+
 // trackOpen / untrackOpen maintain the inode's open-handle set.
 func (n *gMountieNode) trackOpen(f *gMountieFile) {
 	f.node = n
@@ -163,6 +194,7 @@ var (
 	_ fs.NodeCreater        = (*gMountieNode)(nil)
 	_ fs.NodeMkdirer        = (*gMountieNode)(nil)
 	_ fs.NodeRmdirer        = (*gMountieNode)(nil)
+	_ fs.NodeLinker         = (*gMountieNode)(nil)
 	_ fs.NodeUnlinker       = (*gMountieNode)(nil)
 	_ fs.NodeRenamer        = (*gMountieNode)(nil)
 	_ fs.NodeAccesser       = (*gMountieNode)(nil)
@@ -219,7 +251,7 @@ func childPath(parent, name string) string {
 // --- Lookup ---
 
 func (n *gMountieNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return nil, syscall.ENOENT // the kernel refuses lookups in a dead dir; never resolve one
 	}
@@ -250,7 +282,7 @@ func keepSyntheticChild(old fs.StableAttr, a *backend.Attr) bool {
 // --- Readdir ---
 
 func (n *gMountieNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return nil, syscall.ENOENT
 	}
@@ -292,7 +324,7 @@ func goneIsStale(st proto.FsError) syscall.Errno {
 // --- Getattr ---
 
 func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		// Orphaned (e.g. fstat on an unlinked open file): stat the open file
 		// itself; its last-known path would name the wrong file (#264).
@@ -340,7 +372,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 	if fh != nil {
 		errno = fserr.ToErrno // ftruncate/fchmod: no path walk to retry
 	}
-	p, live := n.livePath()
+	p, live := n.resolvedPath(ctx)
 	var req backend.SetAttrIn
 	if sz, ok := in.GetSize(); ok {
 		req.Valid |= backend.FATTR_SIZE
@@ -430,7 +462,7 @@ func (n *gMountieNode) wantDirectIO(relPath string) bool {
 const fmodeExec uint32 = 0x20
 
 func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return nil, 0, syscall.ESTALE // e.g. open("/proc/self/fd/N") of an unlinked file
 	}
@@ -451,7 +483,7 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 // --- Create ---
 
 func (n *gMountieNode) Create(ctx context.Context, name string, flags, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
-	parent, ok := n.livePath()
+	parent, ok := n.resolvedPath(ctx)
 	if !ok {
 		return nil, nil, 0, syscall.ENOENT
 	}
@@ -490,7 +522,7 @@ func (n *gMountieNode) Create(ctx context.Context, name string, flags, mode uint
 // --- Mkdir ---
 
 func (n *gMountieNode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return nil, syscall.ENOENT
 	}
@@ -521,7 +553,7 @@ func (n *gMountieNode) Mkdir(ctx context.Context, name string, mode uint32, out 
 // arbitrary string — confinement enforces on resolve, not on creation).
 // Returns the new inode so the kernel can populate its dentry.
 func (n *gMountieNode) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return nil, syscall.ENOENT
 	}
@@ -545,11 +577,42 @@ func (n *gMountieNode) Symlink(ctx context.Context, target, name string, out *fu
 	return n.newChild(ctx, a), 0
 }
 
+// Link creates `name` here as a hard link to target. The kernel's dentry for
+// the new name points at target's inode: one file, two names.
+func (n *gMountieNode) Link(ctx context.Context, target fs.InodeEmbedder, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	t, ok := target.(*gMountieNode)
+	if !ok {
+		return nil, syscall.EXDEV
+	}
+	from, ok := t.resolvedPath(ctx)
+	if !ok {
+		return nil, syscall.ENOENT
+	}
+	p, ok := n.resolvedPath(ctx)
+	if !ok {
+		return nil, syscall.ENOENT
+	}
+	full := childPath(p, name)
+	a, st := n.backend.Link(ctx, from, full)
+	if st != proto.FsError_FS_OK {
+		return nil, fserr.ToErrno(st)
+	}
+	if a == nil { // the server's trailing stat failed: ask, never hand the kernel zero attrs
+		var sst proto.FsError
+		a, sst = n.backend.Stat(ctx, full)
+		if sst != proto.FsError_FS_OK {
+			return nil, fserr.ToErrno(sst)
+		}
+	}
+	setAttrFromBackend(&out.Attr, a)
+	return t.EmbeddedInode(), 0
+}
+
 // Readlink returns the link's target string. The kernel calls this during
 // pathwalk when it encounters S_IFLNK; without it FUSE returns EOPNOTSUPP
 // and every symlink under the mount is unfollowable.
 func (n *gMountieNode) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return nil, syscall.ESTALE
 	}
@@ -563,7 +626,7 @@ func (n *gMountieNode) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
 // --- Rmdir / Unlink ---
 
 func (n *gMountieNode) Rmdir(ctx context.Context, name string) syscall.Errno {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return syscall.ENOENT
 	}
@@ -571,7 +634,7 @@ func (n *gMountieNode) Rmdir(ctx context.Context, name string) syscall.Errno {
 }
 
 func (n *gMountieNode) Unlink(ctx context.Context, name string) syscall.Errno {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return syscall.ENOENT
 	}
@@ -589,8 +652,8 @@ func (n *gMountieNode) Rename(ctx context.Context, name string, newParent fs.Ino
 	if !ok {
 		return fuse.EINVAL
 	}
-	op, ok1 := n.livePath()
-	npp, ok2 := np.livePath()
+	op, ok1 := n.resolvedPath(ctx)
+	npp, ok2 := np.resolvedPath(ctx)
 	if !ok1 || !ok2 {
 		return syscall.ENOENT
 	}
@@ -630,7 +693,7 @@ func (n *gMountieNode) CopyFileRange(ctx context.Context, fhIn fs.FileHandle, of
 // --- Statfs ---
 
 func (n *gMountieNode) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
-	p, _ := n.livePath() // an orphan reports its volume's statfs: "" is the volume root
+	p, _ := n.resolvedPath(ctx) // an orphan reports its volume's statfs: "" is the volume root
 	s, st := n.backend.StatFs(ctx, p)
 	if st != proto.FsError_FS_OK {
 		return fserr.ToErrno(st)
@@ -649,7 +712,7 @@ func (n *gMountieNode) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.
 // --- Access ---
 
 func (n *gMountieNode) Access(ctx context.Context, mask uint32) syscall.Errno {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return syscall.ESTALE
 	}
@@ -659,7 +722,7 @@ func (n *gMountieNode) Access(ctx context.Context, mask uint32) syscall.Errno {
 // --- Getxattr ---
 
 func (n *gMountieNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return 0, syscall.ESTALE // no handle-based xattr ops: never resolve an orphan's stale path
 	}
@@ -676,7 +739,7 @@ func (n *gMountieNode) Getxattr(ctx context.Context, attr string, dest []byte) (
 // --- Setxattr / Removexattr / Listxattr ---
 
 func (n *gMountieNode) Setxattr(ctx context.Context, attr string, data []byte, flags uint32) syscall.Errno {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return syscall.ESTALE // see Getxattr; fsetxattr on an unlinked file must not hit the root (#270)
 	}
@@ -684,7 +747,7 @@ func (n *gMountieNode) Setxattr(ctx context.Context, attr string, data []byte, f
 }
 
 func (n *gMountieNode) Removexattr(ctx context.Context, attr string) syscall.Errno {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return syscall.ESTALE
 	}
@@ -695,7 +758,7 @@ func (n *gMountieNode) Removexattr(ctx context.Context, attr string) syscall.Err
 // go-fuse contract: if dest is too small, return ERANGE AND the needed
 // size so the caller can re-issue with a bigger buffer.
 func (n *gMountieNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return 0, syscall.ESTALE
 	}
@@ -761,7 +824,7 @@ func (n *gMountieNode) Fsync(ctx context.Context, f fs.FileHandle, flags uint32)
 	if file, ok := f.(*gMountieFile); ok {
 		return file.Fsync(ctx, flags)
 	}
-	p, ok := n.livePath()
+	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return syscall.ESTALE
 	}
