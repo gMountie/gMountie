@@ -4,6 +4,12 @@ All notable changes to gMountie. gMountie does not maintain backwards compatibil
 
 From v0.35.0 on, the release workflow writes each section from the merged PR titles ([conventional commits](https://www.conventionalcommits.org), see `cliff.toml`); sections up to v0.35.0 were written by hand.
 
+## [v0.36.0-alpha.0] — 2026-12-08
+
+### Added
+
+- **cli:** show the server's version; warn on a client/server mismatch ([#316](https://github.com/gMountie/gMountie/pull/316))
+
 ## [v0.35.0] — 2026-12-08
 
 First stable release. It carries the same changes as `v0.35.0-alpha.0`, plus the clean-up and versioning entries under "Platforms and build".
