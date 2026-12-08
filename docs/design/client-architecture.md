@@ -186,7 +186,7 @@ suite run against every `FileSystemBackend` implementation: `memfs` (the
 in-memory reference backend), `transport` (gRPC leaf), `cache`, `observer`, and
 `identity`. It asserts close-to-open consistency and the behavioral contract
 documented on the interface: write/flush/release ordering, error propagation,
-idempotency expectations, and retry ownership. `pkg/client/backend/contract_test.go`
+idempotency expectations, and retry ownership. `pkg/client/backend/contract/contract_test.go`
 wires every layer into the suite so a new layer's conformance is verified by
 dropping it in.
 
