@@ -200,3 +200,19 @@ func (s *UnmountSuite) TestToolSaysNotMountedIsReportedAsSuch() {
 	s.Contains(buf.String(), "is not mounted")
 	s.NotContains(buf.String(), "Unmounted")
 }
+
+// A mountpoint that does not answer a stat is detached lazily rather than
+// unmounted (which would wait on it too), and unmount does not hang.
+func (s *UnmountSuite) TestHungMountIsDetached() {
+	oldDetach := fuseDetach
+	var detached []string
+	fuseDetach = func(path string) error { detached = append(detached, path); return nil }
+	defer func() { fuseDetach = oldDetach }()
+	checkMounted = func(string) mountCheck { return mountIsHung }
+
+	var out bytes.Buffer
+	s.Require().NoError(unmountTarget(&out, "/mnt/stuck"))
+	s.Equal([]string{"/mnt/stuck"}, detached)
+	s.Empty(s.fuseCalled, "no plain unmount of a hung mount")
+	s.Contains(out.String(), "Detached /mnt/stuck")
+}

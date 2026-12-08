@@ -63,19 +63,34 @@ func unescapeMountField(s string) string {
 	return b.String()
 }
 
-// mountDead reports whether a mountpoint is a dead FUSE mount: its server
-// process is gone, so the kernel answers ENOTCONN. A var so tests can
-// substitute it.
-var mountDead = func(path string) bool {
-	_, err := os.Stat(path)
-	return errors.Is(err, syscall.ENOTCONN)
+// mountHealth is how a mountpoint answers a stat.
+type mountHealth int
+
+const (
+	mountAnswers  mountHealth = iota
+	mountDeadConn             // ENOTCONN: the server process is gone
+	mountHung                 // no answer within mountProbeTimeout
+)
+
+// probeMountHealth stats a mountpoint without hanging on it. A var so tests
+// can substitute it.
+var probeMountHealth = func(path string) mountHealth {
+	_, err := probeStat(path)
+	switch {
+	case errors.Is(err, errMountHung):
+		return mountHung
+	case errors.Is(err, syscall.ENOTCONN):
+		return mountDeadConn
+	}
+	return mountAnswers
 }
 
 // orphanedMounts returns the kernel gMountie mounts no live gMountie process
-// owns AND that are actually dead (ENOTCONN): mountpoints left by a killed or
-// crashed mount. A live mount started under another config/state directory
-// (another profile, a systemd unit, another user) has no record here but is
-// not dead, so it is not reported.
+// owns AND that are dead (ENOTCONN) or hung (no answer): mountpoints left by a
+// killed or crashed mount, or by a server that holds the connection but no
+// longer answers. A live mount started under another config/state directory
+// (another profile, a systemd unit, another user) has no record here but
+// answers, so it is not reported.
 func orphanedMounts(live []mountState, kernel []string) []mountState {
 	owned := make(map[string]bool, len(live))
 	for _, st := range live {
@@ -83,8 +98,14 @@ func orphanedMounts(live []mountState, kernel []string) []mountState {
 	}
 	var out []mountState
 	for _, mp := range kernel {
-		if !owned[filepath.Clean(mp)] && mountDead(mp) {
+		if owned[filepath.Clean(mp)] {
+			continue
+		}
+		switch probeMountHealth(mp) {
+		case mountDeadConn:
 			out = append(out, mountState{Mountpoint: mp, Orphaned: true})
+		case mountHung:
+			out = append(out, mountState{Mountpoint: mp, Orphaned: true, Hung: true})
 		}
 	}
 	return out
