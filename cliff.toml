@@ -1,0 +1,46 @@
+# git-cliff config: the release workflow builds each release's CHANGELOG.md
+# section (and its GitHub release notes) from the conventional-commit subjects
+# since the previous release. PRs are squash-merged, so a PR title IS its
+# changelog line: write it for users.
+#
+#   feat → Added, fix → Fixed, perf → Performance; a "!" or a
+#   "BREAKING CHANGE:" footer → Breaking. Every other type is left out.
+#
+# Preview the next section: git cliff --unreleased --tag vX.Y.Z
+# (add --ignore-tags=-alpha for a stable release: it spans the alpha cycle).
+
+[changelog]
+header = ""
+body = """
+## [{{ version }}] — {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }}\
+{% endfor %}
+{% else %}
+No user-facing changes.
+{% endfor %}\n
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+filter_commits = true
+protect_breaking_commits = true
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"
+commit_preprocessors = [
+  # GitHub doesn't autolink "(#123)" in repository files.
+  { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/gMountie/gMountie/pull/${1}))" },
+]
+commit_parsers = [
+  { message = "^[a-z]+(\\([^)]*\\))?!:", group = "<!-- 0 -->Breaking" },
+  { body = "BREAKING[ -]CHANGE", group = "<!-- 0 -->Breaking" },
+  { message = "^feat", group = "<!-- 1 -->Added" },
+  { message = "^fix", group = "<!-- 2 -->Fixed" },
+  { message = "^perf", group = "<!-- 3 -->Performance" },
+  { message = ".*", skip = true },
+]

@@ -1,6 +1,8 @@
 # Changelog
 
-All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
+All notable changes to gMountie. gMountie does not maintain backwards compatibility — wire format, config keys, and on-disk layout are versioned but not migrated — and every break is listed under **Breaking**.
+
+From v0.35.0 on, the release workflow writes each section from the merged PR titles ([conventional commits](https://www.conventionalcommits.org), see `cliff.toml`); sections up to v0.35.0 were written by hand.
 
 ## [v0.35.0] — 2026-12-08
 
