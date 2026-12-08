@@ -46,67 +46,10 @@ func init() {
 }
 
 func runLs(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags, serverAddr string) error {
-	profilePath, err := resolveProfilePath()
+	cfg, addr, err := resolveConnectConfig(cmd, args, f, tf, serverAddr)
 	if err != nil {
 		return err
 	}
-	cfgPath := configFile
-	if profilePath != "" {
-		cfgPath = profilePath
-	}
-
-	v := viper.New()
-	if cfgPath != "" {
-		v.SetConfigFile(cfgPath)
-		if err := v.ReadInConfig(); err != nil {
-			return fmt.Errorf("failed to read config file %s: %w", cfgPath, err)
-		}
-	}
-	if len(args) == 1 {
-		// Reuse the spec parser for the host portion by appending a sentinel
-		// volume, which ls does not need.
-		spec, err := parseMountSpec(args[0] + "/_")
-		if err != nil {
-			return err
-		}
-		applyMountSpec(v, spec)
-	}
-
-	if cmd.Flags().Changed("server") {
-		host, port, err := net.SplitHostPort(serverAddr)
-		if err != nil {
-			return fmt.Errorf("invalid server address %q (want host:port): %w", serverAddr, err)
-		}
-		v.Set("server.address", host)
-		v.Set("server.port", port)
-	}
-
-	// Apply a single-blob credential (--credentials / $GMOUNTIE_CREDENTIALS)
-	// over the config file but under explicit flags, exactly as mount does. It
-	// supplies the resolver endpoint + mTLS material + auth.type=mtls, so
-	// `GMOUNTIE_CREDENTIALS=... gmountie ls` lists with no host arg and no -u
-	// (mtls auth means resolveAuth skips the basic-auth username requirement).
-	if _, err := applyCredentialToViper(v); err != nil {
-		return err
-	}
-	if err := resolveAuth(cmd, v, f); err != nil {
-		return err
-	}
-	applyRpcTimeoutFlags(cmd, v, tf)
-
-	// Generic --set overrides win over the config file, env, and flags above.
-	if err := applySetOverrides(v); err != nil {
-		return err
-	}
-
-	cfg, err := config.ParseConfig(v)
-	if err != nil {
-		return fmt.Errorf("failed to parse config: %w", err)
-	}
-	if err := applyClientLogConfig(cfg); err != nil {
-		return err
-	}
-	addr := net.JoinHostPort(cfg.Server.Address, fmt.Sprintf("%d", cfg.Server.Port))
 
 	// List over a PRE-SESSION VolumeService.List call (no session handshake) so
 	// ls also works against a referral-only endpoint (a resolver that implements
@@ -118,6 +61,76 @@ func runLs(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags,
 	}
 	renderVolumes(cmd.OutOrStdout(), names)
 	return nil
+}
+
+// resolveConnectConfig builds the client config for a one-shot server query
+// (ls, version <server>): profile or -c file, then the [user@]host[:port]
+// argument, -s, a credential blob, auth and timeout flags, and --set
+// overrides, in that order of precedence (last wins). It returns the config
+// and the server's host:port.
+func resolveConnectConfig(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags, serverAddr string) (*config.Config, string, error) {
+	profilePath, err := resolveProfilePath()
+	if err != nil {
+		return nil, "", err
+	}
+	cfgPath := configFile
+	if profilePath != "" {
+		cfgPath = profilePath
+	}
+
+	v := viper.New()
+	if cfgPath != "" {
+		v.SetConfigFile(cfgPath)
+		if err := v.ReadInConfig(); err != nil {
+			return nil, "", fmt.Errorf("failed to read config file %s: %w", cfgPath, err)
+		}
+	}
+	if len(args) == 1 {
+		// Reuse the spec parser for the host portion by appending a sentinel
+		// volume, which ls does not need.
+		spec, err := parseMountSpec(args[0] + "/_")
+		if err != nil {
+			return nil, "", err
+		}
+		applyMountSpec(v, spec)
+	}
+
+	if cmd.Flags().Changed("server") {
+		host, port, err := net.SplitHostPort(serverAddr)
+		if err != nil {
+			return nil, "", fmt.Errorf("invalid server address %q (want host:port): %w", serverAddr, err)
+		}
+		v.Set("server.address", host)
+		v.Set("server.port", port)
+	}
+
+	// Apply a single-blob credential (--credentials / $GMOUNTIE_CREDENTIALS)
+	// over the config file but under explicit flags, exactly as mount does. It
+	// supplies the resolver endpoint + mTLS material + auth.type=mtls, so
+	// `GMOUNTIE_CREDENTIALS=... gmountie ls` lists with no host arg and no -u
+	// (mtls auth means resolveAuth skips the basic-auth username requirement).
+	if _, err := applyCredentialToViper(v); err != nil {
+		return nil, "", err
+	}
+	if err := resolveAuth(cmd, v, f); err != nil {
+		return nil, "", err
+	}
+	applyRpcTimeoutFlags(cmd, v, tf)
+
+	// Generic --set overrides win over the config file, env, and flags above.
+	if err := applySetOverrides(v); err != nil {
+		return nil, "", err
+	}
+
+	cfg, err := config.ParseConfig(v)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to parse config: %w", err)
+	}
+	if err := applyClientLogConfig(cfg); err != nil {
+		return nil, "", err
+	}
+	addr := net.JoinHostPort(cfg.Server.Address, fmt.Sprintf("%d", cfg.Server.Port))
+	return cfg, addr, nil
 }
 
 // renderVolumes prints one volume name per line, or a friendly note if empty.

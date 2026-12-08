@@ -12,6 +12,7 @@ import (
 	clienttls "go.gmountie.dev/gmountie/pkg/client/tls"
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 	"go.gmountie.dev/gmountie/pkg/common/grpc/snappy"
+	"go.gmountie.dev/gmountie/pkg/proto"
 
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
@@ -282,28 +283,52 @@ func NewClientFromConfig(cfg *config.Config) (Client, error) {
 // caller is authenticated per-RPC by the mTLS client cert or basic-auth creds
 // the unconnected client wires onto the dial, so no session_id is needed to list.
 func ListVolumes(cfg *config.Config) ([]string, error) {
+	var names []string
+	err := preSessionCall(cfg, func(ctx context.Context, client Client) error {
+		var err error
+		names, err = listVolumes(ctx, client)
+		return err
+	})
+	return names, err
+}
+
+// ServerVersion asks the server for its build info over a pre-session
+// VersionService.Get call, authenticated per RPC like ListVolumes (`gmountie
+// version <server>`).
+func ServerVersion(cfg *config.Config) (*proto.VersionReply, error) {
+	var reply *proto.VersionReply
+	err := preSessionCall(cfg, func(ctx context.Context, client Client) error {
+		var err error
+		reply, err = client.Version().Get(ctx, &proto.VersionRequest{})
+		return err
+	})
+	return reply, err
+}
+
+// preSessionCall dials the configured endpoint without a session handshake,
+// runs fn under the pre-session metadata budget, and closes the client. A
+// failure is annotated with the endpoint (see annotateMetaErr).
+func preSessionCall(cfg *config.Config, fn func(ctx context.Context, client Client) error) error {
 	if cfg == nil || cfg.Server == nil {
-		return nil, errors.New("config is empty")
+		return errors.New("config is empty")
 	}
 	parts, err := setupRenewer(cfg)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	endpoint := createEndpoint(cfg.Server)
 	client, err := newUnconnectedClientFn(cfg, endpoint, parts, true)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = client.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), resolveMetaTimeout(cfg))
 	defer cancel()
-
-	names, err := listVolumes(ctx, client)
-	if err != nil {
-		return nil, annotateMetaErr(endpoint, resolveMetaTimeout(cfg), parts.enabled(), err)
+	if err := fn(ctx, client); err != nil {
+		return annotateMetaErr(endpoint, resolveMetaTimeout(cfg), parts.enabled(), err)
 	}
-	return names, nil
+	return nil
 }
 
 // resolveConnectFloor is the minimum budget for the one-time pre-session
