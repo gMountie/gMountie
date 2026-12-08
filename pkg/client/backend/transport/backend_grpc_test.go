@@ -58,7 +58,7 @@ func newBackendReadStreamStub(t *testing.T, frames ...*proto.ReadFrame) *mockPro
 // call is optional, so the assertion could only ever fail that way.
 func newBackendReadStreamStubOptional(t *testing.T, frames ...*proto.ReadFrame) *mockProto.MockRpcFile_ReadClient {
 	stub := &mockProto.MockRpcFile_ReadClient{}
-	stub.Mock.Test(t)
+	stub.Test(t)
 	var idx atomic.Int64
 	stub.EXPECT().Recv().RunAndReturn(func() (*proto.ReadFrame, error) {
 		i := int(idx.Add(1) - 1)
