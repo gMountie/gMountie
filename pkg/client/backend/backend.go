@@ -1,8 +1,7 @@
-// Package backend contains the client-side filesystem implementation. backend.go
-// defines FileSystemBackend, the op-shaped interface that the go-fuse node
-// adapters in node.go delegate to. Sub-spec B's cache will decorate
-// FileSystemBackend; today there is one impl (BackendClient in
-// backend_grpc.go).
+// Package backend defines FileSystemBackend, the op-shaped interface the
+// go-fuse node adapter (fuse/gofuse) delegates to, and the pieces shared by
+// the layers that implement it (identity, observer, wal, cache, delegation,
+// and the gRPC leaf in transport; composed in mount/compose.go).
 package backend
 
 import (

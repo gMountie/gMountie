@@ -40,7 +40,7 @@ Layered as `controller → service → io`:
 
 ### Client (`pkg/client/`)
 One mount model; the FUSE adapter delegates every op to a layered `backend.FileSystemBackend` stack composed in `mount/compose.go` (outermost → innermost):
-- `backend/identity` (uid/gid rewrite) → `backend/observer` (metrics) → `backend/wal` (write-ahead log, only when `wal.enabled`) → `backend/cache` (two-tier memory + disk cache with Subscribe push invalidation, trust epochs, version-checked chunks) → `backend/delegation` write-path hook (WAL only) → `backend/transport` (the gRPC leaf: `backend_grpc.go`; per-fd write coalescing in `wal_handle.go`, retries in a windowed `retryOp`).
+- `backend/identity` (uid/gid rewrite) → `backend/observer` (metrics) → `backend/wal` (write-ahead log, only when `wal.enabled`) → `backend/cache` (two-tier memory + disk cache with Subscribe push invalidation, trust epochs, version-checked chunks) → `backend/delegation` write-path hook (WAL only) → `backend/transport` (the gRPC leaf: `backend_grpc.go` + `namespace.go`/`file_io.go`/`locks.go`/`handle.go`; per-fd write coalescing in `wal_handle.go`, retries in a windowed `retryOp`).
 - `fuse/gofuse` — the go-fuse v2 node adapter (Linux and macOS/macFUSE); `fuse/gofuse/locks.go` restores per-process POSIX lock owners at the raw layer.
 - `mount/single.go` — `SingleVolumeMounter`, used by `gmountie mount`; `mount/establish_gofuse.go` mounts (go-fuse on both OSes; `gofuse_platform_*.go` hold the macFUSE tweaks).
 - `grpc/` — gRPC client factory (TLS, auth, connection pool, optional snappy), session handshake/reattach; `config/` — client config (`--set` / `GMOUNTIE_<KEY>` overrides are struct-derived in `override.go`); `renew/` — optional client-cert auto-renewal against an external CSR endpoint.
