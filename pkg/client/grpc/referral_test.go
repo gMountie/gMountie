@@ -375,3 +375,45 @@ func (s *ReferralSuite) TestNewClientForVolume_EmptyVolumeMultipleIsError() {
 		s.False(resolver.connected)
 	})
 }
+
+// fakeVersionClient adds a VersionService to fakeClient for ServerVersion.
+type fakeVersionClient struct {
+	*fakeClient
+	vs proto.VersionServiceClient
+}
+
+func (f *fakeVersionClient) Version() proto.VersionServiceClient { return f.vs }
+
+func (s *ReferralSuite) TestServerVersion_ReturnsReplyAndCloses() {
+	vs := protomocks.NewMockVersionServiceClient(s.T())
+	vs.On("Get", mock.Anything, mock.Anything).
+		Return(&proto.VersionReply{Version: "0.35.0", Commit: "abc", Date: "2026-12-08"}, nil)
+	client := &fakeVersionClient{fakeClient: &fakeClient{}, vs: vs}
+
+	s.withStubbedBuilder(func(_ *config.Config, _ string, _ renewParts, _ bool) (Client, error) {
+		return client, nil
+	}, func() {
+		r, err := ServerVersion(baseConfig())
+		s.Require().NoError(err)
+		s.Equal("0.35.0", r.GetVersion())
+		s.False(client.connected, "a version query must not start a session")
+		s.True(client.closed)
+	})
+}
+
+func (s *ReferralSuite) TestServerVersion_TimeoutIsActionable() {
+	cfg := baseConfig()
+	vs := protomocks.NewMockVersionServiceClient(s.T())
+	vs.On("Get", mock.Anything, mock.Anything).
+		Return((*proto.VersionReply)(nil), status.Error(codes.DeadlineExceeded, "context deadline exceeded"))
+	client := &fakeVersionClient{fakeClient: &fakeClient{}, vs: vs}
+
+	s.withStubbedBuilder(func(_ *config.Config, _ string, _ renewParts, _ bool) (Client, error) {
+		return client, nil
+	}, func() {
+		_, err := ServerVersion(cfg)
+		s.Require().Error(err)
+		s.Contains(err.Error(), createEndpoint(cfg.Server))
+		s.True(client.closed)
+	})
+}

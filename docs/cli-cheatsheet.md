@@ -23,7 +23,7 @@ Every command, every flag, one page. The binary is `gmountie` — one binary, bo
 | `gmountie genpass`    | Read a password (no-echo) and print the argon2id PHC hash to paste into the server config. |
 | `gmountie fingerprint`| Print the server's TLS cert fingerprint for TOFU pinning.                |
 | `gmountie completion` | Print a shell completion script (`bash`, `zsh`, `fish`, `powershell`).    |
-| `gmountie version`    | Print the build version and exit.                                         |
+| `gmountie version`    | Print the build version. Name a server like `ls` does (`version -P home`, `version admin@host:9449`) to also print the version it runs; client and server must run the same release. |
 
 ## Global flags
 

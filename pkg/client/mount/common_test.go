@@ -164,3 +164,23 @@ func (s *BuildFSOptionsSuite) TestMountOptionsPassedThrough() {
 func TestBuildFSOptionsSuite(t *testing.T) {
 	suite.Run(t, new(BuildFSOptionsSuite))
 }
+
+type VersionsMismatchSuite struct{ suite.Suite }
+
+func TestVersionsMismatchSuite(t *testing.T) { suite.Run(t, new(VersionsMismatchSuite)) }
+
+func (s *VersionsMismatchSuite) TestVersionsMismatch() {
+	for _, tc := range []struct {
+		client, server string
+		want           bool
+	}{
+		{"0.35.0", "0.35.0", false},
+		{"0.35.0", "v0.35.0", false},
+		{"0.35.0", "0.34.0-alpha.4", true},
+		{"0.36.0-alpha.0", "0.36.0-alpha.1", true},
+		{"unknown", "0.35.0", false}, // local build
+		{"0.35.0", "", false},        // server too old to report one
+	} {
+		s.Equal(tc.want, versionsMismatch(tc.client, tc.server), "%q vs %q", tc.client, tc.server)
+	}
+}

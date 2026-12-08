@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg"
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	clientgrpc "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/proto"
@@ -142,6 +143,7 @@ func negotiateMaxWriteBytes(client clientgrpc.Client, cfg *config.FUSEConfig) in
 		)
 		return cfg.MaxWriteBytes
 	}
+	logServerVersion(pkg.GetBuildInfo().Version, reply)
 	serverFrame := int(reply.GetFrameSizeBytes())
 	if serverFrame <= 0 {
 		log.Log.Debug(
@@ -235,4 +237,32 @@ func lazyUnmount(mountPath string) error {
 			mountPath, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// logServerVersion records the server's version at mount and warns when it
+// differs from the client's: gMountie keeps no wire compatibility between
+// releases, so a mismatched pair can fail in odd ways. Builds without a release
+// version ("unknown", local `go build`) are not compared.
+func logServerVersion(clientVersion string, reply *proto.VersionReply) {
+	serverVersion := reply.GetVersion()
+	log.Log.Info("server version",
+		zap.String("server_version", serverVersion),
+		zap.String("client_version", clientVersion))
+	if versionsMismatch(clientVersion, serverVersion) {
+		log.Log.Warn("client and server versions differ; upgrade them together",
+			zap.String("server_version", serverVersion),
+			zap.String("client_version", clientVersion))
+	}
+}
+
+// versionsMismatch reports whether two release versions differ, ignoring a
+// leading "v". An empty or "unknown" version (a non-release build) never
+// mismatches.
+func versionsMismatch(a, b string) bool {
+	norm := func(v string) string { return strings.TrimPrefix(v, "v") }
+	a, b = norm(a), norm(b)
+	if a == "" || b == "" || a == "unknown" || b == "unknown" {
+		return false
+	}
+	return a != b
 }
