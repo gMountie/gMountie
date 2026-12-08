@@ -28,8 +28,9 @@ var probeStat = func(path string) (os.FileInfo, error) {
 		err error
 	}
 	ch := make(chan result, 1)
+	stat := lstat // read here: the goroutine may outlive a test's restore of lstat
 	go func() {
-		fi, err := lstat(path)
+		fi, err := stat(path)
 		ch <- result{fi, err}
 	}()
 	select {
