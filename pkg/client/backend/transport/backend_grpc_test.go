@@ -770,7 +770,7 @@ func (s *BackendClientTestSuite) TestSetAttr_RetryReusesRequestID() {
 }
 
 // TestSetAttr_InBandErrorReturnsStatus: a non-OK in-band Status travels back
-// as the syscall.Errno with nil attrs (the server stopped mid-sequence).
+// as that status with nil attrs (the server stopped mid-sequence).
 func (s *BackendClientTestSuite) TestSetAttr_InBandErrorReturnsStatus() {
 	s.fsClient.EXPECT().SetAttr(mock.Anything, mock.Anything, mock.Anything).
 		Return(&proto.SetAttrReply{Status: proto.FsError_FS_EACCES}, nil).Once()

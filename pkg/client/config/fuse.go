@@ -86,9 +86,10 @@ const (
 // the mount; max_write_bytes is additionally capped at the server's
 // advertised frame size during the version handshake.
 //
-// go-fuse v2.10.1 does not expose a separate MaxRead field — the kernel's
-// max_read is set equal to MaxWrite by the library, so one knob covers
-// both directions. There is also no CongestionThreshold field in v2.10.1.
+// go-fuse does not expose a separate MaxRead field — the kernel's max_read
+// is set equal to MaxWrite by the library, so one knob covers both
+// directions. (go-fuse v3 has MountOptions.CongestionThreshold; gMountie
+// leaves it at the kernel default.)
 type FUSEConfig struct {
 	// MaxWriteBytes bounds each FUSE WRITE (and effectively each READ —
 	// see note above) the kernel issues. Pinned to [4 KiB, 16 MiB] so

@@ -1,6 +1,7 @@
-// node.go bridges go-fuse v2 fs.NodeXXX interfaces to FileSystemBackend.
+// node.go bridges go-fuse fs.NodeXXX interfaces to FileSystemBackend.
 // Each adapter method is intentionally thin: translate path/types,
-// delegate to the backend, and translate syscall.Errno to syscall.Errno.
+// delegate to the backend, and translate the backend's proto.FsError to a
+// syscall.Errno.
 //
 // A single node type serves both the mount root and every descendant —
 // go-fuse's Inode.Path(nil) already returns "" for the root inode, so no
