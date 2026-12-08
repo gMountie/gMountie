@@ -2,7 +2,9 @@
 
 All notable changes to gMountie. Format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). gMountie does not maintain backwards compatibility across alpha releases — wire format, config keys, and on-disk layout are versioned but not migrated. Release notes call out every break.
 
-## [v0.35.0-alpha.0] — 2026-12-07
+## [v0.35.0] — 2026-12-08
+
+First stable release. It carries the same changes as `v0.35.0-alpha.0`, plus the clean-up and versioning entries under "Platforms and build".
 
 **Breaking — upgrade the client and the server together.** New RPCs (fd-based `FGetAttr`/`FSetAttr`, rename flags) mean an older client or server can't use the fixes below. On macOS, **FUSE-T is no longer supported**: install [macFUSE](https://macfuse.io). The `fuse.provider` and `fuse.fuset_backend` config keys are removed, and a client config that still sets either one fails to load — delete those lines.
 
@@ -43,6 +45,8 @@ All notable changes to gMountie. Format is loosely based on [Keep a Changelog](h
 
 - The macOS client is cgo-free and built on Linux (CI and releases no longer need a Mac). It mounts through macFUSE only.
 - `protoc` is pinned (29.3, digest-verified) and installed by `task setup:protoc`; the protos use edition 2023.
+- Versioning: alpha releases now count up toward the next stable version (`v0.36.0-alpha.0`, `alpha.1`, … then `v0.36.0`) instead of starting a new minor version on every alpha.
+- Library: `pkg/client/service` and `transport.WithCaller` are removed (`Volume().List` and the go-fuse request context replace them), and the client backend layers share one set of path helpers (`backend.JoinPath`, `ParentPath`, `BaseName`, `SplitPath`).
 
 ## [v0.34.0-alpha.4] — 2026-12-07
 

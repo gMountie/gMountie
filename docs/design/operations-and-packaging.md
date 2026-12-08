@@ -59,6 +59,15 @@ surprises.
 Releases are cut by goreleaser from the `Release` workflow (`workflow_dispatch`,
 gated on green CI).
 
+- **Versioning.** gMountie stays on 0.x: it keeps no backwards compatibility,
+  so on 1.x every break would be a new major. A cycle is a run of alphas toward
+  the next stable version, then that version: `v0.36.0-alpha.0`, `alpha.1`, …,
+  `v0.36.0`. svu (pinned v1) picks the cycle's version from conventional
+  commits when its first alpha is cut (`feat:` or a breaking change → next
+  minor, otherwise next patch) and it stays fixed: later alphas only count up,
+  and `type=production` releases the cycle's version (`-alpha.N` dropped). A
+  production release with no open cycle tags `svu next`.
+
 - **macOS artifacts build next to Linux.** The client is cgo-free on both
   platforms (go-fuse), so goreleaser cross-compiles darwin (amd64, arm64) on the
   Linux runner, in a separate `gMountie-darwin` build id that keeps the server
@@ -106,7 +115,7 @@ from GitHub Releases.
   No Worker/compute in the install path.
 - **Version resolution:** explicit `GMOUNTIE_VERSION` wins; else the stable
   channel (`releases/latest` redirect); else the newest prerelease from the
-  releases API (there is no stable release yet, so prereleases install today).
+  releases API.
 - **Integrity:** the archive name and expected SHA-256 are read from the
   release's `checksums.txt` (never reconstructed from the goreleaser name
   template), and the download is verified before extraction; cosign
