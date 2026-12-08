@@ -268,7 +268,7 @@ func (l *Layer) Stat(ctx context.Context, path string) (*backend.Attr, proto.FsE
 
 // Lookup resolves a child entry, merging overlay state when delegated.
 func (l *Layer) Lookup(ctx context.Context, parent, name string) (*backend.Attr, proto.FsError) {
-	path := joinPath(parent, name)
+	path := backend.JoinPath(parent, name)
 	if l.mgr.IsDelegated(path) {
 		if l.coord.Has(path) {
 			return l.mergedStat(ctx, path)
@@ -886,7 +886,7 @@ func (l *Layer) deferOrForward(ctx context.Context, op Op, forward func() proto.
 func (l *Layer) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
 	l.nsMu.RLock() // see nsMu
 	defer l.nsMu.RUnlock()
-	path := joinPath(parent, name)
+	path := backend.JoinPath(parent, name)
 	op := Op{Kind: OpCreate, Path: path, Mode: mode, Flags: flags}
 	switch err := l.recordDeferred(ctx, op); {
 	case err == nil:
@@ -1313,11 +1313,3 @@ func (l *Layer) Close() error {
 }
 
 // ── path helpers ──────────────────────────────────────────────────────────────
-
-// joinPath mirrors memfs / cache conventions: root parent "" means no prefix.
-func joinPath(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return parent + "/" + name
-}

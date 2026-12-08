@@ -28,17 +28,8 @@ func NewLayer(inner backend.FileSystemBackend, m *Manager) backend.FileSystemBac
 	return &layer{PassthroughBackend: backend.PassthroughBackend{Inner: inner}, inner: inner, mgr: m}
 }
 
-// joinPath joins parent and name with a "/" separator. An empty parent
-// returns name unchanged, matching the transport helper's semantics.
-func joinPath(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return parent + "/" + name
-}
-
 func (l *layer) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
-	l.mgr.Record(joinPath(parent, name))
+	l.mgr.Record(backend.JoinPath(parent, name))
 	return l.inner.Create(ctx, parent, name, flags, mode)
 }
 

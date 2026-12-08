@@ -704,7 +704,7 @@ func (ov *Overlay) OwnsFull(path string) bool {
 func (ov *Overlay) Masked(path string) bool {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()
-	for d := parentOf(path); ; d = parentOf(d) {
+	for d := backend.ParentPath(path); ; d = backend.ParentPath(d) {
 		if n, ok := ov.nodes[d]; ok && d != "" && (n.tomb || !n.baseDelta) {
 			return true
 		}
@@ -729,19 +729,12 @@ func (ov *Overlay) HasAncestor(path string) bool {
 	ov.mu.RLock()
 	defer ov.mu.RUnlock()
 	for d := path; d != ""; {
-		d = parentOf(d)
+		d = backend.ParentPath(d)
 		if _, ok := ov.nodes[d]; ok {
 			return true
 		}
 	}
 	return false
-}
-
-func parentOf(p string) string {
-	if i := strings.LastIndexByte(p, '/'); i >= 0 {
-		return p[:i]
-	}
-	return ""
 }
 
 func (ov *Overlay) Has(path string) bool {
@@ -790,7 +783,7 @@ func (ov *Overlay) ListMerge(dirPath string, base []backend.DirEntryPlus) []back
 	// Determine which names under dirPath have pending state.
 	pendingChildren := make(map[string]*overlayNode)
 	for p, n := range ov.nodes {
-		parent, name := splitPath2(p)
+		parent, name := backend.SplitPath(p)
 		if parent == dirPath {
 			pendingChildren[name] = n
 		}
@@ -813,7 +806,7 @@ func (ov *Overlay) ListMerge(dirPath string, base []backend.DirEntryPlus) []back
 		if _, inBase := baseNames[name]; inBase {
 			continue // already represented (possibly updated) in base pass above
 		}
-		fullPath := joinPath2(dirPath, name)
+		fullPath := backend.JoinPath(dirPath, name)
 		_ = fullPath // path available for future diagnostic use
 		out = append(out, backend.DirEntryPlus{
 			DirEntry: backend.DirEntry{
@@ -921,27 +914,4 @@ func (ov *Overlay) Paths() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// ── path helpers ──────────────────────────────────────────────────────────────
-
-// splitPath2 splits a clean path into (parent, name). Root "" returns ("", "").
-// Mirrors memfs.pathParent / baseName conventions.
-func splitPath2(p string) (parent, name string) {
-	if p == "" {
-		return "", ""
-	}
-	idx := strings.LastIndex(p, "/")
-	if idx < 0 {
-		return "", p
-	}
-	return p[:idx], p[idx+1:]
-}
-
-// joinPath2 mirrors memfs.joinPath: root parent "" means no prefix.
-func joinPath2(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return parent + "/" + name
 }

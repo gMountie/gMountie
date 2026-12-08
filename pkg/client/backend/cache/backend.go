@@ -7,7 +7,6 @@ package cache
 
 import (
 	"context"
-	"strings"
 	"sync/atomic"
 	"syscall"
 
@@ -239,7 +238,7 @@ func (b *cachedBackend) invalidateSubtree(path string) {
 // flushes — only just-flushed paths go cold and re-fetch once — avoiding the
 // per-op-invalidation RTT storm that starved npm install.
 func (b *cachedBackend) InvalidatePath(p string) {
-	parent := pathParent(p)
+	parent := backend.ParentPath(p)
 	b.attr.invalidate(p)
 	b.data.invalidatePath(p)
 	b.xattr.invalidate(p)
@@ -299,7 +298,7 @@ func (b *cachedBackend) revalidate(ctx context.Context, path string, cachedVersi
 	b.attr.invalidate(path)
 	b.data.invalidatePath(path)
 	b.dir.invalidate(path)
-	b.dir.invalidate(pathParent(path))
+	b.dir.invalidate(backend.ParentPath(path))
 	if st == proto.FsError_FS_ENOENT {
 		b.attr.putNegativeIf(path, epoch, tok)
 		b.rec.CacheRevalidationInc("enoent")
@@ -385,7 +384,7 @@ func (b *cachedBackend) statFromInner(ctx context.Context, p string) (*backend.A
 }
 
 func (b *cachedBackend) Lookup(ctx context.Context, parent, name string) (*backend.Attr, proto.FsError) {
-	full := joinPath(parent, name)
+	full := backend.JoinPath(parent, name)
 	return b.cachedAttrLookup(ctx, full, func() (*backend.Attr, proto.FsError) {
 		if b.absentFromListing(parent, name) {
 			b.rec.CacheHitInc("memory", "dir_negative")
@@ -496,13 +495,13 @@ func (b *cachedBackend) listDirFromInner(ctx context.Context, p string) ([]backe
 			if e.Attr != nil && b.dir.current(p, dirTok) {
 				// Child attrs sampled with the listing: skip if the directory
 				// (hence possibly this child) was invalidated meanwhile.
-				child := joinPath(p, e.Name)
+				child := backend.JoinPath(p, e.Name)
 				b.attr.putPositiveIf(child, e.Attr, epoch, attrSnap.tokenAt(child))
 			}
 			if e.XattrListed {
 				// Cache the names (empty == "no xattrs"), so the kernel's per-file
 				// listxattr after this readdir is a local hit — the cold-pass win.
-				b.xattr.put(joinPath(p, e.Name), e.XattrNames)
+				b.xattr.put(backend.JoinPath(p, e.Name), e.XattrNames)
 			}
 		}
 		// The dir cache keeps the plain dirent shape: per-path attrs live in
@@ -719,7 +718,7 @@ func (b *cachedBackend) Access(ctx context.Context, p string, mode uint32) proto
 func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(linkPath)
-	parent := pathParent(linkPath)
+	parent := backend.ParentPath(linkPath)
 	ptok := b.dir.editToken(parent)
 	a, st := b.Inner.Symlink(ctx, target, linkPath)
 	if st != proto.FsError_FS_OK {
@@ -727,7 +726,7 @@ func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*
 		return nil, st
 	}
 	untouched := b.attr.current(linkPath, tok)
-	b.addToParent(parent, ptok, pathBase(linkPath), a, untouched)
+	b.addToParent(parent, ptok, backend.BaseName(linkPath), a, untouched)
 	b.attr.bumpParentEntryAdded(parent) // #158: symlink create doesn't change parent nlink (see Create)
 	b.attr.invalidate(linkPath)
 	b.access.invalidate(linkPath)
@@ -825,7 +824,7 @@ func (b *cachedBackend) track(ch *cachedHandle) *cachedHandle {
 }
 
 func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
-	full := joinPath(parent, name)
+	full := backend.JoinPath(parent, name)
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(full)
 	ptok := b.dir.editToken(parent)
@@ -981,7 +980,7 @@ func (b *cachedBackend) FGetAttr(ctx context.Context, fh backend.FileHandle) (*b
 func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(p)
-	parent := pathParent(p)
+	parent := backend.ParentPath(p)
 	ptok := b.dir.editToken(parent)
 	ctok := b.dir.token(p) // a push for p/x racing the RPC must veto "empty"
 	a, st := b.Inner.Mkdir(ctx, p, mode)
@@ -990,7 +989,7 @@ func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*back
 		return nil, st
 	}
 	untouched := b.attr.current(p, tok)
-	b.addToParent(parent, ptok, pathBase(p), a, untouched)
+	b.addToParent(parent, ptok, backend.BaseName(p), a, untouched)
 	b.dir.putEmptyIf(p, epoch, ctok)
 	b.attr.invalidate(parent)
 	b.attr.invalidate(p) // drop any negative-cached entry for the just-created path
@@ -1001,7 +1000,7 @@ func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*back
 
 func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	tok := b.attr.token(p)
-	parent := pathParent(p)
+	parent := backend.ParentPath(p)
 	ptok := b.dir.editToken(parent)
 	st := b.Inner.Rmdir(ctx, p)
 	if st != proto.FsError_FS_OK {
@@ -1013,7 +1012,7 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 	b.access.invalidate(p)
 	b.getxattr.invalidate(p)
 	b.dir.invalidate(p)
-	b.removeFromParent(parent, ptok, pathBase(p), untouched)
+	b.removeFromParent(parent, ptok, backend.BaseName(p), untouched)
 	b.attr.invalidate(parent) // Rmdir changes the parent's mtime
 	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -1021,7 +1020,7 @@ func (b *cachedBackend) Rmdir(ctx context.Context, p string) proto.FsError {
 
 func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	tok := b.attr.token(p)
-	parent := pathParent(p)
+	parent := backend.ParentPath(p)
 	ptok := b.dir.editToken(parent)
 	st := b.Inner.Unlink(ctx, p)
 	if st != proto.FsError_FS_OK {
@@ -1034,7 +1033,7 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	b.getxattr.invalidate(p)
 	b.data.invalidatePath(p)
 	b.open.Unlink(p)
-	b.removeFromParent(parent, ptok, pathBase(p), untouched)
+	b.removeFromParent(parent, ptok, backend.BaseName(p), untouched)
 	b.attr.invalidate(parent) // Unlink changes the parent's mtime
 	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
@@ -1054,11 +1053,11 @@ func (b *cachedBackend) DeferredUnlink(path string) {
 
 func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
 	tok := b.attr.token(oldPath)
-	oldParent := pathParent(oldPath)
-	newParent := pathParent(newPath)
+	oldParent := backend.ParentPath(oldPath)
+	newParent := backend.ParentPath(newPath)
 	otok := b.dir.editToken(oldParent)
 	ntok := b.dir.editToken(newParent)
-	src, srcKnown := b.listedEntry(oldParent, pathBase(oldPath))
+	src, srcKnown := b.listedEntry(oldParent, backend.BaseName(oldPath))
 	st := b.Inner.Rename(ctx, oldPath, newPath, flags)
 	if st != proto.FsError_FS_OK {
 		b.dir.invalidate(oldParent) // the op may have run server-side (see mutationFailed)
@@ -1158,26 +1157,6 @@ func unwrapHandle(fh backend.FileHandle) backend.FileHandle {
 	return fh
 }
 
-// joinPath joins parent and name into the cache key. It MUST mirror the io
-// layer's join byte-for-byte (pkg/client/backend/backend_grpc.go joinPath: raw
-// parent + "/" + name, empty-parent passthrough) so a cache key always equals
-// the wire path the server sees. The wire path is the invalidation source of
-// truth — path.Join normalization here would let the same (parent,name) yield a
-// cache key that never matches a Subscribe event's path (MN-L2). FUSE paths are
-// already clean, so normalization buys nothing.
-func joinPath(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return parent + "/" + name
-}
-
-// pathBase returns the final component of p (its name in pathParent(p)'s
-// listing).
-func pathBase(p string) string {
-	return p[strings.LastIndex(p, "/")+1:]
-}
-
 // Failed mutations (mutationFailed): every path-mutating wrapper drops the
 // parent listing(s) on a non-OK status. A failure is not proof the op didn't
 // run — the transport surfaces an error after an ambiguous retry, and this
@@ -1240,8 +1219,8 @@ func (b *cachedBackend) listedEntry(parent, name string) (backend.DirEntry, bool
 // listing can't gain the entry and is dropped. Overwriting an existing target
 // replaces its entry (withEntry matches by name).
 func (b *cachedBackend) renameInListings(oldPath, newPath string, src backend.DirEntry, srcKnown bool, otok, ntok editToken) {
-	oldParent, newParent := pathParent(oldPath), pathParent(newPath)
-	oldName, newName := pathBase(oldPath), pathBase(newPath)
+	oldParent, newParent := backend.ParentPath(oldPath), backend.ParentPath(newPath)
+	oldName, newName := backend.BaseName(oldPath), backend.BaseName(newPath)
 	moved := src
 	moved.Name = newName
 	if oldParent == newParent {
@@ -1260,17 +1239,4 @@ func (b *cachedBackend) renameInListings(oldPath, newPath string, src backend.Di
 		return
 	}
 	b.dir.invalidate(newParent)
-}
-
-// pathParent returns the parent directory portion of p. "" represents the
-// mount root in our path convention; the root's parent is also "".
-func pathParent(p string) string {
-	if p == "" || p == "/" {
-		return ""
-	}
-	idx := strings.LastIndex(p, "/")
-	if idx <= 0 {
-		return ""
-	}
-	return p[:idx]
 }
