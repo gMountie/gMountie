@@ -7,9 +7,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -86,7 +86,7 @@ func (s *CopyRangeSuite) TestCopyOverlapSameFile_EINVAL() {
 	s.T().Cleanup(func() { src.Release(); dst.Release() })
 
 	_, st := CopyFileRange(src, dst, 0, 1024, 4096) // [0,4096) vs [1024,5120) overlap
-	s.Equal(fuse.Status(syscall.EINVAL), st)
+	s.Equal(syscall.EINVAL, st)
 }
 
 // The generic loop must produce identical results to the fd path and apply
@@ -111,7 +111,7 @@ func (s *CopyRangeSuite) TestCopyGenericOverlap_EINVAL() {
 	s.T().Cleanup(func() { src.Release(); dst.Release() })
 
 	_, st := copyRangeGeneric(src, dst, 0, 1024, 4096)
-	s.Equal(fuse.Status(syscall.EINVAL), st)
+	s.Equal(syscall.EINVAL, st)
 }
 
 func (s *CopyRangeSuite) TestLseekDataAndHole() {
@@ -127,11 +127,11 @@ func (s *CopyRangeSuite) TestLseekDataAndHole() {
 func (s *CopyRangeSuite) TestLseekPastEOF_ENXIO() {
 	f := s.rawFile("lseek2", []byte("abc"))
 	_, st := Lseek(f, 100, unix.SEEK_DATA)
-	s.Equal(fuse.Status(syscall.ENXIO), st)
+	s.Equal(syscall.ENXIO, st)
 }
 
 func (s *CopyRangeSuite) TestLseekNonRawFile_ENOTSUP() {
-	_, st := Lseek(nodefs.NewDefaultFile(), 0, unix.SEEK_DATA)
+	_, st := Lseek(vfs.DefaultFile{}, 0, unix.SEEK_DATA)
 	s.Equal(fuse.ENOTSUP, st)
 }
 
@@ -175,7 +175,7 @@ func (s *CopyRangeSuite) TestCopyFallbackViaPublicEntry() {
 	src := s.rawFile("psrc", []byte("public entry fallback"))
 	dst := s.rawFile("pdst", nil)
 	// Wrap src so it is not a *RawFdFile; reads still work via the inner file.
-	wrapped := nodefs.NewReadOnlyFile(src)
+	wrapped := struct{ vfs.File }{src}
 	n, st := CopyFileRange(wrapped, dst, 0, 0, 21)
 	s.Equal(fuse.OK, st)
 	s.Equal(uint64(21), n)

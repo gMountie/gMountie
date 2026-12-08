@@ -2,9 +2,10 @@ package service
 
 import (
 	"context"
+	"syscall"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -22,10 +23,10 @@ func (s *FileStreamingTestSuite) TestStream_FrameBufferIsPooledNotAllocatedPerCa
 	ctx := context.Background()
 
 	// Alloc-free fileRead (reports a full frame, copies nothing) and emit.
-	fileRead := func(buf []byte, off int64) (int, fuse.Status) {
+	fileRead := func(buf []byte, off int64) (int, syscall.Errno) {
 		return len(buf), fuse.OK
 	}
-	emit := func(data []byte, st fuse.Status) error { return nil }
+	emit := func(data []byte, st syscall.Errno) error { return nil }
 
 	run := func() {
 		_ = streamer.Stream(ctx, frameSize, 0, fileRead, emit)

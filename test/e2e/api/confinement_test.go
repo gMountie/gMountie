@@ -19,7 +19,7 @@ import (
 // server. Confinement must turn every such escape into a reply.Status of
 // EACCES before the path ever touches a real syscall.
 //
-// Note: gMountie's FUSE controllers do not surface fuse.Status as gRPC
+// Note: gMountie's FUSE controllers do not surface syscall.Errno as gRPC
 // errors — the FUSE status code rides as an int32 on the reply, with
 // err==nil from the gRPC call itself. We assert against reply.Status.
 type ConfinementWireSuite struct {

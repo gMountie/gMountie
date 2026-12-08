@@ -1,7 +1,7 @@
 package io
 
 import (
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
 // accessAllowed implements a POSIX access(2) check of `mode` (R_OK=4, W_OK=2,

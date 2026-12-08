@@ -16,9 +16,9 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
-	pathfsmock "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"
@@ -142,7 +142,7 @@ func (s *DelegationHandlerSuite) TestForeignMkdirRecallsHolder() {
 	s.arbiter.Request(s.sidA, "d", "userA", s.vol, "")
 
 	// Wire the filesystem mock.
-	mockFs := new(pathfsmock.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().Mkdir("d/sub", uint32(0), mock.Anything).Return(fuse.OK)
@@ -164,7 +164,7 @@ func (s *DelegationHandlerSuite) TestForeignMkdirRecallsHolder() {
 // TestPiggybackedRequestReturnsGrant: a MkdirRequest with a piggybacked
 // DelegationRequest{Root: "proj"} must return a grant in the reply.
 func (s *DelegationHandlerSuite) TestPiggybackedRequestReturnsGrant() {
-	mockFs := new(pathfsmock.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().Mkdir("proj/x", uint32(0), mock.Anything).Return(fuse.OK)
@@ -192,7 +192,7 @@ func (s *DelegationHandlerSuite) TestPiggybackedRequestReturnsGrant() {
 func (s *DelegationHandlerSuite) TestGetAttrRecallsForeignDelegation() {
 	s.grantTo(s.sidA, "proj")
 
-	mockFs := new(pathfsmock.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().GetAttr("proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
@@ -213,7 +213,7 @@ func (s *DelegationHandlerSuite) TestGetAttrRecallsForeignDelegation() {
 func (s *DelegationHandlerSuite) TestGetAttrSelfAccessDoesNotRecall() {
 	s.grantTo(s.sidA, "proj")
 
-	mockFs := new(pathfsmock.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().GetAttr("proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
@@ -236,7 +236,7 @@ func (s *DelegationHandlerSuite) TestGetAttrRecallFailureReturnsEAGAIN() {
 	s.grantTo(s.sidA, "proj")
 	s.recaller.err = errors.New("recall timed out")
 
-	mockFs := new(pathfsmock.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	// GetAttr must never reach the filesystem: arbitration short-circuits first.
@@ -260,7 +260,7 @@ func (s *DelegationHandlerSuite) TestGetAttrIfChangedRecallFailureReturnsUnavail
 	s.grantTo(s.sidA, "proj")
 	s.recaller.err = errors.New("recall timed out")
 
-	mockFs := new(pathfsmock.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	// GetAttr must never reach the filesystem: arbitration short-circuits first.
@@ -311,7 +311,7 @@ func (s *DelegationHandlerSuite) TestLseekRecallsForeignDelegation() {
 func (s *DelegationHandlerSuite) TestCrossVolumeContentionDoesNotRecall() {
 	s.arbiter.Request(s.sidA, "proj", "userA", "vol1", "")
 
-	mockFs := new(pathfsmock.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "vol2", mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
 	mockFs.EXPECT().GetAttr("proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()

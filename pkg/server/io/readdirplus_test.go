@@ -7,8 +7,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
@@ -253,12 +252,12 @@ func (s *BoundReadDirPlusSuite) TestForwardsUnderCredentialSwitch() {
 	s.Equal([]int{1001, syscall.Geteuid()}, s.fsuidCalls)
 }
 
-// TestFallsBackWhenInnerLacksCapability: wrapping a plain pathfs loopback
+// TestFallsBackWhenInnerLacksCapability: wrapping a plain loopback
 // (no ReadDirPlus) yields the OpenDir listing with nil attrs.
 func (s *BoundReadDirPlusSuite) TestFallsBackWhenInnerLacksCapability() {
 	dir := s.T().TempDir()
 	s.Require().NoError(os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644))
-	inner := pathfs.NewLoopbackFileSystem(dir)
+	inner := newPlainLoopback(s.T(), dir)
 	_, isPlusser := inner.(ReadDirPlusser)
 	s.Require().False(isPlusser, "fixture must NOT implement ReadDirPlus")
 

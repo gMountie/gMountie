@@ -3,7 +3,6 @@ package io
 import (
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -12,7 +11,7 @@ type BoundFSSuite struct{ suite.Suite }
 func TestBoundFSSuite(t *testing.T) { suite.Run(t, new(BoundFSSuite)) }
 
 func (s *BoundFSSuite) TestBindIsAllocationCheap() {
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	id := &Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}}
 	allocs := testing.AllocsPerRun(100, func() {
 		_ = NewIdentityBoundFS(base, id)
@@ -23,7 +22,7 @@ func (s *BoundFSSuite) TestBindIsAllocationCheap() {
 }
 
 func (s *BoundFSSuite) TestCapsRoundTripThroughBoundFS() {
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	id := &Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}, Caps: []string{"dac_override"}}
 	bound := NewIdentityBoundFS(base, id).(*resolverBoundFS)
 	resolved, err := bound.resolve(bound.principal)
@@ -38,7 +37,7 @@ func (s *BoundFSSuite) TestCapsRoundTripThroughBoundFS() {
 // the identity is copied at construction, so a caller mutating the original
 // *Identity afterwards does not affect the bound FS.
 func (s *BoundFSSuite) TestIdentityBoundFSSnapshotsIdentity() {
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	id := &Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}}
 	bound := NewIdentityBoundFS(base, id).(*resolverBoundFS)
 	id.Uid = 4242 // mutate after construction

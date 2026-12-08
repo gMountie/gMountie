@@ -13,9 +13,9 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/principal"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"github.com/pkg/errors"
 	"github.com/puzpuzpuz/xsync/v3"
 	"go.uber.org/zap"
@@ -73,11 +73,11 @@ type VolumeService interface {
 	// List lists all volumes accessible to the principal in ctx.
 	List(ctx context.Context) ([]common.Volume, error)
 	// GetVolumeFileSystem gets the filesystem for a volume.
-	GetVolumeFileSystem(name string) (pathfs.FileSystem, error)
+	GetVolumeFileSystem(name string) (vfs.FileSystem, error)
 	// BindIdentity resolves the request's identity for a volume and returns a
 	// per-request identity-bound filesystem wrapping the volume's loopback,
 	// together with the resolved Identity so callers need not re-resolve it.
-	BindIdentity(ctx context.Context, volume string, caller *Caller) (pathfs.FileSystem, Identity, error)
+	BindIdentity(ctx context.Context, volume string, caller *Caller) (vfs.FileSystem, Identity, error)
 	// ResolveIdentity resolves the request's server-side identity for a volume
 	// (principal from ctx for mapped modes; wire caller for passthrough).
 	ResolveIdentity(ctx context.Context, volume string, caller *Caller) (Identity, error)
@@ -180,7 +180,7 @@ func (s *VolumeServiceImpl) recordIdentityResolveFailure(volume, mode string, er
 // volumeEntry consolidates all per-volume state, eliminating the partial-write
 // hazard from maintaining multiple parallel maps.
 type volumeEntry struct {
-	fs       pathfs.FileSystem
+	fs       vfs.FileSystem
 	resolver IdentityResolver // nil for passthrough
 	mapping  config.MappingConfig
 }
@@ -207,7 +207,7 @@ type VolumeServiceImpl struct {
 	// mapped modes. Entries are safe to reuse indefinitely because the wrapper
 	// holds a reference to the TTL-cached resolver and resolves identity fresh on
 	// every op — staleness is bounded by the resolver's own TTL.
-	boundFSCache *xsync.MapOf[boundFSCacheKey, pathfs.FileSystem]
+	boundFSCache *xsync.MapOf[boundFSCacheKey, vfs.FileSystem]
 
 	// metrics records per-volume authorization and identity-resolution denials.
 	// Never nil — defaults to a noop sink so tests and metrics-disabled servers
@@ -227,7 +227,7 @@ func NewVolumeService(cfg *config.Config, options ...VolumeServiceOptions) (Volu
 		config:       cfg,
 		volumes:      make(map[string]*volumeEntry),
 		middleware:   make([]io.Middleware, 0),
-		boundFSCache: xsync.NewMapOf[boundFSCacheKey, pathfs.FileSystem](),
+		boundFSCache: xsync.NewMapOf[boundFSCacheKey, vfs.FileSystem](),
 		metrics:      noopVolumeMetrics{},
 	}
 	for _, option := range options {
@@ -270,7 +270,7 @@ func (s *VolumeServiceImpl) List(ctx context.Context) ([]common.Volume, error) {
 }
 
 // GetVolumeFileSystem gets the filesystem for a volume.
-func (s *VolumeServiceImpl) GetVolumeFileSystem(name string) (pathfs.FileSystem, error) {
+func (s *VolumeServiceImpl) GetVolumeFileSystem(name string) (vfs.FileSystem, error) {
 	entry, ok := s.volumes[name]
 	if !ok {
 		return nil, errors.Errorf("volume %s not found", name)
@@ -351,7 +351,7 @@ func (s *VolumeServiceImpl) Resolve(ctx context.Context, volume string) (string,
 // When identityEnforceable returns false (non-root, dev/CI) the bare loopback
 // is returned alongside a best-effort identity (zero on resolve error) so
 // attr-returning handlers can still populate Owner names without changing creds.
-func (s *VolumeServiceImpl) BindIdentity(ctx context.Context, volume string, caller *Caller) (pathfs.FileSystem, Identity, error) {
+func (s *VolumeServiceImpl) BindIdentity(ctx context.Context, volume string, caller *Caller) (vfs.FileSystem, Identity, error) {
 	if err := s.PrincipalCanAccess(ctx, volume); err != nil {
 		return nil, Identity{}, err
 	}
@@ -376,7 +376,7 @@ func (s *VolumeServiceImpl) BindIdentity(ctx context.Context, volume string, cal
 		return nil, Identity{}, err
 	}
 
-	var boundFS pathfs.FileSystem
+	var boundFS vfs.FileSystem
 	if entry.mapping.Mode == config.MappingModePassthrough {
 		// Passthrough: identity is per-RPC (wire Caller uid/gid) — never cache,
 		// and never executor-route: the identity space is unbounded (arbitrary
@@ -399,7 +399,7 @@ func (s *VolumeServiceImpl) BindIdentity(ctx context.Context, volume string, cal
 				}
 				return io.Identity{Uid: id.Uid, Gid: id.Gid, Gids: id.Gids, Caps: id.Caps}, nil
 			})
-			var w pathfs.FileSystem
+			var w vfs.FileSystem
 			if resolverIsConstant(resolver) && s.executorWorkers() > 0 {
 				// Executor mode (opt-in, experimental): route this constant
 				// identity's (squash/static) ops through the process-wide
@@ -540,7 +540,7 @@ func passthroughIdentity(m config.MappingConfig, caller *Caller) Identity {
 const defaultAnonUid = 65534
 
 // applyMiddleware wraps fs through all registered middleware layers.
-func (s *VolumeServiceImpl) applyMiddleware(fs pathfs.FileSystem) pathfs.FileSystem {
+func (s *VolumeServiceImpl) applyMiddleware(fs vfs.FileSystem) vfs.FileSystem {
 	for _, mw := range s.middleware {
 		fs = mw(fs)
 	}

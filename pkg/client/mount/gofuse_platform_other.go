@@ -2,7 +2,7 @@
 
 package mount
 
-import "github.com/hanwen/go-fuse/v2/fuse"
+import "github.com/hanwen/go-fuse/v3/fuse"
 
 // applyGoFusePlatformOptions is a no-op off darwin: Linux keeps DirectMount and
 // adds no Finder options.

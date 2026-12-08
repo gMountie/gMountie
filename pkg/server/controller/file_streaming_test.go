@@ -2,17 +2,17 @@ package controller
 
 import (
 	"context"
+	"syscall"
 	"testing"
 
-	nodefs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/nodefs"
-	pathfs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	mockservice "go.gmountie.dev/gmountie/internal/mocks/pkg/server/service"
+	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc"
@@ -59,7 +59,7 @@ type chunkedReader struct {
 	data []byte
 }
 
-func (r *chunkedReader) Read(buf []byte, off int64) (fuse.ReadResult, fuse.Status) {
+func (r *chunkedReader) Read(buf []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	if off >= int64(len(r.data)) {
 		return fuse.ReadResultData(nil), fuse.OK
 	}
@@ -76,11 +76,11 @@ func (r *chunkedReader) Read(buf []byte, off int64) (fuse.ReadResult, fuse.Statu
 type failingReader struct {
 	data           []byte
 	failAfterBytes int64
-	failStatus     fuse.Status
+	failStatus     syscall.Errno
 	served         int64
 }
 
-func (r *failingReader) Read(buf []byte, off int64) (fuse.ReadResult, fuse.Status) {
+func (r *failingReader) Read(buf []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	if r.served >= r.failAfterBytes {
 		return nil, r.failStatus
 	}
@@ -126,8 +126,8 @@ func (s *StreamingReadSuite) TearDownTest() {
 // the fd. The chunkedReader is wrapped in a MockFile so we can rely on the
 // existing nodefs mock infrastructure.
 func (s *StreamingReadSuite) registerFile(payload []byte) uint64 {
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Maybe()
 	reader := &chunkedReader{data: payload}
 	mockFile.EXPECT().
@@ -212,8 +212,8 @@ func (s *StreamingReadSuite) TestRead_MidStreamErrorEmitsTerminalErrnoFrame() {
 		payload[i] = byte(i % 251)
 	}
 
-	mockFs := new(pathfs2.MockFileSystem)
-	mockFile := new(nodefs2.MockFile)
+	mockFs := new(vfsmock.MockFileSystem)
+	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Maybe()
 	reader := &failingReader{data: payload, failAfterBytes: int64(s.frameSize), failStatus: fuse.EIO}
 	mockFile.EXPECT().

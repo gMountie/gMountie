@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 // BoundFSKillPrivSuite guards the SERVER-SIDE half of the HANDLE_KILLPRIV_V2
@@ -56,7 +56,7 @@ func (s *BoundFSKillPrivSuite) SetupTest() {
 	s.tempDir = dir
 }
 
-func (s *BoundFSKillPrivSuite) newBoundFS(id *Identity) pathfs.FileSystem {
+func (s *BoundFSKillPrivSuite) newBoundFS(id *Identity) vfs.FileSystem {
 	base, err := NewLocalFilesystem(s.tempDir)
 	s.Require().NoError(err)
 	return NewIdentityBoundFS(base, id)
@@ -97,7 +97,7 @@ func (s *BoundFSKillPrivSuite) TestSetgidStrippedForForeignGroupPrincipal() {
 
 	// Principal: non-root owner, NOT a member of kpForeignGID.
 	id := &Identity{Uid: kpPrincipalUID, Gid: kpPrincipalUID, Gids: []uint32{kpPrincipalUID}}
-	st := s.newBoundFS(id).Chmod(name, 0o2755, &fuse.Context{})
+	st := s.newBoundFS(id).Chmod(name, 0o2755, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, st, "owner chmod should succeed (the bit is silently stripped, not refused)")
 
 	post, err := os.Stat(backing)
@@ -118,7 +118,7 @@ func (s *BoundFSKillPrivSuite) TestSetgidKeptForOwnGroupPrincipal() {
 
 	// Principal owns the file AND is a member of its group kpForeignGID.
 	id := &Identity{Uid: kpPrincipalUID, Gid: kpPrincipalUID, Gids: []uint32{kpPrincipalUID, kpForeignGID}}
-	st := s.newBoundFS(id).Chmod(name, 0o2755, &fuse.Context{})
+	st := s.newBoundFS(id).Chmod(name, 0o2755, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, st, "owner chmod should succeed")
 
 	post, err := os.Stat(backing)

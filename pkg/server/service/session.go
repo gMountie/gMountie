@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/common"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/google/uuid"
-	"github.com/hanwen/go-fuse/v2/fuse/nodefs"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/pkg/errors"
 	"github.com/puzpuzpuz/xsync/v3"
@@ -23,7 +23,7 @@ import (
 // the fd was opened on — fd-based RPCs must only honour the fd for that
 // volume (the controller enforces the binding).
 type FileEntry struct {
-	File   nodefs.File
+	File   vfs.File
 	Volume string
 	Fd     uint64
 	// path is the file's current volume-relative path. It follows renames of
@@ -105,7 +105,7 @@ type Session interface {
 	// RegisterFile records an open file under a fresh fd, bound to the volume
 	// it was opened on. The binding is what lets fd-based RPCs reject a
 	// client-supplied volume that doesn't match the fd's volume.
-	RegisterFile(volume, path string, file nodefs.File) uint64
+	RegisterFile(volume, path string, file vfs.File) uint64
 	GetFile(fd uint64) (*FileEntry, bool)
 	ReleaseFile(fd uint64)
 	// ReleaseAll releases every fd in the session, returning the number of
@@ -248,11 +248,11 @@ func (s *sessionImpl) ID() string        { return s.id }
 func (s *sessionImpl) Principal() string { return s.principal }
 func (s *sessionImpl) Serial() string    { return s.serial }
 
-func (s *sessionImpl) RegisterFile(volume, path string, file nodefs.File) uint64 {
+func (s *sessionImpl) RegisterFile(volume, path string, file vfs.File) uint64 {
 	// A handler can hold this *sessionImpl (via Get) while a concurrent reap
 	// wins the sessions claim, sets reaped, and drains the fd table. Without a
 	// guard a late RegisterFile would re-populate the drained table — leaking
-	// the nodefs.File and permanently inflating the open-files gauge.
+	// the vfs.File and permanently inflating the open-files gauge.
 	//
 	// The early Load below is only a fast-path: the reaped check and the Store
 	// further down are NOT atomic, so a reap can still win in between (read

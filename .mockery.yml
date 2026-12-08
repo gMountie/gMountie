@@ -5,12 +5,6 @@ template: testify
 template-data:
   unroll-variadic: true
 packages:
-  github.com/hanwen/go-fuse/v2/fuse/nodefs:
-    interfaces:
-      File: {}
-  github.com/hanwen/go-fuse/v2/fuse/pathfs:
-    interfaces:
-      FileSystem: {}
   go.gmountie.dev/gmountie/pkg/client/grpc:
     config:
       all: true
@@ -37,6 +31,10 @@ packages:
       SessionService_KeepaliveClient: {}
       VersionServiceClient: {}
       VolumeServiceClient: {}
+  go.gmountie.dev/gmountie/pkg/server/vfs:
+    interfaces:
+      FileSystem: {}
+      File: {}
   go.gmountie.dev/gmountie/pkg/server/service:
     interfaces:
       VolumeService: {}

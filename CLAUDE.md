@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-gMountie is a network filesystem built on FUSE (via `github.com/hanwen/go-fuse/v2`) and gRPC. A server (`gmountie serve`) exposes configured local directories as named "volumes"; a client (`gmountie mount`) mounts a volume locally via FUSE and proxies syscalls to the server over gRPC. It ships as a single `gmountie` binary (server + single-volume CLI client) plus the importable `pkg/...` library — no desktop UI.
+gMountie is a network filesystem built on FUSE (via `github.com/hanwen/go-fuse/v3`) and gRPC. A server (`gmountie serve`) exposes configured local directories as named "volumes"; a client (`gmountie mount`) mounts a volume locally via FUSE and proxies syscalls to the server over gRPC. It ships as a single `gmountie` binary (server + single-volume CLI client) plus the importable `pkg/...` library — no desktop UI.
 
 The server (`gmountie serve`) is Linux-only; the CLI client (`gmountie mount`/`ls`) also builds and runs on macOS (via macFUSE; cgo-free, cross-compiled from Linux) — see the `//go:build linux || darwin` tags in `cmd/commands/`.
 
@@ -33,6 +33,7 @@ E2E tests live in `test/e2e/` and spin up a real server + FUSE mount in-process 
 Layered as `controller → service → io`:
 - `controller/` — gRPC handlers (`fs.go`, `file.go`, `volume.go`, `session.go`, `version.go`, `subscribe.go`, plus the WAL handlers `apply.go`/`recall.go`) implementing the proto services. They resolve the session, apply idempotency, look up a volume by name on each request, and translate FUSE return codes to gRPC status.
 - `service/` — `VolumeService` resolves volume name → filesystem, gated by the per-user ACL (`PrincipalCanAccess`) and bound to the caller's identity (`BindIdentity`); `AuthService` handles `basic` / `mtls` auth (session-scoped: the password is verified once per session — in bounded slots — and later RPCs authorize by `session_id`); `SessionManager` owns sessions, fd tables (capped per session), and grace-period reap (a session lives only while a Keepalive stream is attached); `resolver_{squash,static,system}.go` implement the per-volume identity mapping modes.
+- `vfs/` — the server's own file system interface (`FileSystem`, `File`; go-fuse's `pathfs`/`nodefs` are gone in v3): the controllers and services call it, `io` implements it.
 - `io/` — `ConfinedLoopbackFileSystem` (loopback FS confined via `openat2(RESOLVE_BENEATH)`) plus the identity-bound FS wrappers in `bound_fs.go`, which assume the resolved principal's credentials per OS thread (`setfsuid`/`setfsgid`/`setgroups`) so the kernel enforces permissions; `eventbus.go` fans out mutation events to Subscribe streams.
 - `delegation/` + `watermark/` — server side of the experimental write caching (grant table, recall arbitration, per-`wal_epoch` dedup watermark + gen fence in bbolt). See `docs/design/delegation-recall.md`.
 - `grpc/` — server bootstrap, auth interceptors, Prometheus metrics, TLS (with leaf live-reload via `pkg/server/tls.Reloader`). `ops/` — the ops HTTP server (`/healthz`, `/readyz`, `/metrics`, `/ops/acl/reload`, loopback by default). `principal/` — authenticated-principal context plumbing.
@@ -41,7 +42,7 @@ Layered as `controller → service → io`:
 ### Client (`pkg/client/`)
 One mount model; the FUSE adapter delegates every op to a layered `backend.FileSystemBackend` stack composed in `mount/compose.go` (outermost → innermost):
 - `backend/identity` (uid/gid rewrite) → `backend/observer` (metrics) → `backend/wal` (write-ahead log, only when `wal.enabled`) → `backend/cache` (two-tier memory + disk cache with Subscribe push invalidation, trust epochs, version-checked chunks) → `backend/delegation` write-path hook (WAL only) → `backend/transport` (the gRPC leaf: `backend_grpc.go` + `namespace.go`/`file_io.go`/`locks.go`/`handle.go`; per-fd write coalescing in `wal_handle.go`, retries in a windowed `retryOp`).
-- `fuse/gofuse` — the go-fuse v2 node adapter (Linux and macOS/macFUSE); `fuse/gofuse/locks.go` restores per-process POSIX lock owners at the raw layer.
+- `fuse/gofuse` — the go-fuse v3 node adapter (Linux and macOS/macFUSE); `fuse/gofuse/locks.go` restores per-process POSIX lock owners at the raw layer.
 - `mount/single.go` — `SingleVolumeMounter`, used by `gmountie mount`; `mount/establish_gofuse.go` mounts (go-fuse on both OSes; `gofuse_platform_*.go` hold the macFUSE tweaks).
 - `grpc/` — gRPC client factory (TLS, auth, connection pool, optional snappy), session handshake/reattach; `config/` — client config (`--set` / `GMOUNTIE_<KEY>` overrides are struct-derived in `override.go`); `renew/` — optional client-cert auto-renewal against an external CSR endpoint.
 

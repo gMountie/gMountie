@@ -27,7 +27,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"
@@ -41,6 +40,7 @@ import (
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/principal"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 )
 
@@ -239,9 +239,16 @@ func (s *ApplySuite) ctxWithSession() context.Context {
 	return principal.WithPrincipal(ctx, "test-user")
 }
 
+// loopback returns the server's confined loopback over s.dir.
+func (s *ApplySuite) loopback() vfs.FileSystem {
+	fs, err := serverio.NewConfinedLoopbackFileSystem(s.dir)
+	s.Require().NoError(err)
+	return fs
+}
+
 // bindVolume wires BindIdentity for volume to return a real loopback FS over s.dir.
 func (s *ApplySuite) bindVolume(vol string) {
-	fs := pathfs.NewLoopbackFileSystem(s.dir)
+	fs := s.loopback()
 	s.fsService.On("BindIdentity", mock.Anything, vol, mock.Anything).
 		Return(fs, service.Identity{Principal: "test-user"}, nil).Maybe()
 }
@@ -1045,7 +1052,7 @@ func (s *ApplySuite) TestApply_BrokenStreamRecordsAppliedPrefix() {
 // are applied bound to their OWN caller, not the stream's first one.
 func (s *ApplySuite) TestApply_EachOpRunsAsItsCaller() {
 	const vol = "vol"
-	fs := pathfs.NewLoopbackFileSystem(s.dir)
+	fs := s.loopback()
 	var mu sync.Mutex
 	var uids []uint32
 	s.fsService.On("BindIdentity", mock.Anything, vol, mock.Anything).

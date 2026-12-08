@@ -7,10 +7,10 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -78,7 +78,7 @@ func (s *ResolverBoundFSExecSuite) countingResolve(id Identity) IdentityResolveF
 // stubbed) executor, then zeroes the counters so tests observe only per-op
 // activity, not worker startup.
 func (s *ResolverBoundFSExecSuite) boundWithExec(id Identity) *resolverBoundFS {
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	e, err := newIdentityExecutor(id, 2)
 	s.Require().NoError(err)
 	s.T().Cleanup(e.shutdown)
@@ -114,20 +114,20 @@ func (s *ResolverBoundFSExecSuite) TestExecPathRoutesOpsWithoutCredentialSwitch(
 	r := s.boundWithExec(id)
 
 	attr, st := r.GetAttr("", nil)
-	s.Require().True(st.Ok(), "GetAttr through the executor must reach the inner FS")
+	s.Require().Equal(fuse.OK, st, "GetAttr through the executor must reach the inner FS")
 	s.Require().NotNil(attr)
 
-	s.Require().True(r.Mkdir("d", 0o755, nil).Ok())
+	s.Require().Equal(fuse.OK, r.Mkdir("d", 0o755, nil))
 	entries, st := r.OpenDir("", nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	s.Equal("d", entries[0].Name)
 
 	f, st := r.Create("f", uint32(syscall.O_WRONLY|syscall.O_CREAT|syscall.O_TRUNC), 0o644, nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	f.Release()
 	f, st = r.Open("f", 0, nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	f.Release()
 
 	s.assertNoPerOpMachinery()
@@ -138,11 +138,11 @@ func (s *ResolverBoundFSExecSuite) TestExecPathRoutesOpsWithoutCredentialSwitch(
 // apply + restore credential calls.
 func (s *ResolverBoundFSExecSuite) TestNilExecUsesPerOpPath() {
 	id := Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}}
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := &resolverBoundFS{FileSystem: base, resolve: s.countingResolve(id), principal: "alice"}
 
 	_, st := r.GetAttr("", nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	s.EqualValues(1, s.resolveCalls.Load(), "per-op path resolves once per op")
 	s.EqualValues(1, s.getgroupsCalls.Load(), "per-op path saves original groups")
 	s.EqualValues(1, s.lockCalls.Load(), "per-op path pins the thread")
@@ -151,7 +151,7 @@ func (s *ResolverBoundFSExecSuite) TestNilExecUsesPerOpPath() {
 	s.EqualValues(2, s.setfsuidCalls.Load(), "apply + restore")
 
 	_, st = r.GetAttr("", nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	s.EqualValues(2, s.resolveCalls.Load(), "every op resolves afresh")
 	s.EqualValues(1, s.getgroupsCalls.Load(), "baseline groups are cached — no second read")
 }
@@ -159,7 +159,7 @@ func (s *ResolverBoundFSExecSuite) TestNilExecUsesPerOpPath() {
 // TestNilExecResolveFailureFailsClosed: a resolve failure on the per-op path
 // is still EPERM and the inner FS is never reached.
 func (s *ResolverBoundFSExecSuite) TestNilExecResolveFailureFailsClosed() {
-	inner := &recordingFS{FileSystem: pathfs.NewDefaultFileSystem()}
+	inner := &recordingFS{FileSystem: vfs.DefaultFileSystem{}}
 	r := &resolverBoundFS{
 		FileSystem: inner,
 		resolve:    func(string) (Identity, error) { return Identity{}, errors.New("no such principal") },
@@ -177,14 +177,14 @@ func (s *ResolverBoundFSExecSuite) TestNilExecResolveFailureFailsClosed() {
 // construction-time identity.
 func (s *ResolverBoundFSExecSuite) TestExecPathPostCreateChownUsesConstantIdentity() {
 	id := Identity{Uid: 2000, Gid: 2001, Gids: []uint32{2001}, Caps: []string{CapDacOverride}}
-	inner := &recordingFS{FileSystem: pathfs.NewDefaultFileSystem()}
+	inner := &recordingFS{FileSystem: vfs.DefaultFileSystem{}}
 	e, err := newIdentityExecutor(id, 1)
 	s.Require().NoError(err)
 	s.T().Cleanup(e.shutdown)
 	r := &resolverBoundFS{FileSystem: inner, resolve: s.countingResolve(id), principal: "bob", exec: e, execID: id}
 	s.resetCounters()
 
-	s.Require().True(r.Mkdir("d", 0o755, nil).Ok())
+	s.Require().Equal(fuse.OK, r.Mkdir("d", 0o755, nil))
 	s.EqualValues(1, inner.mkdirCalls.Load())
 	s.Equal([]uint32{2000, 2001}, inner.lastChown.Load().([]uint32),
 		"post-create chown must assign the entry to the constant identity")
@@ -200,7 +200,7 @@ func (s *ResolverBoundFSExecSuite) TestConstantConstructorStartupFailureFallsBac
 	id := Identity{Uid: 424242, Gid: 424242, Gids: []uint32{424242}}
 	setGroupsRaw = func([]uint32) error { return errors.New("EPERM (not privileged)") }
 
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := NewConstantResolverBoundFS(base, s.countingResolve(id), "alice", id, 2).(*resolverBoundFS)
 	s.Require().Nil(r.exec, "startup failure must yield a nil executor (per-op fallback)")
 
@@ -209,7 +209,7 @@ func (s *ResolverBoundFSExecSuite) TestConstantConstructorStartupFailureFallsBac
 	setGroupsRaw = func([]uint32) error { s.setgroupsCalls.Add(1); return nil }
 	s.resetCounters()
 	_, st := r.GetAttr("", nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	s.EqualValues(1, s.resolveCalls.Load(), "fallback wrapper uses the per-op resolve path")
 	s.EqualValues(1, s.getgroupsCalls.Load())
 }
@@ -220,7 +220,7 @@ func (s *ResolverBoundFSExecSuite) TestConstantConstructorStartupFailureFallsBac
 func (s *ResolverBoundFSExecSuite) TestConstantConstructorWiresExecutor() {
 	// Unique tuple to avoid cross-test registry hits.
 	id := Identity{Uid: 515151, Gid: 515151, Gids: []uint32{515151}}
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r1 := NewConstantResolverBoundFS(base, s.countingResolve(id), "alice", id, 1).(*resolverBoundFS)
 	r2 := NewConstantResolverBoundFS(base, s.countingResolve(id), "bob", id, 1).(*resolverBoundFS)
 	s.Require().NotNil(r1.exec)
@@ -243,7 +243,7 @@ func (s *ResolverBoundFSExecSuite) TestConstructorZeroWorkersDisablesExecutor() 
 	}
 
 	id := Identity{Uid: 606060, Gid: 606060, Gids: []uint32{606060}}
-	base := pathfs.NewLoopbackFileSystem(s.T().TempDir())
+	base := newPlainLoopback(s.T(), s.T().TempDir())
 	r := NewConstantResolverBoundFS(base, s.countingResolve(id), "zero", id, 0).(*resolverBoundFS)
 	s.False(invoked, "workers=0 must not invoke the registry build seam")
 	s.Nil(r.exec, "workers=0 must yield a nil executor (per-op fallback)")
@@ -261,7 +261,7 @@ func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusForwardsToPlusser() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = unix.Close(inner.rootFd) })
 
-	_, isPlusser := pathfs.FileSystem(inner).(ReadDirPlusser)
+	_, isPlusser := vfs.FileSystem(inner).(ReadDirPlusser)
 	s.Require().True(isPlusser, "fixture must implement ReadDirPlus")
 
 	e, execErr := newIdentityExecutor(id, 2)
@@ -273,11 +273,11 @@ func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusForwardsToPlusser() {
 	// Create one entry via the confined FS so ReadDirPlus returns something
 	// observable. Use the real inner FS directly (no credential switch needed
 	// for the setup itself).
-	s.Require().True(inner.Mkdir("hello", 0o755, nil).Ok())
+	s.Require().Equal(fuse.OK, inner.Mkdir("hello", 0o755, nil))
 	s.resetCounters()
 
 	entries, st := r.ReadDirPlus("", false, nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	s.Equal("hello", entries[0].Entry.Name)
 	s.Require().NotNil(entries[0].Attr, "inner ReadDirPlusser must supply attrs")
@@ -291,8 +291,8 @@ func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusForwardsToPlusser() {
 func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusFallbackWhenInnerLacksCapability() {
 	id := Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}}
 	dir := s.T().TempDir()
-	// pathfs.NewLoopbackFileSystem does NOT implement ReadDirPlusser.
-	inner := pathfs.NewLoopbackFileSystem(dir)
+	// A plain loopback does NOT implement ReadDirPlusser.
+	inner := newPlainLoopback(s.T(), dir)
 	_, isPlusser := inner.(ReadDirPlusser)
 	s.Require().False(isPlusser, "fixture must NOT implement ReadDirPlus")
 
@@ -306,7 +306,7 @@ func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusFallbackWhenInnerLacks
 	s.resetCounters()
 
 	entries, st := r.ReadDirPlus("", false, nil)
-	s.Require().True(st.Ok())
+	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	s.Equal("item.txt", entries[0].Entry.Name)
 	s.Nil(entries[0].Attr, "fallback must not invent attributes")
@@ -317,23 +317,23 @@ func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusFallbackWhenInnerLacks
 // tests can assert what reached the wrapped filesystem. Embeds the ENOSYS
 // default FS for everything not overridden.
 type recordingFS struct {
-	pathfs.FileSystem
+	vfs.FileSystem
 	getattrCalls atomic.Int64
 	mkdirCalls   atomic.Int64
 	lastChown    atomic.Value // []uint32{uid, gid}
 }
 
-func (f *recordingFS) GetAttr(name string, context *fuse.Context) (*fuse.Attr, fuse.Status) {
+func (f *recordingFS) GetAttr(name string, context *fuse.Caller) (*fuse.Attr, syscall.Errno) {
 	f.getattrCalls.Add(1)
 	return &fuse.Attr{Mode: fuse.S_IFDIR | 0o755}, fuse.OK
 }
 
-func (f *recordingFS) Mkdir(name string, mode uint32, context *fuse.Context) fuse.Status {
+func (f *recordingFS) Mkdir(name string, mode uint32, context *fuse.Caller) syscall.Errno {
 	f.mkdirCalls.Add(1)
 	return fuse.OK
 }
 
-func (f *recordingFS) Chown(name string, uid uint32, gid uint32, context *fuse.Context) fuse.Status {
+func (f *recordingFS) Chown(name string, uid uint32, gid uint32, context *fuse.Caller) syscall.Errno {
 	f.lastChown.Store([]uint32{uid, gid})
 	return fuse.OK
 }

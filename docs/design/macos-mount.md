@@ -146,10 +146,10 @@ The kextless use case returns through go-fuse's own FSKit support (below).
   user-space FSKit backend (macFUSE ≥ 5.3, macOS ≥ 15.4) without the kernel
   extension and without cgo. FSKit has no kernel notifications, so Subscribe
   invalidations cannot reach the kernel there: that path needs short attr/entry
-  timeouts. Planned with the go-fuse v3 migration.
+  timeouts. gMountie is on go-fuse v3; the FSKit mount is not wired up yet.
 - **Windows (WinFsp) via go-fuse v3.** go-fuse v3 also mounts on Windows through
   WinFsp, cgo-free. The client does not build for Windows today; a separate
-  project.
+  project now that gMountie is on v3.
 - **Projection/sync model or an NFS-loopback server.** Rejected: both abandon the
   live-POSIX mount and the kernel-native identity model (NFS's `AUTH_UNIX`
   mismatch, locking/attr-cache gaps) and don't carry to Windows.

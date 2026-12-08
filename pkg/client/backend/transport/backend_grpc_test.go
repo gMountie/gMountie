@@ -14,7 +14,7 @@ import (
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
@@ -770,7 +770,7 @@ func (s *BackendClientTestSuite) TestSetAttr_RetryReusesRequestID() {
 }
 
 // TestSetAttr_InBandErrorReturnsStatus: a non-OK in-band Status travels back
-// as the fuse.Status with nil attrs (the server stopped mid-sequence).
+// as the syscall.Errno with nil attrs (the server stopped mid-sequence).
 func (s *BackendClientTestSuite) TestSetAttr_InBandErrorReturnsStatus() {
 	s.fsClient.EXPECT().SetAttr(mock.Anything, mock.Anything, mock.Anything).
 		Return(&proto.SetAttrReply{Status: proto.FsError_FS_EACCES}, nil).Once()
@@ -1423,7 +1423,7 @@ func (s *BackendClientTestSuite) TestSetLkw_BadHandleEBADF() {
 // (UID 0 if the server's identity-bound filesystem is active server-side).
 func (s *BackendClientTestSuite) TestStat_PropagatesCallerFromCtx() {
 	wantUID, wantGID, wantPID := uint32(1234), uint32(5678), uint32(99)
-	ctx := fuse.NewContext(context.Background(), &fuse.Caller{
+	ctx := fuse.NewContext(context.Background(), fuse.Caller{
 		Owner: fuse.Owner{Uid: wantUID, Gid: wantGID},
 		Pid:   wantPID,
 	})

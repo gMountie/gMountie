@@ -22,7 +22,7 @@ type fdState struct {
 }
 
 // grpcFileHandle is the per-fd state returned by Open/Create. It mirrors
-// the legacy GrpcFile minus the nodefs.File embedding — the FUSE adapter
+// the legacy GrpcFile minus the vfs.File embedding — the FUSE adapter
 // for the new go-fuse v2 fs.* node interface lives in node.go (Task 3).
 type grpcFileHandle struct {
 	// client is the live gRPC client the fd was opened against. fd-ops route

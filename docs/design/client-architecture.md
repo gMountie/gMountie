@@ -28,7 +28,7 @@ pkg/client/
   └─ contract/          — RunBackendContract conformance harness
 
   fuse/
-  └─ gofuse/            — go-fuse v2 fs.Node* adapters (Linux and macOS/macFUSE)
+  └─ gofuse/            — go-fuse v3 fs.Node* adapters (Linux and macOS/macFUSE)
 
   mount/
     params.go           — MountParams, negotiateMountParams

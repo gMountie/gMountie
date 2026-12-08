@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
 // ConfinedFileSuite tests Open, Create, and OpenDir on ConfinedLoopbackFileSystem.
@@ -47,7 +47,7 @@ func (s *ConfinedFileSuite) TearDownTest() {
 	}
 }
 
-// TestOpenReadInTree opens r.txt and reads its contents via the nodefs.File interface.
+// TestOpenReadInTree opens r.txt and reads its contents via the vfs.File interface.
 func (s *ConfinedFileSuite) TestOpenReadInTree() {
 	f, st := s.fs.Open("r.txt", uint32(os.O_RDONLY), nil)
 	s.Require().Equal(fuse.OK, st)
@@ -155,5 +155,5 @@ func (s *ConfinedFileSuite) TestOpenDirEscape() {
 func (s *ConfinedFileSuite) TestOpenDirNotDir() {
 	entries, st := s.fs.OpenDir("r.txt", nil)
 	s.Nil(entries)
-	s.Equal(fuse.Status(syscall.ENOTDIR), st)
+	s.Equal(syscall.ENOTDIR, st)
 }

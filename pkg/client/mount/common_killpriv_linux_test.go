@@ -7,7 +7,7 @@ import (
 
 	"go.gmountie.dev/gmountie/pkg/client/config"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
 )
 

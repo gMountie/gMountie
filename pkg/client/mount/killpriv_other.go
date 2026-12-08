@@ -2,7 +2,7 @@
 
 package mount
 
-import "github.com/hanwen/go-fuse/v2/fuse"
+import "github.com/hanwen/go-fuse/v3/fuse"
 
 // enableKillPrivCap is a no-op on non-Linux platforms. CAP_HANDLE_KILLPRIV_V2
 // is a Linux-only capability in go-fuse (it advertises a Linux-kernel FUSE

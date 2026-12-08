@@ -1,6 +1,6 @@
 package io
 
-import "github.com/hanwen/go-fuse/v2/fuse"
+import "github.com/hanwen/go-fuse/v3/fuse"
 
 // VersionFromAttr packs the freshness-relevant fields of a fuse.Attr
 // into a single uint64. (mtime_ns, size, ctime_ns) captures every

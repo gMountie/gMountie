@@ -10,9 +10,9 @@ import (
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
-	pathfs2 "go.gmountie.dev/gmountie/internal/mocks/github.com/hanwen/go-fuse/v2/fuse/pathfs"
+	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/metadata"
@@ -50,7 +50,7 @@ func (s *stubSubscribeStream) RecvMsg(any) error            { return nil }
 func newRpcServerWithBus(t *testing.T, bus serverio.EventBus) *RpcServerImpl {
 	t.Helper()
 	fsService := new(mockservice.MockVolumeService)
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	fsService.On("BindIdentity", mock.Anything, "vol-test", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	fsService.On("BindIdentity", mock.Anything, "v", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	// Access always OK — this helper is for tests that don't care about filtering.
@@ -143,7 +143,7 @@ func (s *SubscribeStreamSuite) TestCtxCancelTearsDownStream() {
 func newRpcServerWithAccessFilter(t *testing.T, bus serverio.EventBus, allowedPaths map[string]bool) *RpcServerImpl {
 	t.Helper()
 	fsService := new(mockservice.MockVolumeService)
-	mockFs := new(pathfs2.MockFileSystem)
+	mockFs := new(vfsmock.MockFileSystem)
 	fsService.On("BindIdentity", mock.Anything, "vol-test", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	mockFs.EXPECT().Access(mock.MatchedBy(func(p string) bool { return allowedPaths[p] }),
 		mock.Anything, mock.Anything).Return(fuse.OK).Maybe()

@@ -1,0 +1,211 @@
+// The file operations below are ported from go-fuse v2's
+// nodefs.NewLoopbackFile (fuse/nodefs/files.go, files_linux.go,
+// syscall_linux.go); go-fuse v3 removed the nodefs package. Behaviour is
+// unchanged: OFD record locks, flock for FUSE_LK_FLOCK, Flush as
+// close(dup(fd)), and a lazy fd read result.
+//
+// Copyright 2016 the Go-FUSE Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package io
+
+import (
+	"fmt"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/hanwen/go-fuse/v3/fuse"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
+	"golang.org/x/sys/unix"
+)
+
+// RawFdFile is an open file on the volume, backed by its *os.File. The
+// fd-level server ops (copy_file_range, lseek) reach the raw descriptor
+// through Raw; every other op runs on it here. Release closes the
+// descriptor, after which Raw must not be used.
+type RawFdFile struct {
+	Raw *os.File
+
+	// os.File is not threadsafe. Although fd themselves are constant during
+	// the lifetime of an open file, the OS may reuse the fd number after it
+	// is closed. When open races with another close, they may lead to
+	// confusion as which file gets written in the end.
+	mu sync.Mutex
+}
+
+var _ vfs.File = (*RawFdFile)(nil)
+
+// NewRawFdFile wraps an already-open *os.File and takes ownership of it.
+func NewRawFdFile(f *os.File) *RawFdFile {
+	return &RawFdFile{Raw: f}
+}
+
+func (r *RawFdFile) String() string {
+	return fmt.Sprintf("RawFdFile(%s)", r.Raw.Name())
+}
+
+func (r *RawFdFile) Read(buf []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	r.mu.Lock()
+	// This is not racy by virtue of the kernel properly synchronizing the
+	// open/write/close.
+	res := fuse.ReadResultFd(r.Raw.Fd(), off, len(buf))
+	r.mu.Unlock()
+	return res, fuse.OK
+}
+
+// Write is pwrite(2) on the raw fd. os.File.WriteAt refuses any file opened
+// with O_APPEND — and the server keeps O_APPEND so appends from several
+// clients land at the real end of file (#265): on an O_APPEND fd Linux's
+// pwrite ignores off and appends atomically.
+func (r *RawFdFile) Write(data []byte, off int64) (uint32, syscall.Errno) {
+	n, err := unix.Pwrite(int(r.Raw.Fd()), data, off)
+	if err != nil {
+		return uint32(max(n, 0)), fuse.ToErrno(err)
+	}
+	return uint32(n), fuse.OK
+}
+
+func (r *RawFdFile) Release() {
+	r.mu.Lock()
+	_ = r.Raw.Close()
+	r.mu.Unlock()
+}
+
+// Flush may be called for each dup'd fd, so it must not really close the
+// file: closing a dup of the fd flushes it.
+func (r *RawFdFile) Flush() syscall.Errno {
+	r.mu.Lock()
+	newFd, err := syscall.Dup(int(r.Raw.Fd()))
+	r.mu.Unlock()
+	if err != nil {
+		return fuse.ToErrno(err)
+	}
+	return fuse.ToErrno(syscall.Close(newFd))
+}
+
+func (r *RawFdFile) Fsync(int) syscall.Errno {
+	r.mu.Lock()
+	st := fuse.ToErrno(syscall.Fsync(int(r.Raw.Fd())))
+	r.mu.Unlock()
+	return st
+}
+
+func (r *RawFdFile) GetLk(_ uint64, lk *fuse.FileLock, _ uint32, out *fuse.FileLock) syscall.Errno {
+	flk := syscall.Flock_t{}
+	lk.ToFlockT(&flk)
+	st := fuse.ToErrno(syscall.FcntlFlock(r.Raw.Fd(), unix.F_OFD_GETLK, &flk))
+	out.FromFlockT(&flk)
+	return st
+}
+
+func (r *RawFdFile) SetLk(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
+	return r.setLock(owner, lk, flags, false)
+}
+
+func (r *RawFdFile) SetLkw(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
+	return r.setLock(owner, lk, flags, true)
+}
+
+func (r *RawFdFile) setLock(_ uint64, lk *fuse.FileLock, flags uint32, blocking bool) syscall.Errno {
+	if flags&fuse.FUSE_LK_FLOCK != 0 {
+		var op int
+		switch lk.Typ {
+		case syscall.F_RDLCK:
+			op = syscall.LOCK_SH
+		case syscall.F_WRLCK:
+			op = syscall.LOCK_EX
+		case syscall.F_UNLCK:
+			op = syscall.LOCK_UN
+		default:
+			return fuse.EINVAL
+		}
+		if !blocking {
+			op |= syscall.LOCK_NB
+		}
+		return fuse.ToErrno(syscall.Flock(int(r.Raw.Fd()), op))
+	}
+	flk := syscall.Flock_t{}
+	lk.ToFlockT(&flk)
+	op := unix.F_OFD_SETLK
+	if blocking {
+		op = unix.F_OFD_SETLKW
+	}
+	return fuse.ToErrno(syscall.FcntlFlock(r.Raw.Fd(), op, &flk))
+}
+
+func (r *RawFdFile) Truncate(size uint64) syscall.Errno {
+	r.mu.Lock()
+	st := fuse.ToErrno(syscall.Ftruncate(int(r.Raw.Fd()), int64(size)))
+	r.mu.Unlock()
+	return st
+}
+
+func (r *RawFdFile) Chmod(mode uint32) syscall.Errno {
+	r.mu.Lock()
+	st := fuse.ToErrno(r.Raw.Chmod(os.FileMode(mode)))
+	r.mu.Unlock()
+	return st
+}
+
+func (r *RawFdFile) Chown(uid, gid uint32) syscall.Errno {
+	r.mu.Lock()
+	st := fuse.ToErrno(r.Raw.Chown(int(uid), int(gid)))
+	r.mu.Unlock()
+	return st
+}
+
+func (r *RawFdFile) GetAttr(a *fuse.Attr) syscall.Errno {
+	st := syscall.Stat_t{}
+	r.mu.Lock()
+	err := syscall.Fstat(int(r.Raw.Fd()), &st)
+	r.mu.Unlock()
+	if err != nil {
+		return fuse.ToErrno(err)
+	}
+	a.FromStat(&st)
+	return fuse.OK
+}
+
+// Utimens sets atime/mtime on the fd; a nil time is left unchanged
+// (UTIME_OMIT).
+func (r *RawFdFile) Utimens(atime, mtime *time.Time) syscall.Errno {
+	ts := [2]syscall.Timespec{utimeToTimespec(atime), utimeToTimespec(mtime)}
+	r.mu.Lock()
+	err := futimens(int(r.Raw.Fd()), &ts)
+	r.mu.Unlock()
+	return fuse.ToErrno(err)
+}
+
+func (r *RawFdFile) Allocate(off, size uint64, mode uint32) syscall.Errno {
+	r.mu.Lock()
+	err := syscall.Fallocate(int(r.Raw.Fd()), mode, int64(off), int64(size))
+	r.mu.Unlock()
+	return fuse.ToErrno(err)
+}
+
+// utimeToTimespec converts t for utimensat(2); nil means "leave unchanged"
+// (UTIME_OMIT).
+func utimeToTimespec(t *time.Time) syscall.Timespec {
+	if t == nil {
+		return syscall.Timespec{Nsec: unix.UTIME_OMIT}
+	}
+	ts := syscall.NsecToTimespec(t.UnixNano())
+	if ts.Nsec < 0 { // golang.org/issue/12777
+		ts.Nsec = 0
+	}
+	return ts
+}
+
+// futimens is utimensat(2) on the fd itself (a NULL path), which x/sys/unix
+// does not expose.
+func futimens(fd int, times *[2]syscall.Timespec) error {
+	_, _, e1 := syscall.Syscall6(syscall.SYS_UTIMENSAT, uintptr(fd), 0, uintptr(unsafe.Pointer(times)), 0, 0, 0)
+	if e1 != 0 {
+		return e1
+	}
+	return nil
+}

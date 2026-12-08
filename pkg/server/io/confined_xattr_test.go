@@ -6,7 +6,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
 )
@@ -61,7 +61,7 @@ func (s *ConfinedXAttrSuite) TestSetThenGet() {
 // TestGetMissing: reading a non-existent xattr returns ENODATA.
 func (s *ConfinedXAttrSuite) TestGetMissing() {
 	_, st := s.fs.GetXAttr("ok.txt", "user.nonexistent", nil)
-	s.Equal(fuse.Status(syscall.ENODATA), st)
+	s.Equal(syscall.ENODATA, st)
 }
 
 // TestList: set two attrs and confirm ListXAttr returns both names.
@@ -81,7 +81,7 @@ func (s *ConfinedXAttrSuite) TestRemove() {
 	s.Equal(fuse.OK, s.fs.RemoveXAttr("ok.txt", "user.test", nil))
 
 	_, st := s.fs.GetXAttr("ok.txt", "user.test", nil)
-	s.Equal(fuse.Status(syscall.ENODATA), st)
+	s.Equal(syscall.ENODATA, st)
 }
 
 // TestGetEscape: path escape attempt returns EACCES.

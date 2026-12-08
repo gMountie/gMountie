@@ -1,11 +1,12 @@
 package gofuse
 
 import (
+	"context"
 	"math"
 	"sync"
 	"syscall"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
 // POSIX record locks (fcntl F_SETLK & co.) belong to a lock OWNER, which is the
@@ -70,23 +71,23 @@ func (r *lockRouter) route(in *fuse.LkIn, claim bool) *fuse.LkIn {
 	return &routed
 }
 
-func (r *lockRouter) GetLk(cancel <-chan struct{}, in *fuse.LkIn, out *fuse.LkOut) fuse.Status {
-	return r.RawFileSystem.GetLk(cancel, r.route(in, false), out)
+func (r *lockRouter) GetLk(ctx context.Context, in *fuse.LkIn, out *fuse.LkOut) syscall.Errno {
+	return r.RawFileSystem.GetLk(ctx, r.route(in, false), out)
 }
 
-func (r *lockRouter) SetLk(cancel <-chan struct{}, in *fuse.LkIn) fuse.Status {
-	return r.RawFileSystem.SetLk(cancel, r.route(in, in.Lk.Typ != syscall.F_UNLCK))
+func (r *lockRouter) SetLk(ctx context.Context, in *fuse.LkIn) syscall.Errno {
+	return r.RawFileSystem.SetLk(ctx, r.route(in, in.Lk.Typ != syscall.F_UNLCK))
 }
 
-func (r *lockRouter) SetLkw(cancel <-chan struct{}, in *fuse.LkIn) fuse.Status {
-	return r.RawFileSystem.SetLkw(cancel, r.route(in, in.Lk.Typ != syscall.F_UNLCK))
+func (r *lockRouter) SetLkw(ctx context.Context, in *fuse.LkIn) syscall.Errno {
+	return r.RawFileSystem.SetLkw(ctx, r.route(in, in.Lk.Typ != syscall.F_UNLCK))
 }
 
 // Flush is close(2): it drops the closing owner's locks on the inode, whichever
 // of its fds is being closed. The data flush runs first so the locks still
 // cover it.
-func (r *lockRouter) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
-	st := r.RawFileSystem.Flush(cancel, in)
+func (r *lockRouter) Flush(ctx context.Context, in *fuse.FlushIn) syscall.Errno {
+	st := r.RawFileSystem.Flush(ctx, in)
 	k := lockKey{in.NodeId, in.LockOwner}
 	r.mu.Lock()
 	fh, ok := r.carriers[k]
@@ -99,14 +100,14 @@ func (r *lockRouter) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status
 			Owner:    in.LockOwner,
 			Lk:       fuse.FileLock{Start: 0, End: math.MaxUint64, Typ: syscall.F_UNLCK},
 		}
-		_ = r.RawFileSystem.SetLk(cancel, unlock)
+		_ = r.RawFileSystem.SetLk(ctx, unlock)
 	}
 	return st
 }
 
 // Release forgets every owner that used this fd as its carrier: the fd's OFD
 // locks die with it, and go-fuse may reuse the fh number for another open.
-func (r *lockRouter) Release(cancel <-chan struct{}, in *fuse.ReleaseIn) {
+func (r *lockRouter) Release(ctx context.Context, in *fuse.ReleaseIn) {
 	r.mu.Lock()
 	for k, fh := range r.carriers {
 		if k.node == in.NodeId && fh == in.Fh {
@@ -114,5 +115,5 @@ func (r *lockRouter) Release(cancel <-chan struct{}, in *fuse.ReleaseIn) {
 		}
 	}
 	r.mu.Unlock()
-	r.RawFileSystem.Release(cancel, in)
+	r.RawFileSystem.Release(ctx, in)
 }

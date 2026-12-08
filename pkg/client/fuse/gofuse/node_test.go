@@ -12,8 +12,8 @@ import (
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
-	"github.com/hanwen/go-fuse/v2/fs"
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 )
@@ -458,7 +458,7 @@ func (s *NodeAdapterTestSuite) TestRootRename_UnknownParent_EINVAL() {
 	// Rename should never see one in practice, but the guard documents
 	// the invariant.
 	errno := rootAs[fs.NodeRenamer](s).Rename(context.Background(), "a.txt", &fs.Inode{}, "b.txt", 0)
-	s.Assert().Equal(syscall.Errno(fuse.EINVAL), errno)
+	s.Assert().Equal(fuse.EINVAL, errno)
 }
 
 // --- Statfs ---
@@ -498,7 +498,7 @@ func (s *NodeAdapterTestSuite) TestRootGetxattr_Erange() {
 	s.backend.EXPECT().GetXAttr(mock.Anything, "", "user.foo").Return([]byte("bar"), proto.FsError_FS_OK)
 	dest := make([]byte, 1)
 	n, errno := rootAs[fs.NodeGetxattrer](s).Getxattr(context.Background(), "user.foo", dest)
-	s.Assert().Equal(syscall.Errno(fuse.ERANGE), errno)
+	s.Assert().Equal(fuse.ERANGE, errno)
 	s.Assert().Equal(uint32(3), n) // tells caller the required size
 }
 

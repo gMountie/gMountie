@@ -180,7 +180,7 @@ The client treats the keepalive stream as its disconnect detector. If
 ### 4.3 What the server keeps per session
 
 - **An fd table.** `Open` and `Create` allocate a server-side fd
-  (monotonic per session) and register the underlying `nodefs.File`.
+  (monotonic per session) and register the underlying `vfs.File`.
   Read/Write/Release/etc. look up the fd via `(session_id, fd_number)`.
   `Release` removes the entry. Session reap releases every remaining
   entry.

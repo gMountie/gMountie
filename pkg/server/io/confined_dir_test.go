@@ -6,7 +6,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
 )
@@ -84,7 +84,7 @@ func (s *ConfinedDirSuite) TestRmdirEscape() {
 // errnoToStatus passes plain errnos through unchanged.
 func (s *ConfinedDirSuite) TestRmdirOnFileReturnsENOTDIR() {
 	st := s.fs.Rmdir("ok.txt", nil)
-	s.Equal(fuse.Status(syscall.ENOTDIR), st)
+	s.Equal(syscall.ENOTDIR, st)
 }
 
 // TestUnlinkInTree: unlinking an in-tree file succeeds and the file is gone.
