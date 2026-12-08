@@ -44,6 +44,9 @@ type mountState struct {
 	// mountpoint left by a killed or crashed mount (#273). Synthesised by
 	// `gmountie status`, never written to a state file.
 	Orphaned bool `json:"orphaned,omitempty"`
+	// Hung marks an orphaned mount that does not answer at all (its stat
+	// times out) rather than failing with ENOTCONN.
+	Hung bool `json:"hung,omitempty"`
 }
 
 // walSummary is the write-cache state a mount publishes for `gmountie status`.

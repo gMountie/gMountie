@@ -71,9 +71,10 @@ func waitMountExit(pid int, mountpoint string) unmountOutcome {
 type mountCheck int
 
 const (
-	mountUnknown mountCheck = iota // stat failed — can't tell (e.g. a hung mount)
+	mountUnknown mountCheck = iota // stat failed — can't tell (e.g. a dead mount)
 	mountYes                       // confidently a mount point
 	mountNo                        // confidently not a mount point
+	mountIsHung                    // the mount point does not answer a stat
 )
 
 // checkMounted reports whether path is a mount point by comparing its device
@@ -84,7 +85,10 @@ const (
 // explicit fuseUnmount (which treats a "not mounted" result as success). A var
 // so tests can drive the mount-point check deterministically.
 var checkMounted = func(path string) mountCheck {
-	fi, err := os.Lstat(path)
+	fi, err := probeStat(path)
+	if errors.Is(err, errMountHung) {
+		return mountIsHung
+	}
 	if err != nil {
 		return mountUnknown
 	}
@@ -127,7 +131,7 @@ func looksNotMounted(s string) bool {
 // mountpoint). A hung FUSE mount answers ENOTCONN, not ENOENT, so it still
 // reaches the unmount tooling. A var so tests can substitute it.
 var pathMissing = func(path string) bool {
-	_, err := os.Lstat(path)
+	_, err := probeStat(path)
 	return errors.Is(err, os.ErrNotExist)
 }
 
@@ -158,6 +162,30 @@ var fuseUnmount = func(path string) error {
 		// but reported as such, not as "Unmounted".
 		if looksNotMounted(string(out)) {
 			return errNotMounted
+		}
+		errs = append(errs, fmt.Sprintf("%s: %v: %s", c[0], err, strings.TrimSpace(string(out))))
+	}
+	if len(errs) == 0 {
+		return fmt.Errorf("no unmount tool found (install fuse3 for fusermount3)")
+	}
+	return fmt.Errorf("%s", strings.Join(errs, "; "))
+}
+
+// fuseDetach lazily detaches a mount that does not answer (fusermount -uz,
+// falling back to umount -l). A var so tests can substitute it.
+var fuseDetach = func(path string) error {
+	var errs []string
+	for _, c := range [][]string{
+		{"fusermount3", "-uz", path},
+		{"fusermount", "-uz", path},
+		{"umount", "-l", path},
+	} {
+		if _, err := exec.LookPath(c[0]); err != nil {
+			continue
+		}
+		out, err := exec.CommandContext(context.Background(), c[0], c[1:]...).CombinedOutput()
+		if err == nil {
+			return nil
 		}
 		errs = append(errs, fmt.Sprintf("%s: %v: %s", c[0], err, strings.TrimSpace(string(out))))
 	}
@@ -229,9 +257,19 @@ func unmountTarget(out io.Writer, path string) error {
 		_ = removeMountState(abs)
 		return fmt.Errorf("%s does not exist (not a mountpoint)", abs)
 	}
-	if checkMounted(abs) == mountNo {
+	switch checkMounted(abs) {
+	case mountNo:
 		_ = removeMountState(abs)
 		_, _ = fmt.Fprintf(out, "%s is not mounted\n", abs)
+		return nil
+	case mountIsHung:
+		// A mount that does not answer can't be unmounted cleanly (that waits
+		// on it too): detach it lazily, as umount -l does.
+		if err := fuseDetach(abs); err != nil {
+			return fmt.Errorf("detach unresponsive mount %s: %w", abs, err)
+		}
+		_ = removeMountState(abs)
+		_, _ = fmt.Fprintf(out, "Detached %s (it was not responding)\n", abs)
 		return nil
 	}
 

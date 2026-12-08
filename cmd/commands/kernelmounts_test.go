@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -34,9 +35,9 @@ func (s *KernelMountsSuite) TestParseFindsOnlyGmountieMounts() {
 }
 
 func (s *KernelMountsSuite) TestOrphanedAreKernelMountsWithoutAProcess() {
-	old := mountDead
-	mountDead = func(string) bool { return true }
-	defer func() { mountDead = old }()
+	old := probeMountHealth
+	probeMountHealth = func(string) mountHealth { return mountDeadConn }
+	defer func() { probeMountHealth = old }()
 	live := []mountState{{Mountpoint: "/home/u/mnt", PID: 42}}
 	got := orphanedMounts(live, []string{"/home/u/mnt", "/home/u/with space"})
 	s.Require().Len(got, 1)
@@ -48,10 +49,41 @@ func (s *KernelMountsSuite) TestOrphanedAreKernelMountsWithoutAProcess() {
 // another config/state directory has no record here — it must not be called
 // dead.
 func (s *KernelMountsSuite) TestLiveUntrackedMountIsNotReported() {
-	old := mountDead
-	mountDead = func(string) bool { return false }
-	defer func() { mountDead = old }()
+	old := probeMountHealth
+	probeMountHealth = func(string) mountHealth { return mountAnswers }
+	defer func() { probeMountHealth = old }()
 	s.Empty(orphanedMounts(nil, []string{"/home/u/music"}))
+}
+
+// A kernel mount that does not answer at all is reported as not responding,
+// not skipped (and status must not hang on it).
+func (s *KernelMountsSuite) TestHungMountIsReported() {
+	old := probeMountHealth
+	probeMountHealth = func(string) mountHealth { return mountHung }
+	defer func() { probeMountHealth = old }()
+	got := orphanedMounts(nil, []string{"/home/u/stuck"})
+	s.Require().Len(got, 1)
+	s.True(got[0].Orphaned)
+	s.True(got[0].Hung)
+
+	var out bytes.Buffer
+	renderMountStates(&out, got)
+	s.Contains(out.String(), "not responding: run gmountie unmount /home/u/stuck")
+}
+
+// probeStat gives up on a stat that never returns, as a hung FUSE mount's does.
+func (s *KernelMountsSuite) TestProbeStatTimesOut() {
+	oldLstat, oldTimeout := lstat, mountProbeTimeout
+	block := make(chan struct{})
+	lstat = func(string) (os.FileInfo, error) { <-block; return nil, os.ErrNotExist }
+	mountProbeTimeout = 50 * time.Millisecond
+	defer func() { close(block); lstat, mountProbeTimeout = oldLstat, oldTimeout }()
+
+	start := time.Now()
+	_, err := probeStat("/home/u/stuck")
+	s.Require().ErrorIs(err, errMountHung)
+	s.Less(time.Since(start), time.Second)
+	s.Equal(mountHung, probeMountHealth("/home/u/stuck"))
 }
 
 func (s *KernelMountsSuite) TestStatusRendersOrphanWithTheFix() {

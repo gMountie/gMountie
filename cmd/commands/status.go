@@ -61,7 +61,11 @@ func renderMountStates(out io.Writer, states []mountState) {
 	var logs []string
 	for _, st := range states {
 		if st.Orphaned {
-			_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\tdead (process gone): run gmountie unmount %s\t-\t-\n", st.Mountpoint, st.Mountpoint)
+			state := "dead (process gone)"
+			if st.Hung {
+				state = "not responding"
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t%s: run gmountie unmount %s\t-\t-\n", st.Mountpoint, state, st.Mountpoint)
 			continue
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
