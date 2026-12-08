@@ -146,7 +146,7 @@ func (r *RpcServerImpl) applyPathOp(
 			return PathOpResult{Status: r.renameFlagsEmit(ctx, fs, volume, op, fctx)}
 		}
 		s := r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() syscall.Errno {
-			return fs.Rename(ctx, op.OldName, op.NewName, fctx)
+			return fs.Rename(ctx, op.OldName, op.NewName, 0, fctx)
 		})
 		return PathOpResult{Status: s}
 

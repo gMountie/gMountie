@@ -6,10 +6,10 @@ package vfs
 
 import (
 	"syscall"
-	"time"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 	mock "github.com/stretchr/testify/mock"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 // NewMockFile creates a new instance of MockFile. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
@@ -98,114 +98,6 @@ func (_c *MockFile_Allocate_Call) Return(errno syscall.Errno) *MockFile_Allocate
 }
 
 func (_c *MockFile_Allocate_Call) RunAndReturn(run func(off uint64, size uint64, mode uint32) syscall.Errno) *MockFile_Allocate_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// Chmod provides a mock function for the type MockFile
-func (_mock *MockFile) Chmod(perms uint32) syscall.Errno {
-	ret := _mock.Called(perms)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Chmod")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(uint32) syscall.Errno); ok {
-		r0 = returnFunc(perms)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFile_Chmod_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Chmod'
-type MockFile_Chmod_Call struct {
-	*mock.Call
-}
-
-// Chmod is a helper method to define mock.On call
-//   - perms uint32
-func (_e *MockFile_Expecter) Chmod(perms interface{}) *MockFile_Chmod_Call {
-	return &MockFile_Chmod_Call{Call: _e.mock.On("Chmod", perms)}
-}
-
-func (_c *MockFile_Chmod_Call) Run(run func(perms uint32)) *MockFile_Chmod_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 uint32
-		if args[0] != nil {
-			arg0 = args[0].(uint32)
-		}
-		run(
-			arg0,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFile_Chmod_Call) Return(errno syscall.Errno) *MockFile_Chmod_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFile_Chmod_Call) RunAndReturn(run func(perms uint32) syscall.Errno) *MockFile_Chmod_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// Chown provides a mock function for the type MockFile
-func (_mock *MockFile) Chown(uid uint32, gid uint32) syscall.Errno {
-	ret := _mock.Called(uid, gid)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Chown")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(uint32, uint32) syscall.Errno); ok {
-		r0 = returnFunc(uid, gid)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFile_Chown_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Chown'
-type MockFile_Chown_Call struct {
-	*mock.Call
-}
-
-// Chown is a helper method to define mock.On call
-//   - uid uint32
-//   - gid uint32
-func (_e *MockFile_Expecter) Chown(uid interface{}, gid interface{}) *MockFile_Chown_Call {
-	return &MockFile_Chown_Call{Call: _e.mock.On("Chown", uid, gid)}
-}
-
-func (_c *MockFile_Chown_Call) Run(run func(uid uint32, gid uint32)) *MockFile_Chown_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 uint32
-		if args[0] != nil {
-			arg0 = args[0].(uint32)
-		}
-		var arg1 uint32
-		if args[1] != nil {
-			arg1 = args[1].(uint32)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFile_Chown_Call) Return(errno syscall.Errno) *MockFile_Chown_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFile_Chown_Call) RunAndReturn(run func(uid uint32, gid uint32) syscall.Errno) *MockFile_Chown_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -526,6 +418,66 @@ func (_c *MockFile_Release_Call) RunAndReturn(run func()) *MockFile_Release_Call
 	return _c
 }
 
+// SetAttr provides a mock function for the type MockFile
+func (_mock *MockFile) SetAttr(in *vfs.SetAttrIn) (bool, syscall.Errno) {
+	ret := _mock.Called(in)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SetAttr")
+	}
+
+	var r0 bool
+	var r1 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(*vfs.SetAttrIn) (bool, syscall.Errno)); ok {
+		return returnFunc(in)
+	}
+	if returnFunc, ok := ret.Get(0).(func(*vfs.SetAttrIn) bool); ok {
+		r0 = returnFunc(in)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func(*vfs.SetAttrIn) syscall.Errno); ok {
+		r1 = returnFunc(in)
+	} else {
+		r1 = ret.Get(1).(syscall.Errno)
+	}
+	return r0, r1
+}
+
+// MockFile_SetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetAttr'
+type MockFile_SetAttr_Call struct {
+	*mock.Call
+}
+
+// SetAttr is a helper method to define mock.On call
+//   - in *vfs.SetAttrIn
+func (_e *MockFile_Expecter) SetAttr(in interface{}) *MockFile_SetAttr_Call {
+	return &MockFile_SetAttr_Call{Call: _e.mock.On("SetAttr", in)}
+}
+
+func (_c *MockFile_SetAttr_Call) Run(run func(in *vfs.SetAttrIn)) *MockFile_SetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *vfs.SetAttrIn
+		if args[0] != nil {
+			arg0 = args[0].(*vfs.SetAttrIn)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFile_SetAttr_Call) Return(mutated bool, errno syscall.Errno) *MockFile_SetAttr_Call {
+	_c.Call.Return(mutated, errno)
+	return _c
+}
+
+func (_c *MockFile_SetAttr_Call) RunAndReturn(run func(in *vfs.SetAttrIn) (bool, syscall.Errno)) *MockFile_SetAttr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SetLk provides a mock function for the type MockFile
 func (_mock *MockFile) SetLk(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
 	ret := _mock.Called(owner, lk, flags)
@@ -648,114 +600,6 @@ func (_c *MockFile_SetLkw_Call) Return(errno syscall.Errno) *MockFile_SetLkw_Cal
 }
 
 func (_c *MockFile_SetLkw_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno) *MockFile_SetLkw_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// Truncate provides a mock function for the type MockFile
-func (_mock *MockFile) Truncate(size uint64) syscall.Errno {
-	ret := _mock.Called(size)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Truncate")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(uint64) syscall.Errno); ok {
-		r0 = returnFunc(size)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFile_Truncate_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Truncate'
-type MockFile_Truncate_Call struct {
-	*mock.Call
-}
-
-// Truncate is a helper method to define mock.On call
-//   - size uint64
-func (_e *MockFile_Expecter) Truncate(size interface{}) *MockFile_Truncate_Call {
-	return &MockFile_Truncate_Call{Call: _e.mock.On("Truncate", size)}
-}
-
-func (_c *MockFile_Truncate_Call) Run(run func(size uint64)) *MockFile_Truncate_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 uint64
-		if args[0] != nil {
-			arg0 = args[0].(uint64)
-		}
-		run(
-			arg0,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFile_Truncate_Call) Return(errno syscall.Errno) *MockFile_Truncate_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFile_Truncate_Call) RunAndReturn(run func(size uint64) syscall.Errno) *MockFile_Truncate_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// Utimens provides a mock function for the type MockFile
-func (_mock *MockFile) Utimens(atime *time.Time, mtime *time.Time) syscall.Errno {
-	ret := _mock.Called(atime, mtime)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Utimens")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(*time.Time, *time.Time) syscall.Errno); ok {
-		r0 = returnFunc(atime, mtime)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFile_Utimens_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Utimens'
-type MockFile_Utimens_Call struct {
-	*mock.Call
-}
-
-// Utimens is a helper method to define mock.On call
-//   - atime *time.Time
-//   - mtime *time.Time
-func (_e *MockFile_Expecter) Utimens(atime interface{}, mtime interface{}) *MockFile_Utimens_Call {
-	return &MockFile_Utimens_Call{Call: _e.mock.On("Utimens", atime, mtime)}
-}
-
-func (_c *MockFile_Utimens_Call) Run(run func(atime *time.Time, mtime *time.Time)) *MockFile_Utimens_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *time.Time
-		if args[0] != nil {
-			arg0 = args[0].(*time.Time)
-		}
-		var arg1 *time.Time
-		if args[1] != nil {
-			arg1 = args[1].(*time.Time)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFile_Utimens_Call) Return(errno syscall.Errno) *MockFile_Utimens_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFile_Utimens_Call) RunAndReturn(run func(atime *time.Time, mtime *time.Time) syscall.Errno) *MockFile_Utimens_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -686,11 +686,11 @@ func (r *RpcFileServerImpl) FGetAttr(ctx context.Context, request *proto.FGetAtt
 		return &proto.FGetAttrReply{Status: proto.FsError_FS_EBADF}, nil
 	}
 	defer entry.ReleaseRef()
-	attr, st := fileTarget{f: entry.File}.getAttr()
-	if st != fuse.OK {
+	var attr fuse.Attr
+	if st := entry.File.GetAttr(&attr); st != fuse.OK {
 		return &proto.FGetAttrReply{Status: fserr.FromErrno(st)}, nil
 	}
-	return &proto.FGetAttrReply{Attributes: toProtoAttr(attr, &id), Status: proto.FsError_FS_OK}, nil
+	return &proto.FGetAttrReply{Attributes: toProtoAttr(&attr, &id), Status: proto.FsError_FS_OK}, nil
 }
 
 // FSetAttr is fchmod/fchown/ftruncate/futimens on a session fd, for orphaned
@@ -712,26 +712,18 @@ func (r *RpcFileServerImpl) FSetAttr(ctx context.Context, request *proto.FSetAtt
 		return &proto.FSetAttrReply{Status: proto.FsError_FS_EBADF}, nil
 	}
 	defer entry.ReleaseRef()
-	target := fileTarget{f: entry.File}
-	args := setAttrArgs{
-		valid: request.Valid, mode: request.Mode, uid: request.Uid, gid: request.Gid,
-		size: request.Size, atime: request.Atime, mtime: request.Mtime,
-	}
+	in := wireSetAttrIn(request.Valid, request.Mode, request.Uid, request.Gid, request.Size, request.Atime, request.Mtime)
 	var st syscall.Errno
-	apply := func() { st, _ = applySetAttrTo(target, args) }
-	if runner, ok := fs.(serverio.IdentityRunner); ok {
-		if rs := runner.RunAs(apply); rs != fuse.OK {
-			return &proto.FSetAttrReply{Status: fserr.FromErrno(rs)}, nil
-		}
-	} else {
-		apply() // identity not enforceable (non-root server): runs as the server, like every other op
+	if rs := fs.RunAs(ctx, func() { _, st = entry.File.SetAttr(in) }); rs != fuse.OK {
+		return &proto.FSetAttrReply{Status: fserr.FromErrno(rs)}, nil
 	}
 	if st != fuse.OK {
 		return &proto.FSetAttrReply{Status: fserr.FromErrno(st)}, nil
 	}
 	reply := &proto.FSetAttrReply{Status: proto.FsError_FS_OK}
-	if attr, gst := target.getAttr(); gst == fuse.OK {
-		reply.Attributes = toProtoAttr(attr, &id)
+	var attr fuse.Attr
+	if gst := entry.File.GetAttr(&attr); gst == fuse.OK {
+		reply.Attributes = toProtoAttr(&attr, &id)
 	}
 	return reply, nil
 }

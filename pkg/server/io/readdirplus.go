@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -15,76 +16,19 @@ import (
 // it to inject failures for specific entry names; production never reassigns it.
 var fstatatFn = unix.Fstatat
 
-// DirEntryPlus pairs a directory entry with its attributes (READDIRPLUS).
-// Attr is nil when the caller did not ask for attributes or when the
-// per-entry stat failed (e.g. the entry was deleted between the getdents
-// read and the stat) — the entry itself is still valid.
-// XattrNames is populated when withXattr was set and listxattr succeeded.
-// XattrListed is true when listxattr ran successfully for this entry (even
-// if there are no xattrs); false means the client must fall back to a direct
-// ListXAttr if it needs the names.
-type DirEntryPlus struct {
-	Entry       fuse.DirEntry
-	Attr        *fuse.Attr
-	XattrNames  []string // populated when withXattr and listxattr succeeded
-	XattrListed bool     // true == listxattr ran successfully for this entry
-}
-
-// ReadDirPlusser is the optional capability extension to vfs.FileSystem
-// for listing a directory together with per-entry attributes in one call.
-// vfs.FileSystem is go-fuse's interface, so the capability cannot be added
-// to it directly; callers type-assert and fall back to OpenDir + nil attrs
-// when the filesystem does not implement it.
-type ReadDirPlusser interface {
-	ReadDirPlus(ctx context.Context, name string, withXattr bool, caller *fuse.Caller) ([]DirEntryPlus, syscall.Errno)
-}
-
-// ReadDirStreamer lists a directory in chunks of at most batch entries, handing
-// each to emit as it is read (and, with plus, stat'ed / with withXattr,
-// xattr-listed) — a large directory is never held in memory whole, and the
-// first entries reach the client before the last is read. The status is a
-// failure to open or read the directory; emit's error (the client went away)
-// is returned as err and stops the listing.
-type ReadDirStreamer interface {
-	ReadDirStream(ctx context.Context, name string, plus, withXattr bool, batch int, caller *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error)
-}
-
-// ReadDirPlus lists a directory beneath the volume root and stats every
-// entry. Confinement and listing mirror OpenDir exactly (one resolveBeneath +
-// one openat2 for the directory itself); the difference is that the directory
-// fd is then KEPT OPEN across the loop so each entry is stat'ed with a single
-// Fstatat relative to it. Directory entry names never contain a path
-// separator, so an fd-relative fstatat of an immediate child cannot traverse
-// anywhere — one openat2 confines the whole listing, and re-running
-// resolveBeneath per entry would only add N syscall round-trips for zero
-// extra safety. Additionally, the kernel delivers "." and ".." in the getdents
-// results but Go's os.(*File).ReadDir filters them out before returning — so
-// no dot entry ever reaches fstatatFn. AT_SYMLINK_NOFOLLOW returns the attrs
-// of a symlink itself (READDIRPLUS semantics — the client decides whether to
-// follow).
-// When withXattr is true, each entry's xattr names are fetched via
-// listXattrAt; on success XattrListed is set so the client need not issue a
-// separate ListXAttr RPC. A per-entry listxattr failure (entry vanished,
-// ENOTSUP) leaves XattrListed=false — the client falls back gracefully.
-func (c *ConfinedLoopbackFileSystem) ReadDirPlus(ctx context.Context, name string, withXattr bool, caller *fuse.Caller) ([]DirEntryPlus, syscall.Errno) {
-	var out []DirEntryPlus
-	st, _ := c.ReadDirStream(ctx, name, true, withXattr, 4096, caller, func(chunk []DirEntryPlus) error {
-		out = append(out, chunk...)
-		return nil
-	})
-	if st != fuse.OK {
-		return nil, st
-	}
-	if out == nil {
-		out = []DirEntryPlus{}
-	}
-	return out, fuse.OK
-}
-
-// ReadDirStream implements ReadDirStreamer; see ReadDirPlus for the
-// confinement and per-entry stat reasoning (the directory fd anchors every
-// fstatat).
-func (c *ConfinedLoopbackFileSystem) ReadDirStream(ctx context.Context, name string, plus, withXattr bool, batch int, _ *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error) {
+// ReadDir lists a directory beneath the volume root in batches. The
+// directory is opened with one resolveBeneath + openat2, and its fd stays open
+// across the loop so each entry is stat'ed (with Plus) by a single fstatat
+// relative to it. Entry names never contain a separator, so an fd-relative
+// fstatat of an immediate child cannot traverse anywhere: one openat2
+// confines the whole listing. The kernel's "." and ".." never reach fstatat
+// (Go's os.(*File).ReadDir drops them). AT_SYMLINK_NOFOLLOW returns a
+// symlink's own attrs (READDIRPLUS semantics — the client decides whether to
+// follow). With Xattr, each entry's xattr names come from listXattrAt; a
+// per-entry failure (entry vanished, ENOTSUP) leaves XattrListed=false and
+// the client falls back to ListXAttr.
+func (c *ConfinedLoopbackFileSystem) ReadDir(ctx context.Context, name string, opts vfs.ReadDirOptions, _ *fuse.Caller, emit func([]vfs.DirEntryPlus) error) (syscall.Errno, error) {
+	batch := opts.Batch
 	f, st := c.openConfinedDirFile(name)
 	if st != fuse.OK {
 		return st, nil
@@ -104,9 +48,9 @@ func (c *ConfinedLoopbackFileSystem) ReadDirStream(ctx context.Context, name str
 		}
 		entries, rerr := f.ReadDir(batch)
 		if len(entries) > 0 {
-			out := make([]DirEntryPlus, 0, len(entries))
+			out := make([]vfs.DirEntryPlus, 0, len(entries))
 			for _, e := range entries {
-				out = append(out, c.direntPlus(dirFd, e, plus, withXattr))
+				out = append(out, c.direntPlus(dirFd, e, opts.Plus, opts.Plus && opts.Xattr))
 			}
 			if err := emit(out); err != nil {
 				return fuse.OK, err
@@ -124,8 +68,8 @@ func (c *ConfinedLoopbackFileSystem) ReadDirStream(ctx context.Context, name str
 // direntPlus builds one entry: with plus, attributes from an fd-relative
 // fstatat (an entry that vanished meanwhile keeps its d_type mode and nil
 // attrs); with withXattr, its xattr names (best-effort).
-func (c *ConfinedLoopbackFileSystem) direntPlus(dirFd int, e os.DirEntry, plus, withXattr bool) DirEntryPlus {
-	d := DirEntryPlus{Entry: fuse.DirEntry{Name: e.Name()}}
+func (c *ConfinedLoopbackFileSystem) direntPlus(dirFd int, e os.DirEntry, plus, withXattr bool) vfs.DirEntryPlus {
+	d := vfs.DirEntryPlus{Entry: fuse.DirEntry{Name: e.Name()}}
 	var stat unix.Stat_t
 	if serr := fstatatFn(dirFd, e.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); serr == nil {
 		// Same conversion as GetAttr: fuse.Attr.FromStat over the raw

@@ -98,7 +98,7 @@ func (s *BoundFSKillPrivSuite) TestSetgidStrippedForForeignGroupPrincipal() {
 
 	// Principal: non-root owner, NOT a member of kpForeignGID.
 	id := &Identity{Uid: kpPrincipalUID, Gid: kpPrincipalUID, Gids: []uint32{kpPrincipalUID}}
-	st := s.newBoundFS(id).Chmod(context.Background(), name, 0o2755, &fuse.Caller{})
+	st := fsChmod(s.newBoundFS(id), context.Background(), name, 0o2755, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, st, "owner chmod should succeed (the bit is silently stripped, not refused)")
 
 	post, err := os.Stat(backing)
@@ -119,7 +119,7 @@ func (s *BoundFSKillPrivSuite) TestSetgidKeptForOwnGroupPrincipal() {
 
 	// Principal owns the file AND is a member of its group kpForeignGID.
 	id := &Identity{Uid: kpPrincipalUID, Gid: kpPrincipalUID, Gids: []uint32{kpPrincipalUID, kpForeignGID}}
-	st := s.newBoundFS(id).Chmod(context.Background(), name, 0o2755, &fuse.Caller{})
+	st := fsChmod(s.newBoundFS(id), context.Background(), name, 0o2755, &fuse.Caller{})
 	s.Require().Equal(fuse.OK, st, "owner chmod should succeed")
 
 	post, err := os.Stat(backing)

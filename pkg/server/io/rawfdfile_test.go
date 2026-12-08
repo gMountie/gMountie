@@ -9,6 +9,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -61,7 +62,7 @@ func (s *RawFdFileSuite) TestReadWriteTruncateAllocate() {
 	s.Equal(uint32(3), n)
 	s.Equal([]byte("012abc6789"), s.read(r, 10, 0))
 
-	s.Equal(fuse.OK, r.Truncate(4))
+	s.Equal(fuse.OK, fileSet(r, &vfs.SetAttrIn{Valid: fuse.FATTR_SIZE, Size: 4}))
 	s.Equal(uint64(4), s.attr(r).Size)
 
 	s.Equal(fuse.OK, r.Allocate(0, 64<<10, 0))
@@ -77,14 +78,14 @@ func (s *RawFdFileSuite) TestReadWriteTruncateAllocate() {
 
 func (s *RawFdFileSuite) TestChmodChownUtimens() {
 	r := s.open()
-	s.Equal(fuse.OK, r.Chmod(0o600))
+	s.Equal(fuse.OK, fileSet(r, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: 0o600}))
 	s.Equal(uint32(0o600), s.attr(r).Mode&0o7777)
-	s.Equal(fuse.OK, r.Chown(uint32(os.Getuid()), uint32(os.Getgid())))
+	s.Equal(fuse.OK, fileSet(r, &vfs.SetAttrIn{Valid: fuse.FATTR_UID | fuse.FATTR_GID, Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}))
 
 	atime := time.Unix(1_600_000_000, 0)
-	s.Equal(fuse.OK, r.Utimens(&atime, nil))
+	s.Equal(fuse.OK, fileSet(r, &vfs.SetAttrIn{Valid: fuse.FATTR_ATIME, Atime: &atime}))
 	mtime := time.Unix(1_700_000_000, 123)
-	s.Equal(fuse.OK, r.Utimens(nil, &mtime))
+	s.Equal(fuse.OK, fileSet(r, &vfs.SetAttrIn{Valid: fuse.FATTR_MTIME, Mtime: &mtime}))
 	a := s.attr(r)
 	s.Equal(uint64(1_700_000_000), a.Mtime)
 	s.Equal(uint32(123), a.Mtimensec)
@@ -124,7 +125,7 @@ func (s *RawFdFileSuite) TestOpsAfterReleaseAreEBADF() {
 	r.Release()
 	var a fuse.Attr
 	s.Equal(syscall.EBADF, r.GetAttr(&a))
-	s.Equal(syscall.EBADF, r.Truncate(0))
+	s.Equal(syscall.EBADF, fileSet(r, &vfs.SetAttrIn{Valid: fuse.FATTR_SIZE, Size: 0}))
 	s.Equal(syscall.EBADF, r.Fsync(0))
 	s.Equal(syscall.EBADF, r.Flush())
 }

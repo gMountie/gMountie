@@ -51,22 +51,6 @@ func (s *ConfinedDirSuite) TestMkdirEscape() {
 	s.Equal(fuse.EACCES, st)
 }
 
-// TestMknodFifoInTree: creating a named pipe within the tree succeeds and has FIFO mode.
-// FIFOs don't require root, unlike block/char devices.
-func (s *ConfinedDirSuite) TestMknodFifoInTree() {
-	st := s.fs.Mknod(context.Background(), "fifo", syscall.S_IFIFO|0o644, 0, nil)
-	s.Equal(fuse.OK, st)
-	info, err := os.Stat(filepath.Join(s.rootDir, "fifo"))
-	s.Require().NoError(err)
-	s.NotZero(info.Mode()&os.ModeNamedPipe, "expected FIFO mode bit set")
-}
-
-// TestMknodEscape: traversal past root returns EACCES.
-func (s *ConfinedDirSuite) TestMknodEscape() {
-	st := s.fs.Mknod(context.Background(), "../../tmp/x", syscall.S_IFIFO|0o644, 0, nil)
-	s.Equal(fuse.EACCES, st)
-}
-
 // TestRmdirInTree: removing an in-tree directory succeeds and it disappears from disk.
 func (s *ConfinedDirSuite) TestRmdirInTree() {
 	st := s.fs.Rmdir(context.Background(), "to-remove", nil)
@@ -104,7 +88,7 @@ func (s *ConfinedDirSuite) TestUnlinkEscape() {
 
 // TestRenameInTree: renaming ok.txt → renamed.txt succeeds; old gone, new present.
 func (s *ConfinedDirSuite) TestRenameInTree() {
-	st := s.fs.Rename(context.Background(), "ok.txt", "renamed.txt", nil)
+	st := s.fs.Rename(context.Background(), "ok.txt", "renamed.txt", 0, nil)
 	s.Equal(fuse.OK, st)
 	_, err := os.Stat(filepath.Join(s.rootDir, "ok.txt"))
 	s.True(os.IsNotExist(err))
@@ -114,13 +98,13 @@ func (s *ConfinedDirSuite) TestRenameInTree() {
 
 // TestRenameOldEscape: escape in the source path returns EACCES.
 func (s *ConfinedDirSuite) TestRenameOldEscape() {
-	st := s.fs.Rename(context.Background(), "../../etc/passwd", "x", nil)
+	st := s.fs.Rename(context.Background(), "../../etc/passwd", "x", 0, nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestRenameNewEscape: escape in the destination path returns EACCES.
 func (s *ConfinedDirSuite) TestRenameNewEscape() {
-	st := s.fs.Rename(context.Background(), "ok.txt", "../../tmp/evil", nil)
+	st := s.fs.Rename(context.Background(), "ok.txt", "../../tmp/evil", 0, nil)
 	s.Equal(fuse.EACCES, st)
 }
 

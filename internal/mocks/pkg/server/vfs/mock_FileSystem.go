@@ -7,7 +7,6 @@ package vfs
 import (
 	"context"
 	"syscall"
-	"time"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 	mock "github.com/stretchr/testify/mock"
@@ -110,146 +109,46 @@ func (_c *MockFileSystem_Access_Call) RunAndReturn(run func(ctx context.Context,
 	return _c
 }
 
-// Chmod provides a mock function for the type MockFileSystem
-func (_mock *MockFileSystem) Chmod(ctx context.Context, name string, mode uint32, caller *fuse.Caller) syscall.Errno {
-	ret := _mock.Called(ctx, name, mode, caller)
+// CheckRoot provides a mock function for the type MockFileSystem
+func (_mock *MockFileSystem) CheckRoot() error {
+	ret := _mock.Called()
 
 	if len(ret) == 0 {
-		panic("no return value specified for Chmod")
+		panic("no return value specified for CheckRoot")
 	}
 
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, uint32, *fuse.Caller) syscall.Errno); ok {
-		r0 = returnFunc(ctx, name, mode, caller)
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func() error); ok {
+		r0 = returnFunc()
 	} else {
-		r0 = ret.Get(0).(syscall.Errno)
+		r0 = ret.Error(0)
 	}
 	return r0
 }
 
-// MockFileSystem_Chmod_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Chmod'
-type MockFileSystem_Chmod_Call struct {
+// MockFileSystem_CheckRoot_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckRoot'
+type MockFileSystem_CheckRoot_Call struct {
 	*mock.Call
 }
 
-// Chmod is a helper method to define mock.On call
-//   - ctx context.Context
-//   - name string
-//   - mode uint32
-//   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Chmod(ctx interface{}, name interface{}, mode interface{}, caller interface{}) *MockFileSystem_Chmod_Call {
-	return &MockFileSystem_Chmod_Call{Call: _e.mock.On("Chmod", ctx, name, mode, caller)}
+// CheckRoot is a helper method to define mock.On call
+func (_e *MockFileSystem_Expecter) CheckRoot() *MockFileSystem_CheckRoot_Call {
+	return &MockFileSystem_CheckRoot_Call{Call: _e.mock.On("CheckRoot")}
 }
 
-func (_c *MockFileSystem_Chmod_Call) Run(run func(ctx context.Context, name string, mode uint32, caller *fuse.Caller)) *MockFileSystem_Chmod_Call {
+func (_c *MockFileSystem_CheckRoot_Call) Run(run func()) *MockFileSystem_CheckRoot_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 uint32
-		if args[2] != nil {
-			arg2 = args[2].(uint32)
-		}
-		var arg3 *fuse.Caller
-		if args[3] != nil {
-			arg3 = args[3].(*fuse.Caller)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-		)
+		run()
 	})
 	return _c
 }
 
-func (_c *MockFileSystem_Chmod_Call) Return(errno syscall.Errno) *MockFileSystem_Chmod_Call {
-	_c.Call.Return(errno)
+func (_c *MockFileSystem_CheckRoot_Call) Return(err error) *MockFileSystem_CheckRoot_Call {
+	_c.Call.Return(err)
 	return _c
 }
 
-func (_c *MockFileSystem_Chmod_Call) RunAndReturn(run func(ctx context.Context, name string, mode uint32, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Chmod_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// Chown provides a mock function for the type MockFileSystem
-func (_mock *MockFileSystem) Chown(ctx context.Context, name string, uid uint32, gid uint32, caller *fuse.Caller) syscall.Errno {
-	ret := _mock.Called(ctx, name, uid, gid, caller)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Chown")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, uint32, uint32, *fuse.Caller) syscall.Errno); ok {
-		r0 = returnFunc(ctx, name, uid, gid, caller)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFileSystem_Chown_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Chown'
-type MockFileSystem_Chown_Call struct {
-	*mock.Call
-}
-
-// Chown is a helper method to define mock.On call
-//   - ctx context.Context
-//   - name string
-//   - uid uint32
-//   - gid uint32
-//   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Chown(ctx interface{}, name interface{}, uid interface{}, gid interface{}, caller interface{}) *MockFileSystem_Chown_Call {
-	return &MockFileSystem_Chown_Call{Call: _e.mock.On("Chown", ctx, name, uid, gid, caller)}
-}
-
-func (_c *MockFileSystem_Chown_Call) Run(run func(ctx context.Context, name string, uid uint32, gid uint32, caller *fuse.Caller)) *MockFileSystem_Chown_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 uint32
-		if args[2] != nil {
-			arg2 = args[2].(uint32)
-		}
-		var arg3 uint32
-		if args[3] != nil {
-			arg3 = args[3].(uint32)
-		}
-		var arg4 *fuse.Caller
-		if args[4] != nil {
-			arg4 = args[4].(*fuse.Caller)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-			arg4,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFileSystem_Chown_Call) Return(errno syscall.Errno) *MockFileSystem_Chown_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFileSystem_Chown_Call) RunAndReturn(run func(ctx context.Context, name string, uid uint32, gid uint32, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Chown_Call {
+func (_c *MockFileSystem_CheckRoot_Call) RunAndReturn(run func() error) *MockFileSystem_CheckRoot_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -336,6 +235,75 @@ func (_c *MockFileSystem_Create_Call) Return(file vfs.File, errno syscall.Errno)
 }
 
 func (_c *MockFileSystem_Create_Call) RunAndReturn(run func(ctx context.Context, name string, flags uint32, mode uint32, caller *fuse.Caller) (vfs.File, syscall.Errno)) *MockFileSystem_Create_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FsyncPath provides a mock function for the type MockFileSystem
+func (_mock *MockFileSystem) FsyncPath(ctx context.Context, name string, datasync bool, caller *fuse.Caller) syscall.Errno {
+	ret := _mock.Called(ctx, name, datasync, caller)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FsyncPath")
+	}
+
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, bool, *fuse.Caller) syscall.Errno); ok {
+		r0 = returnFunc(ctx, name, datasync, caller)
+	} else {
+		r0 = ret.Get(0).(syscall.Errno)
+	}
+	return r0
+}
+
+// MockFileSystem_FsyncPath_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FsyncPath'
+type MockFileSystem_FsyncPath_Call struct {
+	*mock.Call
+}
+
+// FsyncPath is a helper method to define mock.On call
+//   - ctx context.Context
+//   - name string
+//   - datasync bool
+//   - caller *fuse.Caller
+func (_e *MockFileSystem_Expecter) FsyncPath(ctx interface{}, name interface{}, datasync interface{}, caller interface{}) *MockFileSystem_FsyncPath_Call {
+	return &MockFileSystem_FsyncPath_Call{Call: _e.mock.On("FsyncPath", ctx, name, datasync, caller)}
+}
+
+func (_c *MockFileSystem_FsyncPath_Call) Run(run func(ctx context.Context, name string, datasync bool, caller *fuse.Caller)) *MockFileSystem_FsyncPath_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 bool
+		if args[2] != nil {
+			arg2 = args[2].(bool)
+		}
+		var arg3 *fuse.Caller
+		if args[3] != nil {
+			arg3 = args[3].(*fuse.Caller)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystem_FsyncPath_Call) Return(errno syscall.Errno) *MockFileSystem_FsyncPath_Call {
+	_c.Call.Return(errno)
+	return _c
+}
+
+func (_c *MockFileSystem_FsyncPath_Call) RunAndReturn(run func(ctx context.Context, name string, datasync bool, caller *fuse.Caller) syscall.Errno) *MockFileSystem_FsyncPath_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -706,81 +674,6 @@ func (_c *MockFileSystem_Mkdir_Call) RunAndReturn(run func(ctx context.Context, 
 	return _c
 }
 
-// Mknod provides a mock function for the type MockFileSystem
-func (_mock *MockFileSystem) Mknod(ctx context.Context, name string, mode uint32, dev uint32, caller *fuse.Caller) syscall.Errno {
-	ret := _mock.Called(ctx, name, mode, dev, caller)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Mknod")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, uint32, uint32, *fuse.Caller) syscall.Errno); ok {
-		r0 = returnFunc(ctx, name, mode, dev, caller)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFileSystem_Mknod_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Mknod'
-type MockFileSystem_Mknod_Call struct {
-	*mock.Call
-}
-
-// Mknod is a helper method to define mock.On call
-//   - ctx context.Context
-//   - name string
-//   - mode uint32
-//   - dev uint32
-//   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Mknod(ctx interface{}, name interface{}, mode interface{}, dev interface{}, caller interface{}) *MockFileSystem_Mknod_Call {
-	return &MockFileSystem_Mknod_Call{Call: _e.mock.On("Mknod", ctx, name, mode, dev, caller)}
-}
-
-func (_c *MockFileSystem_Mknod_Call) Run(run func(ctx context.Context, name string, mode uint32, dev uint32, caller *fuse.Caller)) *MockFileSystem_Mknod_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 uint32
-		if args[2] != nil {
-			arg2 = args[2].(uint32)
-		}
-		var arg3 uint32
-		if args[3] != nil {
-			arg3 = args[3].(uint32)
-		}
-		var arg4 *fuse.Caller
-		if args[4] != nil {
-			arg4 = args[4].(*fuse.Caller)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-			arg4,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFileSystem_Mknod_Call) Return(errno syscall.Errno) *MockFileSystem_Mknod_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFileSystem_Mknod_Call) RunAndReturn(run func(ctx context.Context, name string, mode uint32, dev uint32, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Mknod_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // Open provides a mock function for the type MockFileSystem
 func (_mock *MockFileSystem) Open(ctx context.Context, name string, flags uint32, caller *fuse.Caller) (vfs.File, syscall.Errno) {
 	ret := _mock.Called(ctx, name, flags, caller)
@@ -861,48 +754,48 @@ func (_c *MockFileSystem_Open_Call) RunAndReturn(run func(ctx context.Context, n
 	return _c
 }
 
-// OpenDir provides a mock function for the type MockFileSystem
-func (_mock *MockFileSystem) OpenDir(ctx context.Context, name string, caller *fuse.Caller) ([]fuse.DirEntry, syscall.Errno) {
-	ret := _mock.Called(ctx, name, caller)
+// ReadDir provides a mock function for the type MockFileSystem
+func (_mock *MockFileSystem) ReadDir(ctx context.Context, name string, opts vfs.ReadDirOptions, caller *fuse.Caller, emit func([]vfs.DirEntryPlus) error) (syscall.Errno, error) {
+	ret := _mock.Called(ctx, name, opts, caller, emit)
 
 	if len(ret) == 0 {
-		panic("no return value specified for OpenDir")
+		panic("no return value specified for ReadDir")
 	}
 
-	var r0 []fuse.DirEntry
-	var r1 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *fuse.Caller) ([]fuse.DirEntry, syscall.Errno)); ok {
-		return returnFunc(ctx, name, caller)
+	var r0 syscall.Errno
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, vfs.ReadDirOptions, *fuse.Caller, func([]vfs.DirEntryPlus) error) (syscall.Errno, error)); ok {
+		return returnFunc(ctx, name, opts, caller, emit)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *fuse.Caller) []fuse.DirEntry); ok {
-		r0 = returnFunc(ctx, name, caller)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, vfs.ReadDirOptions, *fuse.Caller, func([]vfs.DirEntryPlus) error) syscall.Errno); ok {
+		r0 = returnFunc(ctx, name, opts, caller, emit)
 	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]fuse.DirEntry)
-		}
+		r0 = ret.Get(0).(syscall.Errno)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, *fuse.Caller) syscall.Errno); ok {
-		r1 = returnFunc(ctx, name, caller)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, vfs.ReadDirOptions, *fuse.Caller, func([]vfs.DirEntryPlus) error) error); ok {
+		r1 = returnFunc(ctx, name, opts, caller, emit)
 	} else {
-		r1 = ret.Get(1).(syscall.Errno)
+		r1 = ret.Error(1)
 	}
 	return r0, r1
 }
 
-// MockFileSystem_OpenDir_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'OpenDir'
-type MockFileSystem_OpenDir_Call struct {
+// MockFileSystem_ReadDir_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReadDir'
+type MockFileSystem_ReadDir_Call struct {
 	*mock.Call
 }
 
-// OpenDir is a helper method to define mock.On call
+// ReadDir is a helper method to define mock.On call
 //   - ctx context.Context
 //   - name string
+//   - opts vfs.ReadDirOptions
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) OpenDir(ctx interface{}, name interface{}, caller interface{}) *MockFileSystem_OpenDir_Call {
-	return &MockFileSystem_OpenDir_Call{Call: _e.mock.On("OpenDir", ctx, name, caller)}
+//   - emit func([]vfs.DirEntryPlus) error
+func (_e *MockFileSystem_Expecter) ReadDir(ctx interface{}, name interface{}, opts interface{}, caller interface{}, emit interface{}) *MockFileSystem_ReadDir_Call {
+	return &MockFileSystem_ReadDir_Call{Call: _e.mock.On("ReadDir", ctx, name, opts, caller, emit)}
 }
 
-func (_c *MockFileSystem_OpenDir_Call) Run(run func(ctx context.Context, name string, caller *fuse.Caller)) *MockFileSystem_OpenDir_Call {
+func (_c *MockFileSystem_ReadDir_Call) Run(run func(ctx context.Context, name string, opts vfs.ReadDirOptions, caller *fuse.Caller, emit func([]vfs.DirEntryPlus) error)) *MockFileSystem_ReadDir_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -912,25 +805,35 @@ func (_c *MockFileSystem_OpenDir_Call) Run(run func(ctx context.Context, name st
 		if args[1] != nil {
 			arg1 = args[1].(string)
 		}
-		var arg2 *fuse.Caller
+		var arg2 vfs.ReadDirOptions
 		if args[2] != nil {
-			arg2 = args[2].(*fuse.Caller)
+			arg2 = args[2].(vfs.ReadDirOptions)
+		}
+		var arg3 *fuse.Caller
+		if args[3] != nil {
+			arg3 = args[3].(*fuse.Caller)
+		}
+		var arg4 func([]vfs.DirEntryPlus) error
+		if args[4] != nil {
+			arg4 = args[4].(func([]vfs.DirEntryPlus) error)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
+			arg4,
 		)
 	})
 	return _c
 }
 
-func (_c *MockFileSystem_OpenDir_Call) Return(dirEntrys []fuse.DirEntry, errno syscall.Errno) *MockFileSystem_OpenDir_Call {
-	_c.Call.Return(dirEntrys, errno)
+func (_c *MockFileSystem_ReadDir_Call) Return(errno syscall.Errno, err error) *MockFileSystem_ReadDir_Call {
+	_c.Call.Return(errno, err)
 	return _c
 }
 
-func (_c *MockFileSystem_OpenDir_Call) RunAndReturn(run func(ctx context.Context, name string, caller *fuse.Caller) ([]fuse.DirEntry, syscall.Errno)) *MockFileSystem_OpenDir_Call {
+func (_c *MockFileSystem_ReadDir_Call) RunAndReturn(run func(ctx context.Context, name string, opts vfs.ReadDirOptions, caller *fuse.Caller, emit func([]vfs.DirEntryPlus) error) (syscall.Errno, error)) *MockFileSystem_ReadDir_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1077,16 +980,16 @@ func (_c *MockFileSystem_RemoveXAttr_Call) RunAndReturn(run func(ctx context.Con
 }
 
 // Rename provides a mock function for the type MockFileSystem
-func (_mock *MockFileSystem) Rename(ctx context.Context, oldName string, newName string, caller *fuse.Caller) syscall.Errno {
-	ret := _mock.Called(ctx, oldName, newName, caller)
+func (_mock *MockFileSystem) Rename(ctx context.Context, oldName string, newName string, flags uint32, caller *fuse.Caller) syscall.Errno {
+	ret := _mock.Called(ctx, oldName, newName, flags, caller)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Rename")
 	}
 
 	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, *fuse.Caller) syscall.Errno); ok {
-		r0 = returnFunc(ctx, oldName, newName, caller)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, uint32, *fuse.Caller) syscall.Errno); ok {
+		r0 = returnFunc(ctx, oldName, newName, flags, caller)
 	} else {
 		r0 = ret.Get(0).(syscall.Errno)
 	}
@@ -1102,12 +1005,13 @@ type MockFileSystem_Rename_Call struct {
 //   - ctx context.Context
 //   - oldName string
 //   - newName string
+//   - flags uint32
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Rename(ctx interface{}, oldName interface{}, newName interface{}, caller interface{}) *MockFileSystem_Rename_Call {
-	return &MockFileSystem_Rename_Call{Call: _e.mock.On("Rename", ctx, oldName, newName, caller)}
+func (_e *MockFileSystem_Expecter) Rename(ctx interface{}, oldName interface{}, newName interface{}, flags interface{}, caller interface{}) *MockFileSystem_Rename_Call {
+	return &MockFileSystem_Rename_Call{Call: _e.mock.On("Rename", ctx, oldName, newName, flags, caller)}
 }
 
-func (_c *MockFileSystem_Rename_Call) Run(run func(ctx context.Context, oldName string, newName string, caller *fuse.Caller)) *MockFileSystem_Rename_Call {
+func (_c *MockFileSystem_Rename_Call) Run(run func(ctx context.Context, oldName string, newName string, flags uint32, caller *fuse.Caller)) *MockFileSystem_Rename_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -1121,15 +1025,20 @@ func (_c *MockFileSystem_Rename_Call) Run(run func(ctx context.Context, oldName 
 		if args[2] != nil {
 			arg2 = args[2].(string)
 		}
-		var arg3 *fuse.Caller
+		var arg3 uint32
 		if args[3] != nil {
-			arg3 = args[3].(*fuse.Caller)
+			arg3 = args[3].(uint32)
+		}
+		var arg4 *fuse.Caller
+		if args[4] != nil {
+			arg4 = args[4].(*fuse.Caller)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
+			arg4,
 		)
 	})
 	return _c
@@ -1140,7 +1049,7 @@ func (_c *MockFileSystem_Rename_Call) Return(errno syscall.Errno) *MockFileSyste
 	return _c
 }
 
-func (_c *MockFileSystem_Rename_Call) RunAndReturn(run func(ctx context.Context, oldName string, newName string, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Rename_Call {
+func (_c *MockFileSystem_Rename_Call) RunAndReturn(run func(ctx context.Context, oldName string, newName string, flags uint32, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Rename_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1204,6 +1113,141 @@ func (_c *MockFileSystem_Rmdir_Call) Return(errno syscall.Errno) *MockFileSystem
 }
 
 func (_c *MockFileSystem_Rmdir_Call) RunAndReturn(run func(ctx context.Context, name string, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Rmdir_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RunAs provides a mock function for the type MockFileSystem
+func (_mock *MockFileSystem) RunAs(ctx context.Context, op func()) syscall.Errno {
+	ret := _mock.Called(ctx, op)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RunAs")
+	}
+
+	var r0 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(context.Context, func()) syscall.Errno); ok {
+		r0 = returnFunc(ctx, op)
+	} else {
+		r0 = ret.Get(0).(syscall.Errno)
+	}
+	return r0
+}
+
+// MockFileSystem_RunAs_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RunAs'
+type MockFileSystem_RunAs_Call struct {
+	*mock.Call
+}
+
+// RunAs is a helper method to define mock.On call
+//   - ctx context.Context
+//   - op func()
+func (_e *MockFileSystem_Expecter) RunAs(ctx interface{}, op interface{}) *MockFileSystem_RunAs_Call {
+	return &MockFileSystem_RunAs_Call{Call: _e.mock.On("RunAs", ctx, op)}
+}
+
+func (_c *MockFileSystem_RunAs_Call) Run(run func(ctx context.Context, op func())) *MockFileSystem_RunAs_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 func()
+		if args[1] != nil {
+			arg1 = args[1].(func())
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystem_RunAs_Call) Return(errno syscall.Errno) *MockFileSystem_RunAs_Call {
+	_c.Call.Return(errno)
+	return _c
+}
+
+func (_c *MockFileSystem_RunAs_Call) RunAndReturn(run func(ctx context.Context, op func()) syscall.Errno) *MockFileSystem_RunAs_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SetAttr provides a mock function for the type MockFileSystem
+func (_mock *MockFileSystem) SetAttr(ctx context.Context, name string, in *vfs.SetAttrIn, caller *fuse.Caller) (bool, syscall.Errno) {
+	ret := _mock.Called(ctx, name, in, caller)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SetAttr")
+	}
+
+	var r0 bool
+	var r1 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *vfs.SetAttrIn, *fuse.Caller) (bool, syscall.Errno)); ok {
+		return returnFunc(ctx, name, in, caller)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *vfs.SetAttrIn, *fuse.Caller) bool); ok {
+		r0 = returnFunc(ctx, name, in, caller)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, *vfs.SetAttrIn, *fuse.Caller) syscall.Errno); ok {
+		r1 = returnFunc(ctx, name, in, caller)
+	} else {
+		r1 = ret.Get(1).(syscall.Errno)
+	}
+	return r0, r1
+}
+
+// MockFileSystem_SetAttr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetAttr'
+type MockFileSystem_SetAttr_Call struct {
+	*mock.Call
+}
+
+// SetAttr is a helper method to define mock.On call
+//   - ctx context.Context
+//   - name string
+//   - in *vfs.SetAttrIn
+//   - caller *fuse.Caller
+func (_e *MockFileSystem_Expecter) SetAttr(ctx interface{}, name interface{}, in interface{}, caller interface{}) *MockFileSystem_SetAttr_Call {
+	return &MockFileSystem_SetAttr_Call{Call: _e.mock.On("SetAttr", ctx, name, in, caller)}
+}
+
+func (_c *MockFileSystem_SetAttr_Call) Run(run func(ctx context.Context, name string, in *vfs.SetAttrIn, caller *fuse.Caller)) *MockFileSystem_SetAttr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 *vfs.SetAttrIn
+		if args[2] != nil {
+			arg2 = args[2].(*vfs.SetAttrIn)
+		}
+		var arg3 *fuse.Caller
+		if args[3] != nil {
+			arg3 = args[3].(*fuse.Caller)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystem_SetAttr_Call) Return(mutated bool, errno syscall.Errno) *MockFileSystem_SetAttr_Call {
+	_c.Call.Return(mutated, errno)
+	return _c
+}
+
+func (_c *MockFileSystem_SetAttr_Call) RunAndReturn(run func(ctx context.Context, name string, in *vfs.SetAttrIn, caller *fuse.Caller) (bool, syscall.Errno)) *MockFileSystem_SetAttr_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1417,75 +1461,6 @@ func (_c *MockFileSystem_Symlink_Call) RunAndReturn(run func(ctx context.Context
 	return _c
 }
 
-// Truncate provides a mock function for the type MockFileSystem
-func (_mock *MockFileSystem) Truncate(ctx context.Context, name string, size uint64, caller *fuse.Caller) syscall.Errno {
-	ret := _mock.Called(ctx, name, size, caller)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Truncate")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, uint64, *fuse.Caller) syscall.Errno); ok {
-		r0 = returnFunc(ctx, name, size, caller)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFileSystem_Truncate_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Truncate'
-type MockFileSystem_Truncate_Call struct {
-	*mock.Call
-}
-
-// Truncate is a helper method to define mock.On call
-//   - ctx context.Context
-//   - name string
-//   - size uint64
-//   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Truncate(ctx interface{}, name interface{}, size interface{}, caller interface{}) *MockFileSystem_Truncate_Call {
-	return &MockFileSystem_Truncate_Call{Call: _e.mock.On("Truncate", ctx, name, size, caller)}
-}
-
-func (_c *MockFileSystem_Truncate_Call) Run(run func(ctx context.Context, name string, size uint64, caller *fuse.Caller)) *MockFileSystem_Truncate_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 uint64
-		if args[2] != nil {
-			arg2 = args[2].(uint64)
-		}
-		var arg3 *fuse.Caller
-		if args[3] != nil {
-			arg3 = args[3].(*fuse.Caller)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFileSystem_Truncate_Call) Return(errno syscall.Errno) *MockFileSystem_Truncate_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFileSystem_Truncate_Call) RunAndReturn(run func(ctx context.Context, name string, size uint64, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Truncate_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // Unlink provides a mock function for the type MockFileSystem
 func (_mock *MockFileSystem) Unlink(ctx context.Context, name string, caller *fuse.Caller) syscall.Errno {
 	ret := _mock.Called(ctx, name, caller)
@@ -1545,81 +1520,6 @@ func (_c *MockFileSystem_Unlink_Call) Return(errno syscall.Errno) *MockFileSyste
 }
 
 func (_c *MockFileSystem_Unlink_Call) RunAndReturn(run func(ctx context.Context, name string, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Unlink_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// Utimens provides a mock function for the type MockFileSystem
-func (_mock *MockFileSystem) Utimens(ctx context.Context, name string, atime *time.Time, mtime *time.Time, caller *fuse.Caller) syscall.Errno {
-	ret := _mock.Called(ctx, name, atime, mtime, caller)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Utimens")
-	}
-
-	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, *time.Time, *time.Time, *fuse.Caller) syscall.Errno); ok {
-		r0 = returnFunc(ctx, name, atime, mtime, caller)
-	} else {
-		r0 = ret.Get(0).(syscall.Errno)
-	}
-	return r0
-}
-
-// MockFileSystem_Utimens_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Utimens'
-type MockFileSystem_Utimens_Call struct {
-	*mock.Call
-}
-
-// Utimens is a helper method to define mock.On call
-//   - ctx context.Context
-//   - name string
-//   - atime *time.Time
-//   - mtime *time.Time
-//   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Utimens(ctx interface{}, name interface{}, atime interface{}, mtime interface{}, caller interface{}) *MockFileSystem_Utimens_Call {
-	return &MockFileSystem_Utimens_Call{Call: _e.mock.On("Utimens", ctx, name, atime, mtime, caller)}
-}
-
-func (_c *MockFileSystem_Utimens_Call) Run(run func(ctx context.Context, name string, atime *time.Time, mtime *time.Time, caller *fuse.Caller)) *MockFileSystem_Utimens_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 *time.Time
-		if args[2] != nil {
-			arg2 = args[2].(*time.Time)
-		}
-		var arg3 *time.Time
-		if args[3] != nil {
-			arg3 = args[3].(*time.Time)
-		}
-		var arg4 *fuse.Caller
-		if args[4] != nil {
-			arg4 = args[4].(*fuse.Caller)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-			arg4,
-		)
-	})
-	return _c
-}
-
-func (_c *MockFileSystem_Utimens_Call) Return(errno syscall.Errno) *MockFileSystem_Utimens_Call {
-	_c.Call.Return(errno)
-	return _c
-}
-
-func (_c *MockFileSystem_Utimens_Call) RunAndReturn(run func(ctx context.Context, name string, atime *time.Time, mtime *time.Time, caller *fuse.Caller) syscall.Errno) *MockFileSystem_Utimens_Call {
 	_c.Call.Return(run)
 	return _c
 }

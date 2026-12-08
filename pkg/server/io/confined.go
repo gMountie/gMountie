@@ -145,9 +145,11 @@ func NewConfinedLoopbackFileSystem(rootPath string, opts ...ConfinedOption) (*Co
 	return c, nil
 }
 
-// RootChecker is implemented by volume filesystems that pin their root.
-type RootChecker interface {
-	CheckRoot() error
+// RunAs runs op as is: the confined loopback has no identity of its own (the
+// identity-bound wrapper switches credentials around it).
+func (c *ConfinedLoopbackFileSystem) RunAs(_ context.Context, op func()) syscall.Errno {
+	op()
+	return fuse.OK
 }
 
 // CheckRoot reports whether the pinned root fd still IS the directory at the
@@ -314,7 +316,20 @@ func procFdPath(fd int) string {
 	return fmt.Sprintf("/proc/self/fd/%d", fd)
 }
 
-func (c *ConfinedLoopbackFileSystem) Chmod(ctx context.Context, name string, mode uint32, _ *fuse.Caller) syscall.Errno {
+// SetAttr applies in under SetAttrIn's order (vfs.ApplySetAttr), each step
+// resolved beneath the root like every other path op.
+func (c *ConfinedLoopbackFileSystem) SetAttr(_ context.Context, name string, in *vfs.SetAttrIn, _ *fuse.Caller) (bool, syscall.Errno) {
+	return vfs.ApplySetAttr(confinedAttr{c, name}, in)
+}
+
+// confinedAttr is SetAttr's per-attribute steps on one path.
+type confinedAttr struct {
+	c    *ConfinedLoopbackFileSystem
+	name string
+}
+
+func (a confinedAttr) Chmod(mode uint32) syscall.Errno {
+	c, name := a.c, a.name
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return errnoToStatus(err)
@@ -337,13 +352,14 @@ func (c *ConfinedLoopbackFileSystem) Chmod(ctx context.Context, name string, mod
 	return fuse.OK
 }
 
-func (c *ConfinedLoopbackFileSystem) Chown(ctx context.Context, name string, uid, gid uint32, _ *fuse.Caller) syscall.Errno {
+func (a confinedAttr) Chown(uid, gid int) syscall.Errno {
+	c, name := a.c, a.name
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return errnoToStatus(err)
 	}
 	defer func() { _ = unix.Close(parentFd) }()
-	if err := unix.Fchownat(parentFd, leaf, int(uid), int(gid), unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	if err := unix.Fchownat(parentFd, leaf, uid, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return errnoToStatus(err)
 	}
 	return fuse.OK
@@ -358,7 +374,8 @@ func toTimespec(t *time.Time) unix.Timespec {
 	return unix.Timespec{Sec: t.Unix(), Nsec: int64(t.Nanosecond())}
 }
 
-func (c *ConfinedLoopbackFileSystem) Utimens(ctx context.Context, name string, atime, mtime *time.Time, _ *fuse.Caller) syscall.Errno {
+func (a confinedAttr) Utimens(atime, mtime *time.Time) syscall.Errno {
+	c, name := a.c, a.name
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return errnoToStatus(err)
@@ -371,7 +388,8 @@ func (c *ConfinedLoopbackFileSystem) Utimens(ctx context.Context, name string, a
 	return fuse.OK
 }
 
-func (c *ConfinedLoopbackFileSystem) Truncate(ctx context.Context, name string, size uint64, _ *fuse.Caller) syscall.Errno {
+func (a confinedAttr) Truncate(size uint64) syscall.Errno {
+	c, name := a.c, a.name
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
 		return errnoToStatus(err)
@@ -403,18 +421,6 @@ func (c *ConfinedLoopbackFileSystem) Mkdir(ctx context.Context, name string, mod
 	return fuse.OK
 }
 
-func (c *ConfinedLoopbackFileSystem) Mknod(ctx context.Context, name string, mode, dev uint32, _ *fuse.Caller) syscall.Errno {
-	parentFd, leaf, err := c.confinedResolve(name)
-	if err != nil {
-		return errnoToStatus(err)
-	}
-	defer func() { _ = unix.Close(parentFd) }()
-	if err := unix.Mknodat(parentFd, leaf, mode, int(dev)); err != nil {
-		return errnoToStatus(err)
-	}
-	return fuse.OK
-}
-
 func (c *ConfinedLoopbackFileSystem) Rmdir(ctx context.Context, name string, _ *fuse.Caller) syscall.Errno {
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
@@ -439,7 +445,11 @@ func (c *ConfinedLoopbackFileSystem) Unlink(ctx context.Context, name string, _ 
 	return fuse.OK
 }
 
-func (c *ConfinedLoopbackFileSystem) Rename(ctx context.Context, oldName, newName string, _ *fuse.Caller) syscall.Errno {
+// Rename is renameat2(2) with flags 0, RENAME_NOREPLACE (atomic "fail if
+// the target exists") or RENAME_EXCHANGE (atomically swap the two names).
+// Both parents resolve beneath the root. Plain renames use renameat(2), which
+// every file system supports.
+func (c *ConfinedLoopbackFileSystem) Rename(_ context.Context, oldName, newName string, flags uint32, _ *fuse.Caller) syscall.Errno {
 	oldParent, oldLeaf, err := c.confinedResolve(oldName)
 	if err != nil {
 		return errnoToStatus(err)
@@ -450,28 +460,14 @@ func (c *ConfinedLoopbackFileSystem) Rename(ctx context.Context, oldName, newNam
 		return errnoToStatus(err)
 	}
 	defer func() { _ = unix.Close(newParent) }()
-	if err := unix.Renameat(oldParent, oldLeaf, newParent, newLeaf); err != nil {
-		return errnoToStatus(err)
+	var err2 error
+	if flags == 0 {
+		err2 = unix.Renameat(oldParent, oldLeaf, newParent, newLeaf)
+	} else {
+		err2 = unix.Renameat2(oldParent, oldLeaf, newParent, newLeaf, uint(flags))
 	}
-	return fuse.OK
-}
-
-// RenameFlags is Rename with renameat2(2) flags: RENAME_NOREPLACE (atomic
-// "fail if the target exists") and RENAME_EXCHANGE (atomically swap the two
-// names). Same confinement as Rename: both parents resolve beneath the root.
-func (c *ConfinedLoopbackFileSystem) RenameFlags(ctx context.Context, oldName, newName string, flags uint32, _ *fuse.Caller) syscall.Errno {
-	oldParent, oldLeaf, err := c.confinedResolve(oldName)
-	if err != nil {
-		return errnoToStatus(err)
-	}
-	defer func() { _ = unix.Close(oldParent) }()
-	newParent, newLeaf, err := c.confinedResolve(newName)
-	if err != nil {
-		return errnoToStatus(err)
-	}
-	defer func() { _ = unix.Close(newParent) }()
-	if err := unix.Renameat2(oldParent, oldLeaf, newParent, newLeaf, uint(flags)); err != nil {
-		return errnoToStatus(err)
+	if err2 != nil {
+		return errnoToStatus(err2)
 	}
 	return fuse.OK
 }
@@ -564,20 +560,7 @@ func (c *ConfinedLoopbackFileSystem) Create(ctx context.Context, name string, fl
 	return NewRawFdFile(os.NewFile(uintptr(fd), leaf)), fuse.OK
 }
 
-// openConfinedDir opens `name` as a confined directory via openat2 and reads
-// all its entries. It returns the still-open *os.File together with the
-// entries so callers that need the fd alive (ReadDirPlus, for per-entry
-// Fstatat) can do so. Callers that only need the entry list (OpenDir) close
-// the file immediately after the call returns. Status is fuse.OK on success;
-// the file and entries are nil on any error.
-// PathSyncer makes a path durable: it opens the file or directory at name and
-// fsyncs it (fdatasync with datasync). Implemented by
-// ConfinedLoopbackFileSystem and forwarded by the identity-bound wrapper.
-type PathSyncer interface {
-	FsyncPath(ctx context.Context, name string, datasync bool, context *fuse.Caller) syscall.Errno
-}
-
-// FsyncPath implements PathSyncer. The path is opened read-only, which is
+// FsyncPath opens the file or directory at name and fsyncs it. The path is opened read-only, which is
 // enough to fsync a file or a directory on Linux; a file the caller can only
 // write (mode 0200) is opened write-only instead.
 func (c *ConfinedLoopbackFileSystem) FsyncPath(ctx context.Context, name string, datasync bool, _ *fuse.Caller) syscall.Errno {
@@ -627,60 +610,6 @@ func (c *ConfinedLoopbackFileSystem) openConfinedDirFile(name string) (*os.File,
 	}
 	// os.NewFile takes ownership of the fd.
 	return os.NewFile(uintptr(fd), leaf), fuse.OK
-}
-
-func (c *ConfinedLoopbackFileSystem) openConfinedDir(name string) (*os.File, []os.DirEntry, syscall.Errno) {
-	parentFd, leaf, err := c.confinedResolve(name)
-	if err != nil {
-		return nil, nil, errnoToStatus(err)
-	}
-	defer func() { _ = unix.Close(parentFd) }()
-	fd, err := unix.Openat2(parentFd, leaf, &unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
-		Resolve: resolveHow,
-	})
-	if err != nil {
-		return nil, nil, errnoToStatus(err)
-	}
-	// os.NewFile takes ownership of the fd.
-	f := os.NewFile(uintptr(fd), leaf)
-	entries, err := f.ReadDir(-1)
-	if err != nil {
-		_ = f.Close()
-		return nil, nil, errnoToStatus(err)
-	}
-	return f, entries, fuse.OK
-}
-
-// OpenDir reads directory entries beneath the volume root. Mode and Ino are
-// sourced from the underlying syscall.Stat_t, mirroring the loopback's
-// fuse.ToStatT conversion exactly.
-func (c *ConfinedLoopbackFileSystem) OpenDir(ctx context.Context, name string, _ *fuse.Caller) ([]fuse.DirEntry, syscall.Errno) {
-	f, entries, st := c.openConfinedDir(name)
-	if st != fuse.OK {
-		return nil, st
-	}
-	defer func() { _ = f.Close() }()
-	dirfd := int(f.Fd())
-	out := make([]fuse.DirEntry, 0, len(entries))
-	for _, e := range entries {
-		d := fuse.DirEntry{Name: e.Name()}
-		// Stat each entry RELATIVE TO THE OPEN DIRECTORY fd. (DirEntry.Info()
-		// lstats "<file name>/<entry>", and the file is named by its leaf
-		// only — so it resolved against the server's working directory: a
-		// wrong or missing file, never the volume's.) Fall back to the dirent
-		// type if the per-entry stat fails (entry removed meanwhile).
-		var st unix.Stat_t
-		if unix.Fstatat(dirfd, e.Name(), &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
-			d.Mode = st.Mode
-			d.Ino = st.Ino
-		}
-		if d.Mode == 0 {
-			d.Mode = direntTypeToMode(e.Type())
-		}
-		out = append(out, d)
-	}
-	return out, fuse.OK
 }
 
 // openLeafForXattr opens an O_PATH handle to `name` confined beneath the

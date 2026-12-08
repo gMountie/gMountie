@@ -2,8 +2,6 @@ package io
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -119,7 +117,7 @@ func (s *ResolverBoundFSExecSuite) TestExecPathRoutesOpsWithoutCredentialSwitch(
 	s.Require().NotNil(attr)
 
 	s.Require().Equal(fuse.OK, r.Mkdir(context.Background(), "d", 0o755, nil))
-	entries, st := r.OpenDir(context.Background(), "", nil)
+	entries, st := listDir(r, context.Background(), "", nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	s.Equal("d", entries[0].Name)
@@ -250,20 +248,15 @@ func (s *ResolverBoundFSExecSuite) TestConstructorZeroWorkersDisablesExecutor() 
 	s.Nil(r.exec, "workers=0 must yield a nil executor (per-op fallback)")
 }
 
-// TestExecPathReadDirPlusForwardsToPlusser: with an executor, ReadDirPlus
-// routes through exec.do, calls zero changeIdentity seams, and — when the
-// inner FS implements ReadDirPlusser — forwards to it and returns its entries
-// with non-nil attrs.
-func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusForwardsToPlusser() {
+// TestExecPathReadDirPlusForwardsToInner: with an executor, a listing with
+// attributes routes through exec.do, calls zero changeIdentity seams, and
+// returns the inner FS's entries with non-nil attrs.
+func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusForwardsToInner() {
 	id := Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}}
 	dir := s.T().TempDir()
-	// ConfinedLoopbackFileSystem implements ReadDirPlusser.
 	inner, err := NewConfinedLoopbackFileSystem(dir)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = unix.Close(inner.rootFd) })
-
-	_, isPlusser := vfs.FileSystem(inner).(ReadDirPlusser)
-	s.Require().True(isPlusser, "fixture must implement ReadDirPlus")
 
 	e, execErr := newIdentityExecutor(id, 2)
 	s.Require().NoError(execErr)
@@ -277,40 +270,11 @@ func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusForwardsToPlusser() {
 	s.Require().Equal(fuse.OK, inner.Mkdir(context.Background(), "hello", 0o755, nil))
 	s.resetCounters()
 
-	entries, st := r.ReadDirPlus(context.Background(), "", false, nil)
+	entries, st := listDirPlus(r, context.Background(), "", false, nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	s.Equal("hello", entries[0].Entry.Name)
 	s.Require().NotNil(entries[0].Attr, "inner ReadDirPlusser must supply attrs")
-	s.assertNoPerOpMachinery()
-}
-
-// TestExecPathReadDirPlusFallbackWhenInnerLacksCapability: with an executor,
-// ReadDirPlus routes through exec.do for an inner FS that does NOT implement
-// ReadDirPlusser — falls back to OpenDir with nil attrs, zero per-op
-// credential machinery.
-func (s *ResolverBoundFSExecSuite) TestExecPathReadDirPlusFallbackWhenInnerLacksCapability() {
-	id := Identity{Uid: 1000, Gid: 1000, Gids: []uint32{1000}}
-	dir := s.T().TempDir()
-	// A plain loopback does NOT implement ReadDirPlusser.
-	inner := newPlainLoopback(s.T(), dir)
-	_, isPlusser := inner.(ReadDirPlusser)
-	s.Require().False(isPlusser, "fixture must NOT implement ReadDirPlus")
-
-	e, err := newIdentityExecutor(id, 2)
-	s.Require().NoError(err)
-	s.T().Cleanup(e.shutdown)
-	r := &resolverBoundFS{inner: inner, resolve: s.countingResolve(id), principal: "alice", exec: e, execID: id}
-
-	// Create one entry so the fallback OpenDir returns it.
-	s.Require().NoError(os.WriteFile(filepath.Join(dir, "item.txt"), []byte("x"), 0o644))
-	s.resetCounters()
-
-	entries, st := r.ReadDirPlus(context.Background(), "", false, nil)
-	s.Require().Equal(fuse.OK, st)
-	s.Require().Len(entries, 1)
-	s.Equal("item.txt", entries[0].Entry.Name)
-	s.Nil(entries[0].Attr, "fallback must not invent attributes")
 	s.assertNoPerOpMachinery()
 }
 
@@ -334,7 +298,9 @@ func (f *recordingFS) Mkdir(ctx context.Context, name string, mode uint32, conte
 	return fuse.OK
 }
 
-func (f *recordingFS) Chown(ctx context.Context, name string, uid uint32, gid uint32, context *fuse.Caller) syscall.Errno {
-	f.lastChown.Store([]uint32{uid, gid})
-	return fuse.OK
+func (f *recordingFS) SetAttr(_ context.Context, _ string, in *vfs.SetAttrIn, _ *fuse.Caller) (bool, syscall.Errno) {
+	if in.Valid&(fuse.FATTR_UID|fuse.FATTR_GID) != 0 {
+		f.lastChown.Store([]uint32{in.Uid, in.Gid})
+	}
+	return true, fuse.OK
 }

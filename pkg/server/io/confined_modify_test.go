@@ -37,7 +37,7 @@ func (s *ConfinedModifySuite) TearDownTest() {
 
 // TestChmodInTree: chmod within tree sets mode.
 func (s *ConfinedModifySuite) TestChmodInTree() {
-	st := s.fs.Chmod(context.Background(), "ok.txt", 0o600, nil)
+	st := fsChmod(s.fs, context.Background(), "ok.txt", 0o600, nil)
 	s.Equal(fuse.OK, st)
 	info, err := os.Stat(filepath.Join(s.rootDir, "ok.txt"))
 	s.Require().NoError(err)
@@ -51,13 +51,13 @@ func (s *ConfinedModifySuite) TestChmodInTree() {
 // EXDEV first.
 func (s *ConfinedModifySuite) TestChmodSymlinkTargetEscape() {
 	s.Require().NoError(os.Symlink("/etc/passwd", filepath.Join(s.rootDir, "evil")))
-	st := s.fs.Chmod(context.Background(), "evil", 0o600, nil)
+	st := fsChmod(s.fs, context.Background(), "evil", 0o600, nil)
 	s.Equal(fuse.EACCES, st, "symlink-to-outside-root must not be chmod-able through the volume")
 }
 
 // TestChmodEscape: traversal past root returns EACCES.
 func (s *ConfinedModifySuite) TestChmodEscape() {
-	st := s.fs.Chmod(context.Background(), "../../etc/passwd", 0o600, nil)
+	st := fsChmod(s.fs, context.Background(), "../../etc/passwd", 0o600, nil)
 	s.Equal(fuse.EACCES, st)
 }
 
@@ -65,20 +65,20 @@ func (s *ConfinedModifySuite) TestChmodEscape() {
 func (s *ConfinedModifySuite) TestChownInTreeSelfNoop() {
 	uid := uint32(os.Getuid())
 	gid := uint32(os.Getgid())
-	st := s.fs.Chown(context.Background(), "ok.txt", uid, gid, nil)
+	st := fsChown(s.fs, context.Background(), "ok.txt", uid, gid, nil)
 	s.Equal(fuse.OK, st)
 }
 
 // TestChownEscape: traversal past root returns EACCES.
 func (s *ConfinedModifySuite) TestChownEscape() {
-	st := s.fs.Chown(context.Background(), "../../etc/passwd", 0, 0, nil)
+	st := fsChown(s.fs, context.Background(), "../../etc/passwd", 0, 0, nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestUtimensInTree: setting explicit timestamps on in-tree file succeeds.
 func (s *ConfinedModifySuite) TestUtimensInTree() {
 	target := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
-	st := s.fs.Utimens(context.Background(), "ok.txt", &target, &target, nil)
+	st := fsUtimens(s.fs, context.Background(), "ok.txt", &target, &target, nil)
 	s.Equal(fuse.OK, st)
 	info, err := os.Stat(filepath.Join(s.rootDir, "ok.txt"))
 	s.Require().NoError(err)
@@ -87,19 +87,19 @@ func (s *ConfinedModifySuite) TestUtimensInTree() {
 
 // TestUtimensNilOmits: nil timestamps use UTIME_OMIT — no panic, returns OK.
 func (s *ConfinedModifySuite) TestUtimensNilOmits() {
-	st := s.fs.Utimens(context.Background(), "ok.txt", nil, nil, nil)
+	st := fsUtimens(s.fs, context.Background(), "ok.txt", nil, nil, nil)
 	s.Equal(fuse.OK, st)
 }
 
 // TestUtimensEscape: traversal past root returns EACCES.
 func (s *ConfinedModifySuite) TestUtimensEscape() {
-	st := s.fs.Utimens(context.Background(), "../../etc/passwd", nil, nil, nil)
+	st := fsUtimens(s.fs, context.Background(), "../../etc/passwd", nil, nil, nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestTruncateGrow: truncating to a larger size zero-pads.
 func (s *ConfinedModifySuite) TestTruncateGrow() {
-	st := s.fs.Truncate(context.Background(), "ok.txt", 10, nil)
+	st := fsTruncate(s.fs, context.Background(), "ok.txt", 10, nil)
 	s.Equal(fuse.OK, st)
 	data, err := os.ReadFile(filepath.Join(s.rootDir, "ok.txt"))
 	s.Require().NoError(err)
@@ -110,7 +110,7 @@ func (s *ConfinedModifySuite) TestTruncateGrow() {
 
 // TestTruncateShrink: truncating to a smaller size discards trailing bytes.
 func (s *ConfinedModifySuite) TestTruncateShrink() {
-	st := s.fs.Truncate(context.Background(), "ok.txt", 1, nil)
+	st := fsTruncate(s.fs, context.Background(), "ok.txt", 1, nil)
 	s.Equal(fuse.OK, st)
 	data, err := os.ReadFile(filepath.Join(s.rootDir, "ok.txt"))
 	s.Require().NoError(err)
@@ -119,6 +119,6 @@ func (s *ConfinedModifySuite) TestTruncateShrink() {
 
 // TestTruncateEscape: traversal past root returns EACCES.
 func (s *ConfinedModifySuite) TestTruncateEscape() {
-	st := s.fs.Truncate(context.Background(), "../../etc/passwd", 0, nil)
+	st := fsTruncate(s.fs, context.Background(), "../../etc/passwd", 0, nil)
 	s.Equal(fuse.EACCES, st)
 }
