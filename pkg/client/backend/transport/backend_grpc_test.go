@@ -49,8 +49,16 @@ func newBackendReadStreamStub(t *testing.T, frames ...*proto.ReadFrame) *mockPro
 // goroutine abandoned mid-drain left an unmet count and failed AssertExpectations
 // — the recurring flake in TestReadFillsPrefetchWindow (seen on both the test
 // and test-race jobs).
+//
+// It is built WITHOUT the constructor's cleanup-time AssertExpectations: the
+// prefetch goroutine creates it while the test may already be ending, and
+// cleanups run last-in-first-out, so that assertion (registered after
+// stopPrefetchOnCleanup) could run while the expectation below was registered
+// but not yet marked Maybe(), and fail with "needs to make 1 more call". Every
+// call is optional, so the assertion could only ever fail that way.
 func newBackendReadStreamStubOptional(t *testing.T, frames ...*proto.ReadFrame) *mockProto.MockRpcFile_ReadClient {
-	stub := mockProto.NewMockRpcFile_ReadClient(t)
+	stub := &mockProto.MockRpcFile_ReadClient{}
+	stub.Test(t)
 	var idx atomic.Int64
 	stub.EXPECT().Recv().RunAndReturn(func() (*proto.ReadFrame, error) {
 		i := int(idx.Add(1) - 1)
