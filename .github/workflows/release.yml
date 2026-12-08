@@ -50,6 +50,13 @@ jobs:
           exit 0
         fi
         sha="${{ github.sha }}"
+        # The previous release's "chore(release)" commit only touches
+        # CHANGELOG.md and, pushed with GITHUB_TOKEN, starts no CI run:
+        # gate on its parent instead.
+        if [ "$(git diff --name-only "$sha^" "$sha")" = "CHANGELOG.md" ]; then
+          sha="$(git rev-parse "$sha^")"
+          echo "HEAD only updates CHANGELOG.md; gating on its parent"
+        fi
         echo "looking for a successful CI run for $sha"
         # Exact server-side lookup by head_sha on the CI workflow's runs —
         # unlike `gh run list --limit N`, this cannot miss the run when
@@ -99,7 +106,7 @@ jobs:
       # flags). v1 is what @latest resolved to here.
       run: go install github.com/caarlos0/svu@v1.12.0
 
-    - name: Tag Release (Production)
+    - name: Version (Production)
       if: ${{  github.event.inputs.type == 'production' }}
       # Ends the alpha cycle: vX.Y.Z-alpha.N releases as vX.Y.Z. svu only reads
       # commits since the newest tag, so `svu next` here could disagree with
@@ -113,9 +120,9 @@ jobs:
           next="$(svu next)"
         fi
         echo "latest tag $latest -> $next"
-        git tag "$next"
+        echo "TAG=$next" >> "$GITHUB_ENV"
 
-    - name: Tag Release (Alpha)
+    - name: Version (Alpha)
       if: ${{  github.event.inputs.type == 'alpha' }}
       # Alphas are prereleases of the NEXT stable version: while the newest
       # tag is already vX.Y.Z-alpha.N, the next alpha is alpha.N+1 whatever
@@ -130,7 +137,7 @@ jobs:
           next="$(svu prerelease --pre-release alpha)"
         fi
         echo "latest tag $latest -> $next"
-        git tag "$next"
+        echo "TAG=$next" >> "$GITHUB_ENV"
 
     - name: Set release type
       if: ${{  github.event.inputs.type == 'snapshot' }}
@@ -138,22 +145,53 @@ jobs:
       # signing already no-ops since snapshots aren't pushed).
       run: echo "flags=--snapshot --skip=sign" >> "$GITHUB_ENV"
 
-    # Push the tag BEFORE GoReleaser: when GoReleaser publishes a release for a
-    # tag the remote doesn't have yet, GitHub creates the tag at the default
-    # branch's CURRENT head — which is not the built commit if master moved
-    # while this run was going (seen on v0.29.0-alpha.0).
-    - name: Push Tags
+    # This release's CHANGELOG.md section, from the conventional-commit
+    # subjects since the previous release (cliff.toml). A stable release spans
+    # its whole alpha cycle, so the alpha tags are ignored for it.
+    - name: Generate changelog section
+      if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
+      uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+      with:
+        version: v2.14.2
+        config: cliff.toml
+        args: >-
+          --unreleased --tag ${{ env.TAG }}
+          ${{ github.event.inputs.type == 'production' && '--ignore-tags=-alpha' || '' }}
+      env:
+        OUTPUT: /tmp/changelog-section.md
+
+    # Commit the section to CHANGELOG.md, tag that commit, and push both in
+    # one atomic push (a moved master fails the push and nothing is
+    # published: re-run). The tag must reach the remote BEFORE GoReleaser:
+    # when GoReleaser publishes a release for a tag the remote doesn't have,
+    # GitHub creates the tag at the default branch's CURRENT head (seen on
+    # v0.29.0-alpha.0).
+    - name: Commit changelog, tag and push
       id: push_tags
       if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
       run: |
-        tag="$(git describe --tags --exact-match HEAD)"
-        git push origin "refs/tags/$tag"
-        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        # Trim blank lines around the section ($(...) drops trailing ones).
+        section="$(sed '/./,$!d' /tmp/changelog-section.md)"
+        printf '%s\n' "$section" > /tmp/changelog-section.md
+        tail -n +2 /tmp/changelog-section.md | sed '/./,$!d' > /tmp/release-notes.md
+        # Insert above the newest release section (below the file's intro).
+        awk 'FNR==NR { sec = sec $0 "\n"; next }
+             !done && /^## \[/ { printf "%s\n", sec; done = 1 }
+             { print }
+             END { if (!done) printf "\n%s", sec }' /tmp/changelog-section.md CHANGELOG.md > /tmp/CHANGELOG.md
+        mv /tmp/CHANGELOG.md CHANGELOG.md
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git commit -m "chore(release): $TAG" -- CHANGELOG.md
+        git tag "$TAG"
+        git push --atomic origin HEAD:master "refs/tags/$TAG"
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "notes=--release-notes=/tmp/release-notes.md" >> "$GITHUB_ENV"
 
     - name: Run GoReleaser
       uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
       with:
-        args: release --clean ${{ env.flags }}
+        args: release --clean ${{ env.flags }} ${{ env.notes }}
       env:
         GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
 
@@ -194,7 +232,7 @@ jobs:
           --username "$GITHUB_ACTOR" --password-stdin
 
         # Artifact Hub per-version annotations (prerelease flag, image,
-        # this tag's CHANGELOG section); the checkout is throwaway.
+        # this tag's CHANGELOG section, just generated); the checkout is throwaway.
         scripts/chart-release-metadata.sh "$tag"
 
         helm package deployments/charts/gmountie-server \

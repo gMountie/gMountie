@@ -67,6 +67,13 @@ gated on green CI).
   minor, otherwise next patch) and it stays fixed: later alphas only count up,
   and `type=production` releases the cycle's version (`-alpha.N` dropped). A
   production release with no open cycle tags `svu next`.
+- **Changelog.** The Release workflow generates the release's section with
+  git-cliff (`cliff.toml`) from the conventional-commit subjects since the
+  previous release (for a stable release, the previous stable one), commits it
+  to `CHANGELOG.md` as `chore(release): <tag>`, tags that commit, and pushes
+  both atomically. The same section is the GitHub release notes and the
+  chart's Artifact Hub changes. The CI gate accepts a HEAD that only updates
+  `CHANGELOG.md` by checking its parent (a `GITHUB_TOKEN` push starts no CI).
 
 - **macOS artifacts build next to Linux.** The client is cgo-free on both
   platforms (go-fuse), so goreleaser cross-compiles darwin (amd64, arm64) on the

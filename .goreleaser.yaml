@@ -147,20 +147,8 @@ release:
   # suffix, so anything cut by svu's `prerelease --pre-release alpha`
   # (v0.2.0-alpha.N) lands on GitHub flagged as a Pre-release.
   prerelease: auto
-  # The curated breaking-changes + feature notes live in CHANGELOG.md
-  # (we point at it from the release header). The auto-generated
-  # commit list below adds the per-commit detail.
-  header: |
-    Curated release notes — including breaking changes — live in
-    [CHANGELOG.md](https://github.com/gMountie/gMountie/blob/master/CHANGELOG.md).
 
-    Auto-generated commit list:
-
+# Release notes come from git-cliff (cliff.toml), passed in with
+# --release-notes by the Release workflow; GoReleaser's own changelog is off.
 changelog:
-  sort: asc
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
-      - "^ci:"
+  disable: true

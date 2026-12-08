@@ -64,7 +64,7 @@ End-to-end tests in `test/e2e/` spin up a real server + FUSE mount in-process; t
 ## Submitting changes
 
 1. **Branch** off `master` and keep your change focused — one logical change per PR.
-2. **Commit messages** follow Conventional Commits: `feat(client): …`, `fix(server): …`, `docs: …`, `test(e2e): …`.
+2. **PR titles** follow Conventional Commits: `feat(client): …`, `fix(server): …`, `docs: …`, `test(e2e): …`. PRs are squash-merged and the release changelog is generated from these titles, so write `feat`/`fix`/`perf` titles for users: they become the changelog lines verbatim. Mark a breaking change with `!` (`feat(proto)!: …`). Other types (`refactor`, `docs`, `test`, `ci`, `build`, `chore`) are left out of the changelog.
 3. **Before opening a PR**, make sure `task test` and `task lint` pass, and regenerate any affected stubs/mocks.
 4. **Open the PR** against `master`, fill in the template, and link any related issue (`Fixes #123`).
 5. CI runs tests, lint, and security scans; please keep it green.

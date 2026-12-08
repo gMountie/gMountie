@@ -22,7 +22,8 @@ prerelease=false
 
 # The tag's section: from "## [<tag>]" up to the next "## [" heading. Each
 # top-level "- " bullet becomes one change; its kind follows the "### "
-# heading it sits under. Markdown emphasis is dropped (rendered as text).
+# heading it sits under. Markdown emphasis and PR links are dropped (Artifact
+# Hub renders the description as plain text).
 changes=$(awk -v tag="$tag" '
   function kind(h) {
     h = tolower(h)
@@ -48,7 +49,7 @@ changes=$(awk -v tag="$tag" '
   /^  +[^ ]/ && text != "" { sub(/^ +/, ""); text = text " " $0; next }
   /^$/ { flush(); next }
   END { flush() }
-' "$changelog")
+' < <(sed -E 's/\[(#[0-9]+)\]\([^)]*\)/\1/g' "$changelog"))
 
 {
   echo "  artifacthub.io/prerelease: \"$prerelease\""
