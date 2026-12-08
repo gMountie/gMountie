@@ -293,7 +293,7 @@ The Wails desktop app (`ui/`, `pkg/ui/`) and the VFS multi-volume mounter (`pkg/
   - Locally written files keep their pre-write attr version, so their cached chunks drop at the first server refresh; `WriteAndFlush.FinalAttr` could re-prime instead.
   - The transport readahead ring (cache **off** only) is not invalidated by local writes.
   - Server: Subscribe runs one identity-bound `Access` per event per subscriber; per-IP login rate limit (the global verification bound exists).
-  - Go 1.27. (The go-fuse 2.12 bump is done — v2.12.1.)
+  - Go 1.27.
   - **go-fuse v3** — DONE on `v3.0.0-rc1`; next steps in [D2](#d2--go-fuse-v3-migration).
 
 ---

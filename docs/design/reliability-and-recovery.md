@@ -142,7 +142,7 @@ against the incarnation the fd was last reopened on, not the original one.
 ### 4.3 `reclaimIfStale`
 
 ```go
-func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) fuse.Status
+func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError
 ```
 
 1. **Lock-free fast path.** Load the state snapshot and compare

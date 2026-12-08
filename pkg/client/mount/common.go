@@ -68,7 +68,7 @@ func createMountOptions(endpoint, volume string, cfg *config.FUSEConfig, maxWrit
 	if defaultPermissions {
 		opts.Options = append(opts.Options, "default_permissions")
 	}
-	// go-fuse v2.10.1 has no `EnableWriteback` field; the writeback page
+	// go-fuse has no `EnableWriteback` option; the writeback page
 	// cache is controlled via the CAP_WRITEBACK_CACHE capability bit.
 	// Disabled by default (synchronous writes); enabled opt-in for async
 	// writeback on high-RTT links (see FUSEConfig.WritebackCache).

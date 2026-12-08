@@ -143,11 +143,11 @@ plant `trusted.*` or `security.capability` xattrs on server-side files. Reads
 
 **`io.FileSystemBackend` + `BackendClient`** gain five methods:
 
-- `CopyFileRange(ctx, fhIn, offIn, fhOut, offOut, length, flags) (uint64, fuse.Status)`
+- `CopyFileRange(ctx, fhIn, offIn, fhOut, offOut, length, flags) (uint64, proto.FsError)`
   — fd-level, `ioCtx` deadline (same class as `Allocate`/`Fsync`). A single
   FUSE copy op is kernel-capped below 4 GiB; large `cp`s arrive as a sequence
   of calls, each with its own deadline.
-- `Lseek(ctx, fh, offset, whence) (uint64, fuse.Status)` — fd-level, `ioCtx`.
+- `Lseek(ctx, fh, offset, whence) (uint64, proto.FsError)` — fd-level, `ioCtx`.
 - `SetXAttr`/`RemoveXAttr` via the `mutatePath` + `request_id` helper, and
   `ListXAttr` — path-level, `metaCtx`.
 

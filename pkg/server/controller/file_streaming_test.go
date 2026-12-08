@@ -123,8 +123,7 @@ func (s *StreamingReadSuite) TearDownTest() {
 }
 
 // registerFile pre-loads the session with a backing chunkedReader and returns
-// the fd. The chunkedReader is wrapped in a MockFile so we can rely on the
-// existing nodefs mock infrastructure.
+// the fd. The chunkedReader is wrapped in a vfs MockFile.
 func (s *StreamingReadSuite) registerFile(payload []byte) uint64 {
 	mockFs := new(vfsmock.MockFileSystem)
 	mockFile := new(vfsmock.MockFile)

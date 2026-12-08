@@ -1,6 +1,6 @@
 // Package io contains the server-side filesystem layer. The confined loopback
-// FS lives here and replaces the unconfined pathfs.NewLoopbackFileSystem so
-// every wire path is resolved beneath the volume root via openat2.
+// FS lives here: every wire path is resolved beneath the volume root via
+// openat2.
 package io
 
 import (
@@ -40,7 +40,7 @@ const resolveHow = unix.RESOLVE_BENEATH |
 func resolveBeneath(rootFd int, name string) (parentFd int, leaf string, err error) {
 	// gMountie's wire convention treats paths as relative to the volume root,
 	// and the client may send them with or without a leading slash (the wire
-	// RPCs send "/foo/bar", the FUSE pathfs hook sends "foo/bar"). Strip
+	// RPCs send "/foo/bar", other callers "foo/bar"). Strip
 	// the slash up front so both forms address the same in-tree file.
 	name = strings.TrimPrefix(name, "/")
 
@@ -211,7 +211,7 @@ func (c *ConfinedLoopbackFileSystem) recordConfinementDenial(name string) {
 		zap.String("path", name))
 }
 
-// errnoToStatus maps a unix errno to a syscall.Errno. EXDEV/ELOOP from
+// errnoToStatus maps an error to the errno the client gets. EXDEV/ELOOP from
 // resolveBeneath map to fuse.EACCES per spec §3.10 (the client sees a
 // permission denial, not a system-internal cross-device hint).
 func errnoToStatus(err error) syscall.Errno {
