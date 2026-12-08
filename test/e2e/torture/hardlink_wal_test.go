@@ -49,20 +49,29 @@ func (s *TortureSuite) TestWALHardlinkReadYourOwnWrites() {
 	s.Equal("two", string(sb), "server after flush")
 }
 
-// TestWALHardlinkThroughTheMount: with write caching on, `ln` through the
-// mount works on a file whose writes are still pending (the link flushes them
-// first), both names then read the same data, later writes through either
-// name are visible through the other, and the server holds one file with two
-// names.
+// TestWALHardlinkThroughTheMount: with write caching on, `ln` of a file whose
+// writes are still pending is refused with EXDEV (so git and friends fall
+// back to rename/copy instead of draining the WAL on every link); once the
+// writes are flushed the link goes through, both names are one file, and a
+// later write through either name shows through the other.
 func (s *TortureSuite) TestWALHardlinkThroughTheMount() {
 	e := s.newEnv(serverconfig.DelegationPolicyExclusive)
 	m := e.first.root
 	s.deferredDir(e)
-	s.Require().NoError(os.Mkdir(filepath.Join(m, "d"), 0o755)) // pending: the link's parent
+	s.Require().NoError(os.Mkdir(filepath.Join(m, "d"), 0o755))
 	a, b := filepath.Join(m, "a"), filepath.Join(m, "d", "b")
-	s.Require().NoError(os.WriteFile(a, []byte("pending"), 0o644)) // pending create + write
+	s.Require().NoError(os.WriteFile(a, []byte("pending"), 0o644))
 
-	s.Require().NoError(os.Link(a, b), "ln through the mount")
+	s.Require().ErrorIs(os.Link(a, b), syscall.EXDEV, "a pending file is not linked")
+	_, err := os.Lstat(b)
+	s.Require().ErrorIs(err, os.ErrNotExist)
+
+	f, err := os.Open(a)
+	s.Require().NoError(err)
+	s.Require().NoError(f.Sync(), "flush the pending writes")
+	s.Require().NoError(f.Close())
+
+	s.Require().NoError(os.Link(a, b), "ln once nothing pending is involved")
 	got, err := os.ReadFile(b)
 	s.Require().NoError(err)
 	s.Equal("pending", string(got))

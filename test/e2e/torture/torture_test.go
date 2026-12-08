@@ -1,6 +1,7 @@
 package torture
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -167,6 +169,10 @@ func (rn *runner) step(i int) {
 	mt := rn.mounts[rn.r.IntN(len(rn.mounts))]
 	rn.log = append(rn.log, fmt.Sprintf("#%d %s: %s", i, mt.name, o))
 	if err := exec(mt.root, o); err != nil {
+		if refusedLink(o, err) {
+			rn.log[len(rn.log)-1] += " (EXDEV: refused, nothing changed)"
+			return
+		}
 		rn.fail("op failed on %s: %s: %v\n%s", mt.name, o, err, ancestry(mt.root, o.touched()))
 	}
 	rn.m.apply(o)
@@ -539,6 +545,9 @@ func (s *TortureSuite) runScript(ops []op, fsyncBefore map[int]string) {
 		}
 		rn.log = append(rn.log, o.String())
 		if err := exec(e.first.root, o); err != nil {
+			if refusedLink(o, err) {
+				continue
+			}
 			rn.fail("op failed: %s: %v", o, err)
 		}
 		rn.m.apply(o)
@@ -594,4 +603,11 @@ func (s *TortureSuite) TestScriptedRenameWhileOpen() {
 		{kind: opWrite, p: "logs/app.log", data: pattern(100, 1, 1)},
 		{kind: opRenameOpen, p: "logs/app.log", dst: "rotated", data: pattern(700, 5, 5)},
 	}, map[int]string{4: "logs/app.log"})
+}
+
+// refusedLink reports a hard link the write cache refused because a name
+// involved has pending state (EXDEV, so callers copy or rename instead). It
+// changes nothing, so the model stays as it is.
+func refusedLink(o op, err error) bool {
+	return o.kind == opLink && errors.Is(err, syscall.EXDEV)
 }
