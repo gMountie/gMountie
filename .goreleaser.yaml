@@ -149,6 +149,9 @@ release:
   prerelease: auto
 
 # Release notes come from git-cliff (cliff.toml), passed in with
-# --release-notes by the Release workflow; GoReleaser's own changelog is off.
+# --release-notes by the Release workflow, which replaces GoReleaser's own
+# changelog. Do NOT set `disable: true`: it skips the changelog step that
+# loads --release-notes too, and the release body comes out empty
+# (v0.36.0-alpha.0). The settings below only shape snapshot builds.
 changelog:
-  disable: true
+  sort: asc
