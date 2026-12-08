@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/principal"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 
@@ -32,8 +33,12 @@ func (s *VolumeAPITestSuite) SetupSuite() {
 }
 
 func (s *VolumeAPITestSuite) TestListFiles() {
-	clientVolumes, err := s.testAppCtx.GetClientApp().VolumeService.GetVolumes(context.Background())
+	reply, err := s.testAppCtx.GetClient().Volume().List(context.Background(), &proto.VolumeListRequest{})
 	s.Require().NoError(err)
+	clientVolumes := make([]string, 0, len(reply.Volumes))
+	for _, v := range reply.Volumes {
+		clientVolumes = append(clientVolumes, v.Name)
+	}
 	// VolumeService.List filters by the authenticated principal (Phase 7 ACL).
 	// The client dials authenticated as "test", so the server-side view we
 	// compare against must be resolved for that same principal — a bare
@@ -43,7 +48,11 @@ func (s *VolumeAPITestSuite) TestListFiles() {
 	serverVolumes, err := s.testAppCtx.GetServerApp().VolumeService.List(ctx)
 
 	s.Require().NoError(err)
-	s.Assert().Equal(clientVolumes, serverVolumes)
+	serverNames := make([]string, 0, len(serverVolumes))
+	for _, v := range serverVolumes {
+		serverNames = append(serverNames, v.Name)
+	}
+	s.Assert().Equal(clientVolumes, serverNames)
 }
 
 func (s *VolumeAPITestSuite) TearDownSuite() {

@@ -6,14 +6,12 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/client/mount"
-	"go.gmountie.dev/gmountie/pkg/client/service"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 )
 
 // AppContext is a struct that holds the application context.
 type AppContext struct {
 	client              grpc.Client
-	VolumeService       service.VolumeService
 	SingleVolumeMounter mount.SingleVolumeMounter
 }
 
@@ -27,7 +25,6 @@ func NewAppContext(client grpc.Client, fuseCfg *config.FUSEConfig, cacheCfg *con
 		// rawIDs=false: the programmatic mount path keeps id rewriting on;
 		// raw_ids is a CLI opt-out (cmd/commands/mount.go) for now.
 		SingleVolumeMounter: mount.NewSingleVolumeMounter(client, fuseCfg, *cacheCfg, *walCfg, false),
-		VolumeService:       service.NewVolumeService(client),
 	}
 }
 

@@ -103,12 +103,6 @@ type flushConfig struct {
 // leave the writes in wal.db just because the session was still recovering.
 const defaultCloseFlushWindow = 30 * time.Second
 
-// WithCloseFlushWindow overrides how long Close retries a transiently failing
-// final flush (negative = one attempt).
-func WithCloseFlushWindow(d time.Duration) Option {
-	return func(c *Coordinator) { c.cfg.closeFlushWindow = d }
-}
-
 // isTransientFlushErr reports whether a Flush error may succeed on retry: a
 // transport failure (server unreachable, restarting, unknown session) or a
 // transient ordered halt (EAGAIN: a recall in flight). Ordered-halt losses
@@ -236,17 +230,6 @@ var errQuarantined = stderrors.New("wal: refused op quarantined")
 // 0 means no cap (default).
 func WithCapOps(cap int) Option {
 	return func(c *Coordinator) { c.cfg.capOps = cap }
-}
-
-// WithApplyBatchLimits bounds a single Apply stream to maxOps ops and maxBytes
-// of OpWrite payload; a larger flush/replay is split across multiple streams.
-// Non-positive values keep the defaults. Guards the server against an OOM from
-// one unbounded multi-thousand-op Apply stream (e.g. a big offline-client replay).
-func WithApplyBatchLimits(maxOps, maxBytes int) Option {
-	return func(c *Coordinator) {
-		c.cfg.maxApplyOps = maxOps
-		c.cfg.maxApplyBytes = maxBytes
-	}
 }
 
 // ── applyOps ──────────────────────────────────────────────────────────────────

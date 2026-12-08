@@ -13,7 +13,7 @@ type statfsEntry struct {
 	expiresAt time.Time
 }
 
-// statfsCache is a tiny TTL cache for StatFs (free-space) results. macOS/FUSE-T
+// statfsCache is a tiny TTL cache for StatFs (free-space) results. macOS
 // issues a statfs alongside almost every operation, so without caching StatFs is
 // a full WAN round-trip on each — the dominant cost of browsing (26 of 39 RPCs
 // in a single `ls`). Free space changes slowly, so a short TTL collapses the

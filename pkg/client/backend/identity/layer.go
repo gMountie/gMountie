@@ -1,11 +1,11 @@
 // Package identity provides a FileSystemBackend decorator that performs the
 // client's UID/GID namespace rewrite (server identity ↔ local mounting user),
-// previously inlined in the FUSE adapters (node.go / cgofs). Hoisting it into
-// its own backend layer keeps the adapters as pure type-translation and gives
-// the rewrite a single, testable home.
+// previously inlined in the FUSE adapter (node.go). Hoisting it into its own
+// backend layer keeps the adapter as pure type-translation and gives the
+// rewrite a single, testable home.
 //
 // Placement: the layer is the OUTERMOST backend layer (above observer + cache),
-// so the FUSE adapters see LOCAL display ids and the cache (plus the Subscribe
+// so the FUSE adapter sees LOCAL display ids and the cache (plus the Subscribe
 // invalidation stream it consumes) keeps storing SERVER ids. Inbound rewrites
 // server→local on attrs flowing UP; Outbound rewrites local→server on the
 // SetAttr request flowing DOWN — exactly the direction/fields/conditions the
