@@ -118,7 +118,7 @@ func (s *RpcServerTestSuite) TestRename() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Rename(mock.Anything, "/old/path", "/new/path", mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().Rename(mock.Anything, "/old/path", "/new/path", uint32(0), mock.Anything).Return(fuse.OK)
 	mockFs.EXPECT().GetAttr(mock.Anything, "/new/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	// Test.
@@ -142,8 +142,8 @@ func (s *RpcServerTestSuite) TestRename() {
 func (s *RpcServerTestSuite) TestRenameRepointsOpenFds() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Rename(mock.Anything, "d", "e", mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().Rename(mock.Anything, "e/f", "g", mock.Anything).Return(fuse.EACCES).Once()
+	mockFs.EXPECT().Rename(mock.Anything, "d", "e", uint32(0), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().Rename(mock.Anything, "e/f", "g", uint32(0), mock.Anything).Return(fuse.EACCES).Once()
 	mockFs.EXPECT().GetAttr(mock.Anything, mock.Anything, mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 	sess, err := s.sessionMgr.Get(s.sessionID)
 	s.Require().NoError(err)
@@ -481,12 +481,29 @@ func (s *RpcServerTestSuite) TestGetAttrIfChanged_PassesWireCaller() {
 }
 
 // ----- SetAttr (single-RPC attribute application) -----
+//
+// The order, stop-at-first-failure and one-sided-chown rules live in
+// vfs.ApplySetAttr (pkg/server/vfs/setattr_test.go); these tests pin what the
+// handler hands the file system and what it does with the result.
+
+// setAttrIn matches a vfs.SetAttrIn carrying want's fields; nil times must
+// stay nil.
+func setAttrIn(want vfs.SetAttrIn) any {
+	return mock.MatchedBy(func(in *vfs.SetAttrIn) bool {
+		sameTime := func(a, b *time.Time) bool {
+			return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
+		}
+		return in.Valid == want.Valid && in.Size == want.Size && in.Mode == want.Mode &&
+			in.Uid == want.Uid && in.Gid == want.Gid &&
+			sameTime(in.Atime, want.Atime) && sameTime(in.Mtime, want.Mtime)
+	})
+}
 
 func (s *RpcServerTestSuite) TestSetAttr_SizeOnly() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 7, Size: 128, Mode: 0o644, Nlink: 1, Mtime: 1700000000}
-	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(128), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", setAttrIn(vfs.SetAttrIn{Valid: fuse.FATTR_SIZE, Size: 128}), mock.Anything).Return(true, fuse.OK).Once()
 	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
@@ -506,22 +523,24 @@ func (s *RpcServerTestSuite) TestSetAttr_SizeOnly() {
 	mockFs.AssertExpectations(s.T())
 }
 
-func (s *RpcServerTestSuite) TestSetAttr_MultiFieldAppliesAll() {
+// One SetAttr call carries every selected field (one identity switch on a
+// bound file system, instead of one per attribute).
+func (s *RpcServerTestSuite) TestSetAttr_MultiFieldIsOneCall() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
+	atime := time.Unix(9999, 0)
 	mtime := time.Unix(1577836800, 42)
-	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(64), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().Chmod(mock.Anything, "/f", uint32(0o600), mock.Anything).Return(fuse.OK).Once()
-	// ATIME valid bit is unset, so atime must be passed as nil (UTIME_OMIT)
-	// even though the request carries an Atime payload.
-	mockFs.EXPECT().Utimens(mock.Anything, "/f", (*time.Time)(nil), &mtime, mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", setAttrIn(vfs.SetAttrIn{
+		Valid: fuse.FATTR_SIZE | fuse.FATTR_MODE | fuse.FATTR_MTIME,
+		Size:  64, Mode: 0o600, Atime: &atime, Mtime: &mtime,
+	}), mock.Anything).Return(true, fuse.OK).Once()
 	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(&fuse.Attr{Ino: 1, Size: 64}, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
 		Valid: fuse.FATTR_SIZE | fuse.FATTR_MODE | fuse.FATTR_MTIME,
 		Size:  64, Mode: 0o600,
-		Atime:     &proto.FileTime{Sec: 9999, Nsec: 0}, // bit unset — must be ignored
+		Atime:     &proto.FileTime{Sec: 9999, Nsec: 0}, // bit unset — ApplySetAttr ignores it
 		Mtime:     &proto.FileTime{Sec: 1577836800, Nsec: 42},
 		Caller:    CreateCaller(0, 0, 0),
 		SessionId: s.sessionID, RequestId: "req-setattr-multi",
@@ -529,26 +548,25 @@ func (s *RpcServerTestSuite) TestSetAttr_MultiFieldAppliesAll() {
 	s.Require().NoError(err)
 	s.Equal(proto.FsError_FS_OK, reply.Status)
 	s.NotNil(reply.Attributes)
-	mockFs.AssertExpectations(s.T()) // every requested field was applied exactly once
+	mockFs.AssertExpectations(s.T())
 }
 
-func (s *RpcServerTestSuite) TestSetAttr_StopsAtFirstFailure() {
+// A failure after an applied step still invalidates client caches: the event
+// carries version 0, which forces revalidation.
+func (s *RpcServerTestSuite) TestSetAttr_PartialFailureStillEmits() {
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
 	defer cancel()
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(0), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().Chmod(mock.Anything, "/f", uint32(0o600), mock.Anything).Return(fuse.EPERM).Once()
-	// No Chown/Utimens/GetAttr expectations: applying anything after the
-	// failed chmod (or statting for reply attrs) fails the test via the
-	// strict mock.
+	// No GetAttr expectation: statting for reply attrs after a failure fails
+	// the test via the strict mock.
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", mock.Anything, mock.Anything).Return(true, fuse.EPERM).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
-		Valid: fuse.FATTR_SIZE | fuse.FATTR_MODE | fuse.FATTR_UID | fuse.FATTR_GID | fuse.FATTR_MTIME,
-		Size:  0, Mode: 0o600, Uid: 1, Gid: 1,
-		Mtime:     &proto.FileTime{Sec: 1, Nsec: 0},
+		Valid: fuse.FATTR_SIZE | fuse.FATTR_MODE,
+		Size:  0, Mode: 0o600,
 		Caller:    CreateCaller(0, 0, 0),
 		SessionId: s.sessionID, RequestId: "req-setattr-stop",
 	})
@@ -556,8 +574,6 @@ func (s *RpcServerTestSuite) TestSetAttr_StopsAtFirstFailure() {
 	s.Equal(proto.FsError_FS_EPERM, reply.Status)
 	s.Nil(reply.Attributes)
 
-	// The truncate before the failing chmod DID mutate the file, so client
-	// caches must still be invalidated — version 0 forces revalidation.
 	select {
 	case ev := <-events:
 		s.Equal(serverio.KindMutated, ev.Kind)
@@ -569,13 +585,13 @@ func (s *RpcServerTestSuite) TestSetAttr_StopsAtFirstFailure() {
 	mockFs.AssertExpectations(s.T())
 }
 
-func (s *RpcServerTestSuite) TestSetAttr_FirstStepFailureEmitsNothing() {
+func (s *RpcServerTestSuite) TestSetAttr_FailureWithNothingAppliedEmitsNothing() {
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
 	defer cancel()
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(0), mock.Anything).Return(fuse.EACCES).Once()
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", mock.Anything, mock.Anything).Return(false, fuse.EACCES).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -587,9 +603,8 @@ func (s *RpcServerTestSuite) TestSetAttr_FirstStepFailureEmitsNothing() {
 	s.Require().NoError(err)
 	s.Equal(proto.FsError_FS_EACCES, reply.Status)
 
-	// Nothing was applied — no mutation event may fire. Emission is
-	// synchronous (buffered channel push inside the handler), so a
-	// non-blocking read after the call is conclusive.
+	// Emission is synchronous (buffered channel push inside the handler), so
+	// a non-blocking read after the call is conclusive.
 	select {
 	case ev := <-events:
 		s.FailNowf("unexpected event", "no mutation happened, got %+v", ev)
@@ -598,20 +613,16 @@ func (s *RpcServerTestSuite) TestSetAttr_FirstStepFailureEmitsNothing() {
 	mockFs.AssertExpectations(s.T())
 }
 
-// TestSetAttr_NoBitsIsReadOnly asserts the Valid=0 contract: when no FATTR_*
-// bits are set, the handler is a pure read — it calls GetAttr once for the
-// reply attrs, returns fuse.OK, and calls no mutation methods (Truncate,
-// Chmod, Chown, Utimens) and emits no event (nothing mutated).
+// Valid=0 changes nothing: the reply carries the current attrs and no event
+// fires.
 func (s *RpcServerTestSuite) TestSetAttr_NoBitsIsReadOnly() {
-	// Subscribe first so any spurious event would be caught.
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
 	defer cancel()
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 42, Size: 256, Mode: 0o644, Nlink: 1, Mtime: 1700000000}
-	// Exactly one GetAttr call for the reply attrs — no mutation expectations
-	// registered, so the strict mock will fail if any are made.
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", setAttrIn(vfs.SetAttrIn{}), mock.Anything).Return(false, fuse.OK).Once()
 	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
@@ -626,61 +637,41 @@ func (s *RpcServerTestSuite) TestSetAttr_NoBitsIsReadOnly() {
 	s.Equal(uint64(42), reply.Attributes.Ino)
 	s.Equal(uint64(256), reply.Attributes.Size)
 
-	// No mutation event may fire — nothing was changed.
 	select {
 	case ev := <-events:
 		s.FailNowf("unexpected event", "Valid=0 must not emit any event, got %+v", ev)
 	default:
 	}
-	mockFs.AssertExpectations(s.T()) // absence proof: no Truncate/Chmod/Chown/Utimens called
+	mockFs.AssertExpectations(s.T())
 }
 
-func (s *RpcServerTestSuite) TestSetAttr_UidOnlyResolvesGidFromStat() {
+// A uid-only change passes only the UID bit (the file system leaves the gid as
+// it is — chown(2) with -1) and needs no stat to fill in the other half.
+func (s *RpcServerTestSuite) TestSetAttr_UidOnlyPassesOnlyUid() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	attr := &fuse.Attr{Ino: 3, Owner: fuse.Owner{Uid: 500, Gid: 2000}}
-	// One stat resolves the unset gid half; a second serves the reply attrs.
-	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Times(2)
-	mockFs.EXPECT().Chown(mock.Anything, "/f", uint32(1000), uint32(2000), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", setAttrIn(vfs.SetAttrIn{Valid: fuse.FATTR_UID, Uid: 1000, Gid: 9999}), mock.Anything).Return(true, fuse.OK).Once()
+	// One stat only: the reply attrs.
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(&fuse.Attr{Ino: 3}, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
 		Valid:     fuse.FATTR_UID,
 		Uid:       1000,
-		Gid:       9999, // GID bit unset — must come from the stat, not the wire
+		Gid:       9999, // GID bit unset — ignored
 		Caller:    CreateCaller(0, 0, 0),
 		SessionId: s.sessionID, RequestId: "req-setattr-uid-only",
 	})
 	s.Require().NoError(err)
 	s.Equal(proto.FsError_FS_OK, reply.Status)
-	mockFs.AssertExpectations(s.T()) // Chown received the stat's gid 2000
-}
-
-func (s *RpcServerTestSuite) TestSetAttr_GidOnlyResolvesUidFromStat() {
-	mockFs := new(vfsmock.MockFileSystem)
-	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	attr := &fuse.Attr{Ino: 3, Owner: fuse.Owner{Uid: 500, Gid: 2000}}
-	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Times(2)
-	mockFs.EXPECT().Chown(mock.Anything, "/f", uint32(500), uint32(3000), mock.Anything).Return(fuse.OK).Once()
-
-	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
-		Volume: "testVolume", Path: "/f",
-		Valid:     fuse.FATTR_GID,
-		Uid:       9999, // UID bit unset — must come from the stat, not the wire
-		Gid:       3000,
-		Caller:    CreateCaller(0, 0, 0),
-		SessionId: s.sessionID, RequestId: "req-setattr-gid-only",
-	})
-	s.Require().NoError(err)
-	s.Equal(proto.FsError_FS_OK, reply.Status)
-	mockFs.AssertExpectations(s.T()) // Chown received the stat's uid 500
+	mockFs.AssertExpectations(s.T())
 }
 
 func (s *RpcServerTestSuite) TestSetAttr_IdempotentReplay() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 9, Size: 32, Mtime: 1700000000}
-	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(32), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", mock.Anything, mock.Anything).Return(true, fuse.OK).Once()
 	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	req := &proto.SetAttrRequest{
@@ -696,7 +687,7 @@ func (s *RpcServerTestSuite) TestSetAttr_IdempotentReplay() {
 	s.Equal(r1.Status, r2.Status)
 	s.Require().NotNil(r2.Attributes)
 	s.Equal(r1.Attributes.Version, r2.Attributes.Version, "replay must return the cached reply")
-	mockFs.AssertExpectations(s.T()) // .Once() on Truncate+GetAttr proves the replay was deduped
+	mockFs.AssertExpectations(s.T()) // .Once() proves the replay was deduped
 }
 
 func (s *RpcServerTestSuite) TestSetAttr_EmitsMutatedSeededFromReplyStat() {
@@ -706,7 +697,7 @@ func (s *RpcServerTestSuite) TestSetAttr_EmitsMutatedSeededFromReplyStat() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 11, Size: 5, Mtime: 1700000000}
-	mockFs.EXPECT().Chmod(mock.Anything, "/f", uint32(0o640), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().SetAttr(mock.Anything, "/f", setAttrIn(vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: 0o640}), mock.Anything).Return(true, fuse.OK).Once()
 	// ONE stat total: the reply-attrs GetAttr also seeds the event version —
 	// the handler must not re-stat via versionAfter.
 	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()

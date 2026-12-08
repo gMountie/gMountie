@@ -239,7 +239,7 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 		return stream.Send(&proto.ReadDirBatch{Status: st})
 	}
 	fctx := createCaller(req.Caller)
-	send := func(entries []serverio.DirEntryPlus) error {
+	send := func(entries []vfs.DirEntryPlus) error {
 		batch := &proto.ReadDirBatch{Entries: make([]*proto.DirEntryPlus, len(entries))}
 		for i, e := range entries {
 			batch.Entries[i] = &proto.DirEntryPlus{
@@ -259,32 +259,13 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 	// Stream the listing as it is read: a large directory is never held in
 	// memory whole, and the first batch leaves before the last entry is read.
 	sent := 0
-	emit := func(chunk []serverio.DirEntryPlus) error {
+	emit := func(chunk []vfs.DirEntryPlus) error {
 		sent++
 		return send(chunk)
 	}
-	var st syscall.Errno
-	var sendErr error
-	if rds, ok := fs.(serverio.ReadDirStreamer); ok {
-		st, sendErr = rds.ReadDirStream(stream.Context(), req.Path, req.Plus, req.Plus && req.WithXattr, readDirBatchSize, fctx, emit)
-	} else {
-		// No streaming capability: list in one go, send in batches.
-		var all []serverio.DirEntryPlus
-		if rdp, ok := fs.(serverio.ReadDirPlusser); ok && req.Plus {
-			all, st = rdp.ReadDirPlus(stream.Context(), req.Path, req.WithXattr, fctx)
-		} else {
-			var dirs []fuse.DirEntry
-			dirs, st = fs.OpenDir(stream.Context(), req.Path, fctx)
-			for _, d := range dirs {
-				all = append(all, serverio.DirEntryPlus{Entry: d})
-			}
-		}
-		for st == fuse.OK && len(all) > 0 && sendErr == nil {
-			n := min(len(all), readDirBatchSize)
-			sendErr = emit(all[:n])
-			all = all[n:]
-		}
-	}
+	st, sendErr := fs.ReadDir(stream.Context(), req.Path, vfs.ReadDirOptions{
+		Plus: req.Plus, Xattr: req.WithXattr, Batch: readDirBatchSize,
+	}, fctx, emit)
 	if sendErr != nil {
 		return sendErr
 	}
@@ -372,11 +353,7 @@ func (r *RpcServerImpl) FsyncPath(ctx context.Context, request *proto.FsyncPathR
 	if err != nil {
 		return nil, err
 	}
-	syncer, ok := fs.(serverio.PathSyncer)
-	if !ok {
-		return &proto.FsyncPathReply{Status: proto.FsError_FS_ENOSYS}, nil
-	}
-	st := syncer.FsyncPath(ctx, request.Path, request.Datasync, createCaller(request.Caller))
+	st := fs.FsyncPath(ctx, request.Path, request.Datasync, createCaller(request.Caller))
 	return &proto.FsyncPathReply{Status: fserr.FromErrno(st)}, nil
 }
 
@@ -427,126 +404,20 @@ func (r *RpcServerImpl) SetAttr(ctx context.Context, request *proto.SetAttrReque
 
 // applySetAttr applies the attribute changes selected by request.Valid in the
 // wire-contract order size→mode→owner→times, stopping at the first non-OK
-// status. mutated reports whether any step succeeded before returning, so a
-// partial failure can still invalidate client caches.
+// status (vfs.SetAttrIn). mutated reports whether any step succeeded before
+// returning, so a partial failure can still invalidate client caches.
 func applySetAttr(ctx context.Context, fs vfs.FileSystem, request *proto.SetAttrRequest, fctx *fuse.Caller) (st syscall.Errno, mutated bool) {
-	return applySetAttrTo(pathTarget{ctx: ctx, fs: fs, path: request.Path, fctx: fctx}, setAttrArgs{
-		valid: request.Valid, mode: request.Mode, uid: request.Uid, gid: request.Gid,
-		size: request.Size, atime: request.Atime, mtime: request.Mtime,
-	})
+	mutated, st = fs.SetAttr(ctx, request.Path, wireSetAttrIn(request.Valid, request.Mode, request.Uid, request.Gid, request.Size, request.Atime, request.Mtime), fctx)
+	return st, mutated
 }
 
-// setAttrArgs is the attribute change shared by SetAttr (by path) and
-// FSetAttr (by open fd).
-type setAttrArgs struct {
-	valid, mode, uid, gid uint32
-	size                  uint64
-	atime, mtime          *proto.FileTime
-}
-
-// setAttrTarget is what applySetAttrTo changes: a path (pathTarget) or an
-// open file (fileTarget, for orphaned inodes that no longer have a path).
-type setAttrTarget interface {
-	truncate(size uint64) syscall.Errno
-	chmod(mode uint32) syscall.Errno
-	chown(uid, gid uint32) syscall.Errno
-	utimens(atime, mtime *time.Time) syscall.Errno
-	getAttr() (*fuse.Attr, syscall.Errno)
-}
-
-type pathTarget struct {
-	ctx  context.Context
-	fs   vfs.FileSystem
-	path string
-	fctx *fuse.Caller
-}
-
-func (t pathTarget) truncate(size uint64) syscall.Errno {
-	return t.fs.Truncate(t.ctx, t.path, size, t.fctx)
-}
-func (t pathTarget) chmod(mode uint32) syscall.Errno {
-	return t.fs.Chmod(t.ctx, t.path, mode, t.fctx)
-}
-func (t pathTarget) chown(uid, gid uint32) syscall.Errno {
-	return t.fs.Chown(t.ctx, t.path, uid, gid, t.fctx)
-}
-func (t pathTarget) utimens(a, m *time.Time) syscall.Errno {
-	return t.fs.Utimens(t.ctx, t.path, a, m, t.fctx)
-}
-func (t pathTarget) getAttr() (*fuse.Attr, syscall.Errno) {
-	return t.fs.GetAttr(t.ctx, t.path, t.fctx)
-}
-
-type fileTarget struct{ f vfs.File }
-
-func (t fileTarget) truncate(size uint64) syscall.Errno    { return t.f.Truncate(size) }
-func (t fileTarget) chmod(mode uint32) syscall.Errno       { return t.f.Chmod(mode) }
-func (t fileTarget) chown(uid, gid uint32) syscall.Errno   { return t.f.Chown(uid, gid) }
-func (t fileTarget) utimens(a, m *time.Time) syscall.Errno { return t.f.Utimens(a, m) }
-func (t fileTarget) getAttr() (*fuse.Attr, syscall.Errno) {
-	var out fuse.Attr
-	if st := t.f.GetAttr(&out); st != fuse.OK {
-		return nil, st
+// wireSetAttrIn converts a wire attribute change (SetAttr, FSetAttr). An
+// unset time stays nil: UTIME_OMIT, leave it unchanged.
+func wireSetAttrIn(valid, mode, uid, gid uint32, size uint64, atime, mtime *proto.FileTime) *vfs.SetAttrIn {
+	return &vfs.SetAttrIn{
+		Valid: valid, Size: size, Mode: mode, Uid: uid, Gid: gid,
+		Atime: fileTimeToTime(atime), Mtime: fileTimeToTime(mtime),
 	}
-	return &out, fuse.OK
-}
-
-// applySetAttrTo applies args to t in the order size→mode→owner→times,
-// stopping at the first non-OK status (see applySetAttr).
-func applySetAttrTo(t setAttrTarget, args setAttrArgs) (st syscall.Errno, mutated bool) {
-	if args.valid&fuse.FATTR_SIZE != 0 {
-		if s := t.truncate(args.size); s != fuse.OK {
-			return s, mutated
-		}
-		mutated = true
-	}
-	if args.valid&fuse.FATTR_MODE != 0 {
-		if s := t.chmod(args.mode); s != fuse.OK {
-			return s, mutated
-		}
-		mutated = true
-	}
-	if args.valid&(fuse.FATTR_UID|fuse.FATTR_GID) != 0 {
-		uid, gid := args.uid, args.gid
-		// Chown has no "leave unchanged" sentinel, so when only one half is
-		// requested the other half is read back instead of clobbering it with
-		// the request's zero value.
-		if args.valid&fuse.FATTR_UID == 0 || args.valid&fuse.FATTR_GID == 0 {
-			attr, s := t.getAttr()
-			if s != fuse.OK {
-				return s, mutated
-			}
-			if attr == nil {
-				return fuse.EIO, mutated
-			}
-			if args.valid&fuse.FATTR_UID == 0 {
-				uid = attr.Uid
-			}
-			if args.valid&fuse.FATTR_GID == 0 {
-				gid = attr.Gid
-			}
-		}
-		if s := t.chown(uid, gid); s != fuse.OK {
-			return s, mutated
-		}
-		mutated = true
-	}
-	if args.valid&(fuse.FATTR_ATIME|fuse.FATTR_MTIME) != 0 {
-		// Only timestamps whose valid bit is set are touched; the rest pass
-		// as nil (UTIME_OMIT), matching fileTimeToTime's nil contract.
-		var atime, mtime *time.Time
-		if args.valid&fuse.FATTR_ATIME != 0 {
-			atime = fileTimeToTime(args.atime)
-		}
-		if args.valid&fuse.FATTR_MTIME != 0 {
-			mtime = fileTimeToTime(args.mtime)
-		}
-		if s := t.utimens(atime, mtime); s != fuse.OK {
-			return s, mutated
-		}
-		mutated = true
-	}
-	return fuse.OK, mutated
 }
 
 // ----- Extended attributes -----

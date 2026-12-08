@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -55,7 +57,7 @@ func (s *StatFailureSuite) TestStatFailureContinues() {
 		return unix.Fstatat(dirfd, path, stat, flags)
 	}
 
-	entries, st := fs.ReadDirPlus(context.Background(), "", false, nil)
+	entries, st := listDirPlus(fs, context.Background(), "", false, nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 3, "all 3 entries must be returned despite one stat failure")
 
@@ -107,8 +109,8 @@ func (s *ReadDirPlusSuite) TearDownTest() {
 }
 
 // entriesByName indexes a ReadDirPlus result for lookup assertions.
-func entriesByName(entries []DirEntryPlus) map[string]DirEntryPlus {
-	m := make(map[string]DirEntryPlus, len(entries))
+func entriesByName(entries []vfs.DirEntryPlus) map[string]vfs.DirEntryPlus {
+	m := make(map[string]vfs.DirEntryPlus, len(entries))
 	for _, e := range entries {
 		m[e.Entry.Name] = e
 	}
@@ -118,7 +120,7 @@ func entriesByName(entries []DirEntryPlus) map[string]DirEntryPlus {
 // TestAttrsMatchLstat: every entry carries non-nil attrs whose ino/mode/size
 // agree with an independent os.Lstat of the same path.
 func (s *ReadDirPlusSuite) TestAttrsMatchLstat() {
-	entries, st := s.fs.ReadDirPlus(context.Background(), "", false, nil)
+	entries, st := listDirPlus(s.fs, context.Background(), "", false, nil)
 	s.Require().Equal(fuse.OK, st)
 	byName := entriesByName(entries)
 	s.Require().Len(byName, 5, "small.txt, big.txt, sub, link, dangling")
@@ -140,7 +142,7 @@ func (s *ReadDirPlusSuite) TestAttrsMatchLstat() {
 // TestDanglingSymlinkGetsLinkAttrs: AT_SYMLINK_NOFOLLOW means a dangling
 // symlink yields the attrs of the LINK itself, not ENOENT from following it.
 func (s *ReadDirPlusSuite) TestDanglingSymlinkGetsLinkAttrs() {
-	entries, st := s.fs.ReadDirPlus(context.Background(), "", false, nil)
+	entries, st := listDirPlus(s.fs, context.Background(), "", false, nil)
 	s.Require().Equal(fuse.OK, st)
 	e, ok := entriesByName(entries)["dangling"]
 	s.Require().True(ok)
@@ -152,7 +154,7 @@ func (s *ReadDirPlusSuite) TestDanglingSymlinkGetsLinkAttrs() {
 // TestSubdirectoryListing: ReadDirPlus on a subdirectory path resolves
 // beneath the root like any other wire path.
 func (s *ReadDirPlusSuite) TestSubdirectoryListing() {
-	entries, st := s.fs.ReadDirPlus(context.Background(), "/sub", false, nil)
+	entries, st := listDirPlus(s.fs, context.Background(), "/sub", false, nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	s.Equal("child.txt", entries[0].Entry.Name)
@@ -163,7 +165,7 @@ func (s *ReadDirPlusSuite) TestSubdirectoryListing() {
 // TestEmptyDirectory: an empty directory lists successfully with no entries.
 func (s *ReadDirPlusSuite) TestEmptyDirectory() {
 	s.Require().NoError(os.Mkdir(filepath.Join(s.rootDir, "empty"), 0o755))
-	entries, st := s.fs.ReadDirPlus(context.Background(), "empty", false, nil)
+	entries, st := listDirPlus(s.fs, context.Background(), "empty", false, nil)
 	s.Equal(fuse.OK, st)
 	s.Empty(entries)
 }
@@ -172,15 +174,15 @@ func (s *ReadDirPlusSuite) TestEmptyDirectory() {
 // SAME status OpenDir gives (EACCES via the EXDEV mapping) — ReadDirPlus must
 // not weaken the confinement contract.
 func (s *ReadDirPlusSuite) TestConfinementMatchesOpenDir() {
-	_, odStatus := s.fs.OpenDir(context.Background(), "../../etc", nil)
-	_, rdpStatus := s.fs.ReadDirPlus(context.Background(), "../../etc", false, nil)
+	_, odStatus := listDir(s.fs, context.Background(), "../../etc", nil)
+	_, rdpStatus := listDirPlus(s.fs, context.Background(), "../../etc", false, nil)
 	s.Equal(odStatus, rdpStatus)
 	s.Equal(fuse.EACCES, rdpStatus)
 }
 
 // TestMissingDirectory: ENOENT passes through unchanged, like OpenDir.
 func (s *ReadDirPlusSuite) TestMissingDirectory() {
-	_, st := s.fs.ReadDirPlus(context.Background(), "no-such-dir", false, nil)
+	_, st := listDirPlus(s.fs, context.Background(), "no-such-dir", false, nil)
 	s.Equal(fuse.ENOENT, st)
 }
 
@@ -241,34 +243,13 @@ func (s *BoundReadDirPlusSuite) TestForwardsUnderCredentialSwitch() {
 
 	id := s.identity()
 	bound := NewIdentityBoundFS(inner, &id)
-	rdp, ok := bound.(ReadDirPlusser)
-	s.Require().True(ok, "identity-bound wrapper must expose ReadDirPlus")
-
-	entries, st := rdp.ReadDirPlus(context.Background(), "", false, nil)
+	entries, st := listDirPlus(bound, context.Background(), "", false, nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	s.Require().NotNil(entries[0].Attr, "attrs must pass through the wrapper")
 	// Exactly one apply (to the identity's uid) followed by one restore (to
 	// the process euid) — the same switch every other wrapped op performs.
 	s.Equal([]int{1001, syscall.Geteuid()}, s.fsuidCalls)
-}
-
-// TestFallsBackWhenInnerLacksCapability: wrapping a plain loopback
-// (no ReadDirPlus) yields the OpenDir listing with nil attrs.
-func (s *BoundReadDirPlusSuite) TestFallsBackWhenInnerLacksCapability() {
-	dir := s.T().TempDir()
-	s.Require().NoError(os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644))
-	inner := newPlainLoopback(s.T(), dir)
-	_, isPlusser := inner.(ReadDirPlusser)
-	s.Require().False(isPlusser, "fixture must NOT implement ReadDirPlus")
-
-	id := s.identity()
-	bound := NewIdentityBoundFS(inner, &id)
-	entries, st := bound.(ReadDirPlusser).ReadDirPlus(context.Background(), "", false, nil)
-	s.Require().Equal(fuse.OK, st)
-	s.Require().Len(entries, 1)
-	s.Equal("a.txt", entries[0].Entry.Name)
-	s.Nil(entries[0].Attr, "fallback must not invent attributes")
 }
 
 // TestResolveErrorReturnsEPERM: a failing identity resolve maps to EPERM,
@@ -282,7 +263,7 @@ func (s *BoundReadDirPlusSuite) TestResolveErrorReturnsEPERM() {
 	bound := NewResolverBoundFS(inner, func(string) (Identity, error) {
 		return Identity{}, syscall.ENOENT
 	}, "ghost")
-	entries, st := bound.(ReadDirPlusser).ReadDirPlus(context.Background(), "", false, nil)
+	entries, st := listDirPlus(bound, context.Background(), "", false, nil)
 	s.Equal(fuse.EPERM, st)
 	s.Nil(entries)
 }
@@ -293,10 +274,10 @@ func (s *ReadDirPlusSuite) TestReadDirPlusWithXattrNames() {
 	s.Require().NoError(os.WriteFile(path, []byte("x"), 0o644))
 	s.Require().NoError(unix.Setxattr(path, "user.test", []byte("v"), 0))
 
-	entries, st := s.fs.ReadDirPlus(context.Background(), "", true, nil)
+	entries, st := listDirPlus(s.fs, context.Background(), "", true, nil)
 	s.Require().Equal(fuse.OK, st)
 
-	var got *DirEntryPlus
+	var got *vfs.DirEntryPlus
 	for i := range entries {
 		if entries[i].Entry.Name == "withxattr.txt" {
 			got = &entries[i]
@@ -311,7 +292,7 @@ func (s *ReadDirPlusSuite) TestReadDirPlusWithoutXattrSkipsListing() {
 	path := filepath.Join(s.rootDir, "plain.txt")
 	s.Require().NoError(os.WriteFile(path, []byte("x"), 0o644))
 
-	entries, st := s.fs.ReadDirPlus(context.Background(), "", false, nil)
+	entries, st := listDirPlus(s.fs, context.Background(), "", false, nil)
 	s.Require().Equal(fuse.OK, st)
 	for i := range entries {
 		s.False(entries[i].XattrListed, "xattr must not be listed when withXattr=false")
@@ -329,7 +310,7 @@ func (s *ReadDirPlusSuite) TestReadDirStreamEmitsChunks() {
 	fs, err := NewConfinedLoopbackFileSystem(dir)
 	s.Require().NoError(err)
 	var sizes []int
-	st, err := fs.ReadDirStream(context.Background(), "", true, false, 500, nil, func(chunk []DirEntryPlus) error {
+	st, err := fs.ReadDir(context.Background(), "", vfs.ReadDirOptions{Plus: true, Xattr: false, Batch: 500}, nil, func(chunk []vfs.DirEntryPlus) error {
 		sizes = append(sizes, len(chunk))
 		for _, e := range chunk {
 			s.Require().NotNil(e.Attr)
@@ -352,7 +333,7 @@ func (s *ReadDirPlusSuite) TestReadDirStreamStopsOnEmitError() {
 	s.Require().NoError(err)
 	calls := 0
 	gone := errors.New("client gone")
-	_, err = fs.ReadDirStream(context.Background(), "", false, false, 10, nil, func([]DirEntryPlus) error {
+	_, err = fs.ReadDir(context.Background(), "", vfs.ReadDirOptions{Plus: false, Xattr: false, Batch: 10}, nil, func([]vfs.DirEntryPlus) error {
 		calls++
 		return gone
 	})
@@ -371,7 +352,7 @@ func (s *ReadDirPlusSuite) TestReadDirStreamStopsWhenCancelled() {
 	s.Require().NoError(err)
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	st, err := fs.ReadDirStream(ctx, "", false, false, 10, nil, func([]DirEntryPlus) error {
+	st, err := fs.ReadDir(ctx, "", vfs.ReadDirOptions{Plus: false, Xattr: false, Batch: 10}, nil, func([]vfs.DirEntryPlus) error {
 		calls++
 		cancel() // the client goes away after the first batch
 		return nil
@@ -379,4 +360,31 @@ func (s *ReadDirPlusSuite) TestReadDirStreamStopsWhenCancelled() {
 	s.Require().ErrorIs(err, context.Canceled)
 	s.Equal(fuse.OK, st)
 	s.Equal(1, calls, "no batch after the cancel")
+}
+
+// TestSetAttrIsOneCredentialSwitch: a SetAttr changing size, mode and times
+// applies and restores the identity ONCE, not once per attribute.
+func (s *BoundReadDirPlusSuite) TestSetAttrIsOneCredentialSwitch() {
+	dir := s.T().TempDir()
+	s.Require().NoError(os.WriteFile(filepath.Join(dir, "f"), []byte("0123456789"), 0o644))
+	inner, err := NewConfinedLoopbackFileSystem(dir)
+	s.Require().NoError(err)
+	defer unix.Close(inner.rootFd)
+
+	id := s.identity()
+	bound := NewIdentityBoundFS(inner, &id)
+	mtime := time.Unix(1_700_000_000, 0)
+	mutated, st := bound.SetAttr(context.Background(), "f", &vfs.SetAttrIn{
+		Valid: fuse.FATTR_SIZE | fuse.FATTR_MODE | fuse.FATTR_MTIME,
+		Size:  4, Mode: 0o600, Mtime: &mtime,
+	}, nil)
+	s.Require().Equal(fuse.OK, st)
+	s.True(mutated)
+	s.Equal([]int{1001, syscall.Geteuid()}, s.fsuidCalls, "one apply + one restore")
+
+	info, err := os.Stat(filepath.Join(dir, "f"))
+	s.Require().NoError(err)
+	s.Equal(int64(4), info.Size())
+	s.Equal(os.FileMode(0o600), info.Mode().Perm())
+	s.Equal(mtime.Unix(), info.ModTime().Unix())
 }

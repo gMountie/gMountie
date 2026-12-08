@@ -137,23 +137,34 @@ func (r *RawFdFile) setLock(_ uint64, lk *fuse.FileLock, flags uint32, blocking 
 	return fuse.ToErrno(syscall.FcntlFlock(r.Raw.Fd(), op, &flk))
 }
 
-func (r *RawFdFile) Truncate(size uint64) syscall.Errno {
+// SetAttr applies in on the open file (vfs.ApplySetAttr's order).
+func (r *RawFdFile) SetAttr(in *vfs.SetAttrIn) (bool, syscall.Errno) {
+	return vfs.ApplySetAttr(rawAttr{r}, in)
+}
+
+// rawAttr is SetAttr's per-attribute steps on the descriptor.
+type rawAttr struct{ r *RawFdFile }
+
+func (a rawAttr) Truncate(size uint64) syscall.Errno {
+	r := a.r
 	r.mu.Lock()
 	st := fuse.ToErrno(syscall.Ftruncate(int(r.Raw.Fd()), int64(size)))
 	r.mu.Unlock()
 	return st
 }
 
-func (r *RawFdFile) Chmod(mode uint32) syscall.Errno {
+func (a rawAttr) Chmod(mode uint32) syscall.Errno {
+	r := a.r
 	r.mu.Lock()
 	st := fuse.ToErrno(r.Raw.Chmod(os.FileMode(mode)))
 	r.mu.Unlock()
 	return st
 }
 
-func (r *RawFdFile) Chown(uid, gid uint32) syscall.Errno {
+func (a rawAttr) Chown(uid, gid int) syscall.Errno {
+	r := a.r
 	r.mu.Lock()
-	st := fuse.ToErrno(r.Raw.Chown(int(uid), int(gid)))
+	st := fuse.ToErrno(r.Raw.Chown(uid, gid))
 	r.mu.Unlock()
 	return st
 }
@@ -172,7 +183,8 @@ func (r *RawFdFile) GetAttr(a *fuse.Attr) syscall.Errno {
 
 // Utimens sets atime/mtime on the fd; a nil time is left unchanged
 // (UTIME_OMIT).
-func (r *RawFdFile) Utimens(atime, mtime *time.Time) syscall.Errno {
+func (a rawAttr) Utimens(atime, mtime *time.Time) syscall.Errno {
+	r := a.r
 	ts := [2]syscall.Timespec{utimeToTimespec(atime), utimeToTimespec(mtime)}
 	r.mu.Lock()
 	err := futimens(int(r.Raw.Fd()), &ts)

@@ -611,11 +611,11 @@ func openForDeferredWrite(ctx context.Context, fs vfs.FileSystem, path string, f
 		return nil, st // not a mode-bits refusal the owner override can lift
 	}
 	perm := attr.Mode &^ syscall.S_IFMT
-	if fs.Chmod(ctx, path, perm|syscall.S_IWUSR, fctx) != fuse.OK {
+	if _, cst := fs.SetAttr(ctx, path, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: perm | syscall.S_IWUSR}, fctx); cst != fuse.OK {
 		return nil, st // not the owner
 	}
 	file, ost := fs.Open(ctx, path, syscall.O_WRONLY, fctx)
-	if cst := fs.Chmod(ctx, path, perm, fctx); cst != fuse.OK {
+	if _, cst := fs.SetAttr(ctx, path, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: perm}, fctx); cst != fuse.OK {
 		log.Log.Warn("wal apply: restoring mode after owner-override open failed",
 			zap.String("path", path), zap.Uint32("mode", perm), zap.String("status", cst.Error()))
 	}

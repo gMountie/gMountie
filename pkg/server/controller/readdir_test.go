@@ -6,12 +6,10 @@ import (
 	"os"
 	"path/filepath"
 
-	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
-	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -35,7 +33,7 @@ func (s *stubReadDirStream) SendMsg(any) error                { return nil }
 func (s *stubReadDirStream) RecvMsg(any) error                { return nil }
 
 // bindConfinedVolume points BindIdentity at a real confined loopback FS over
-// a fresh tmpdir — the ReadDir handler is exercised against real ReadDirPlus
+// a fresh tmpdir — the ReadDir handler is exercised against the real listing
 // mechanics, matching how the production bind chain behaves.
 func (s *RpcServerTestSuite) bindConfinedVolume() string {
 	dir := s.T().TempDir()
@@ -78,8 +76,8 @@ func (s *RpcServerTestSuite) TestReadDirStreamsInBatches() {
 	s.Equal(n, total)
 }
 
-// TestReadDirPlusFalseOmitsAttrs: plus=false takes the OpenDir path — entries
-// arrive without attributes.
+// TestReadDirPlusFalseOmitsAttrs: plus=false entries arrive without
+// attributes.
 func (s *RpcServerTestSuite) TestReadDirPlusFalseOmitsAttrs() {
 	dir := s.bindConfinedVolume()
 	s.Require().NoError(os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644))
@@ -143,26 +141,4 @@ func (s *RpcServerTestSuite) TestReadDirFuseFailureTerminalBatch() {
 	s.Require().Len(stream.sent, 1)
 	s.Empty(stream.sent[0].Entries)
 	s.Equal(proto.FsError_FS_ENOENT, stream.sent[0].Status)
-}
-
-// TestReadDirPlusFallbackWithoutCapability: when the bound FS does not
-// implement ReadDirPlusser (here: a bare mock), plus=true degrades to the
-// OpenDir listing with nil attrs instead of failing.
-func (s *RpcServerTestSuite) TestReadDirPlusFallbackWithoutCapability() {
-	mockFs := new(vfsmock.MockFileSystem)
-	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).
-		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().OpenDir(mock.Anything, "/", mock.Anything).
-		Return([]fuse.DirEntry{{Name: "a.txt", Mode: fuse.S_IFREG}}, fuse.OK)
-	stream := &stubReadDirStream{ctx: context.Background()}
-
-	err := s.server.ReadDir(&proto.ReadDirRequest{
-		Volume: "testVolume", Path: "/", Plus: true, Caller: CreateCaller(0, 0, 0),
-	}, stream)
-
-	s.Require().NoError(err)
-	s.Require().Len(stream.sent, 1)
-	s.Require().Len(stream.sent[0].Entries, 1)
-	s.Equal("a.txt", stream.sent[0].Entries[0].Entry.Name)
-	s.Nil(stream.sent[0].Entries[0].Attributes)
 }

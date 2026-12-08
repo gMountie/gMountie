@@ -224,10 +224,8 @@ func volumeRootCheck(cfg *config.Config, appCtx *AppContext) func() error {
 			if err != nil {
 				continue
 			}
-			if rc, ok := fs.(io.RootChecker); ok {
-				if err := rc.CheckRoot(); err != nil {
-					return err
-				}
+			if err := fs.CheckRoot(); err != nil {
+				return err
 			}
 		}
 		return nil

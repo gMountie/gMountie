@@ -114,7 +114,7 @@ func (s *ConfinedFileSuite) TestCreateEscape() {
 
 // TestOpenDirInTree lists the root and checks expected names and type bits.
 func (s *ConfinedFileSuite) TestOpenDirInTree() {
-	entries, st := s.fs.OpenDir(context.Background(), "", nil)
+	entries, st := listDir(s.fs, context.Background(), "", nil)
 	s.Require().Equal(fuse.OK, st)
 
 	names := make(map[string]fuse.DirEntry, len(entries))
@@ -135,7 +135,7 @@ func (s *ConfinedFileSuite) TestOpenDirInTree() {
 
 // TestOpenDirSubdir lists sub/ and finds inner.txt.
 func (s *ConfinedFileSuite) TestOpenDirSubdir() {
-	entries, st := s.fs.OpenDir(context.Background(), "sub", nil)
+	entries, st := listDir(s.fs, context.Background(), "sub", nil)
 	s.Require().Equal(fuse.OK, st)
 
 	names := make(map[string]struct{}, len(entries))
@@ -147,14 +147,14 @@ func (s *ConfinedFileSuite) TestOpenDirSubdir() {
 
 // TestOpenDirEscape verifies that escape paths are denied on OpenDir.
 func (s *ConfinedFileSuite) TestOpenDirEscape() {
-	entries, st := s.fs.OpenDir(context.Background(), "../../etc", nil)
+	entries, st := listDir(s.fs, context.Background(), "../../etc", nil)
 	s.Nil(entries)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestOpenDirNotDir opens a regular file as a directory; expect ENOTDIR.
 func (s *ConfinedFileSuite) TestOpenDirNotDir() {
-	entries, st := s.fs.OpenDir(context.Background(), "r.txt", nil)
+	entries, st := listDir(s.fs, context.Background(), "r.txt", nil)
 	s.Nil(entries)
 	s.Equal(syscall.ENOTDIR, st)
 }

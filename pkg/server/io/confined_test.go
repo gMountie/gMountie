@@ -115,7 +115,7 @@ func (s *ConfinedOpenDirSuite) TestEntriesStatRelativeToTheDirectory() {
 	s.Require().NoError(os.MkdirAll(filepath.Join(cwd, "d", "f.txt"), 0o700))
 	s.T().Chdir(cwd)
 
-	entries, st := s.fs.OpenDir(context.Background(), "d", nil)
+	entries, st := listDir(s.fs, context.Background(), "d", nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().Len(entries, 1)
 	var want unix.Stat_t

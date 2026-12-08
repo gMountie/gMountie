@@ -3,13 +3,14 @@ package vfs
 import (
 	"context"
 	"syscall"
-	"time"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
-// DefaultFileSystem answers every op with ENOSYS (StatFs with nil). Embed it
-// to implement only part of FileSystem.
+// DefaultFileSystem answers every op with ENOSYS (StatFs with nil); RunAs runs
+// the op and CheckRoot reports success. For test fakes that implement only
+// part of FileSystem — real implementations implement every method, so the
+// compiler catches one that is missing.
 type DefaultFileSystem struct{}
 
 var _ FileSystem = DefaultFileSystem{}
@@ -17,31 +18,26 @@ var _ FileSystem = DefaultFileSystem{}
 func (DefaultFileSystem) GetAttr(context.Context, string, *fuse.Caller) (*fuse.Attr, syscall.Errno) {
 	return nil, syscall.ENOSYS
 }
-func (DefaultFileSystem) Chmod(context.Context, string, uint32, *fuse.Caller) syscall.Errno {
-	return syscall.ENOSYS
-}
-func (DefaultFileSystem) Chown(context.Context, string, uint32, uint32, *fuse.Caller) syscall.Errno {
-	return syscall.ENOSYS
-}
-func (DefaultFileSystem) Utimens(context.Context, string, *time.Time, *time.Time, *fuse.Caller) syscall.Errno {
-	return syscall.ENOSYS
-}
-func (DefaultFileSystem) Truncate(context.Context, string, uint64, *fuse.Caller) syscall.Errno {
-	return syscall.ENOSYS
+func (DefaultFileSystem) SetAttr(context.Context, string, *SetAttrIn, *fuse.Caller) (bool, syscall.Errno) {
+	return false, syscall.ENOSYS
 }
 func (DefaultFileSystem) Access(context.Context, string, uint32, *fuse.Caller) syscall.Errno {
 	return syscall.ENOSYS
 }
-func (DefaultFileSystem) Link(context.Context, string, string, *fuse.Caller) syscall.Errno {
-	return syscall.ENOSYS
-}
+func (DefaultFileSystem) StatFs(context.Context, string) *fuse.StatfsOut { return nil }
 func (DefaultFileSystem) Mkdir(context.Context, string, uint32, *fuse.Caller) syscall.Errno {
 	return syscall.ENOSYS
 }
-func (DefaultFileSystem) Mknod(context.Context, string, uint32, uint32, *fuse.Caller) syscall.Errno {
+func (DefaultFileSystem) Symlink(context.Context, string, string, *fuse.Caller) syscall.Errno {
 	return syscall.ENOSYS
 }
-func (DefaultFileSystem) Rename(context.Context, string, string, *fuse.Caller) syscall.Errno {
+func (DefaultFileSystem) Readlink(context.Context, string, *fuse.Caller) (string, syscall.Errno) {
+	return "", syscall.ENOSYS
+}
+func (DefaultFileSystem) Link(context.Context, string, string, *fuse.Caller) syscall.Errno {
+	return syscall.ENOSYS
+}
+func (DefaultFileSystem) Rename(context.Context, string, string, uint32, *fuse.Caller) syscall.Errno {
 	return syscall.ENOSYS
 }
 func (DefaultFileSystem) Rmdir(context.Context, string, *fuse.Caller) syscall.Errno {
@@ -68,19 +64,20 @@ func (DefaultFileSystem) Open(context.Context, string, uint32, *fuse.Caller) (Fi
 func (DefaultFileSystem) Create(context.Context, string, uint32, uint32, *fuse.Caller) (File, syscall.Errno) {
 	return nil, syscall.ENOSYS
 }
-func (DefaultFileSystem) OpenDir(context.Context, string, *fuse.Caller) ([]fuse.DirEntry, syscall.Errno) {
-	return nil, syscall.ENOSYS
-}
-func (DefaultFileSystem) Symlink(context.Context, string, string, *fuse.Caller) syscall.Errno {
+func (DefaultFileSystem) FsyncPath(context.Context, string, bool, *fuse.Caller) syscall.Errno {
 	return syscall.ENOSYS
 }
-func (DefaultFileSystem) Readlink(context.Context, string, *fuse.Caller) (string, syscall.Errno) {
-	return "", syscall.ENOSYS
+func (DefaultFileSystem) ReadDir(context.Context, string, ReadDirOptions, *fuse.Caller, func([]DirEntryPlus) error) (syscall.Errno, error) {
+	return syscall.ENOSYS, nil
 }
-func (DefaultFileSystem) StatFs(context.Context, string) *fuse.StatfsOut { return nil }
+func (DefaultFileSystem) RunAs(_ context.Context, op func()) syscall.Errno {
+	op()
+	return fuse.OK
+}
+func (DefaultFileSystem) CheckRoot() error { return nil }
 
 // DefaultFile answers every op with ENOSYS (Release does nothing). Embed it
-// to implement only part of File.
+// in test fakes that implement only part of File.
 type DefaultFile struct{}
 
 var _ File = DefaultFile{}
@@ -95,9 +92,6 @@ func (DefaultFile) SetLkw(uint64, *fuse.FileLock, uint32) syscall.Errno { return
 func (DefaultFile) Flush() syscall.Errno                                { return syscall.ENOSYS }
 func (DefaultFile) Release()                                            {}
 func (DefaultFile) Fsync(int) syscall.Errno                             { return syscall.ENOSYS }
-func (DefaultFile) Truncate(uint64) syscall.Errno                       { return syscall.ENOSYS }
 func (DefaultFile) GetAttr(*fuse.Attr) syscall.Errno                    { return syscall.ENOSYS }
-func (DefaultFile) Chown(uint32, uint32) syscall.Errno                  { return syscall.ENOSYS }
-func (DefaultFile) Chmod(uint32) syscall.Errno                          { return syscall.ENOSYS }
-func (DefaultFile) Utimens(*time.Time, *time.Time) syscall.Errno        { return syscall.ENOSYS }
+func (DefaultFile) SetAttr(*SetAttrIn) (bool, syscall.Errno)            { return false, syscall.ENOSYS }
 func (DefaultFile) Allocate(uint64, uint64, uint32) syscall.Errno       { return syscall.ENOSYS }
