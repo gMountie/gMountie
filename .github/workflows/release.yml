@@ -101,13 +101,36 @@ jobs:
 
     - name: Tag Release (Production)
       if: ${{  github.event.inputs.type == 'production' }}
+      # Ends the alpha cycle: vX.Y.Z-alpha.N releases as vX.Y.Z. svu only reads
+      # commits since the newest tag, so `svu next` here could disagree with
+      # the version the cycle's alphas carried. With no cycle open (newest tag
+      # is stable), svu picks the version.
       run: |
-        git tag "$(svu next)"
+        latest="$(git describe --tags --abbrev=0 --match 'v*')"
+        if [[ "$latest" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)-alpha\.[0-9]+$ ]]; then
+          next="${BASH_REMATCH[1]}"
+        else
+          next="$(svu next)"
+        fi
+        echo "latest tag $latest -> $next"
+        git tag "$next"
 
     - name: Tag Release (Alpha)
       if: ${{  github.event.inputs.type == 'alpha' }}
+      # Alphas are prereleases of the NEXT stable version: while the newest
+      # tag is already vX.Y.Z-alpha.N, the next alpha is alpha.N+1 whatever
+      # the commits since. svu picks the version only when a cycle starts
+      # (newest tag is stable). Without this, every alpha carrying a feat:
+      # or breaking commit started a new minor that never shipped.
       run: |
-        git tag "$(svu prerelease --pre-release alpha)"
+        latest="$(git describe --tags --abbrev=0 --match 'v*')"
+        if [[ "$latest" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)-alpha\.([0-9]+)$ ]]; then
+          next="${BASH_REMATCH[1]}-alpha.$((BASH_REMATCH[2] + 1))"
+        else
+          next="$(svu prerelease --pre-release alpha)"
+        fi
+        echo "latest tag $latest -> $next"
+        git tag "$next"
 
     - name: Set release type
       if: ${{  github.event.inputs.type == 'snapshot' }}
