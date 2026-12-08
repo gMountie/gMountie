@@ -1,6 +1,7 @@
 package io
 
 import (
+	"context"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -158,7 +159,7 @@ type IdentityResolveFunc func(principal string) (Identity, error)
 // the per-op resolve + credential switch entirely and run on the executor's
 // pre-credentialed worker threads instead; see runAs.
 type resolverBoundFS struct {
-	vfs.FileSystem
+	inner     vfs.FileSystem // the wrapped file system; every op is forwarded explicitly
 	resolve   IdentityResolveFunc
 	principal string
 
@@ -170,11 +171,13 @@ type resolverBoundFS struct {
 	execID Identity
 }
 
+var _ vfs.FileSystem = (*resolverBoundFS)(nil)
+
 // NewResolverBoundFS wraps fs so every path op resolves identity via fn (which
 // is typically a closure over a TTL-cached IdentityResolver) before applying
 // credentials. Safe to cache permanently — no identity snapshot is stored.
 func NewResolverBoundFS(fs vfs.FileSystem, fn IdentityResolveFunc, principal string) vfs.FileSystem {
-	return &resolverBoundFS{FileSystem: fs, resolve: fn, principal: principal}
+	return &resolverBoundFS{inner: fs, resolve: fn, principal: principal}
 }
 
 // NewConstantResolverBoundFS is NewResolverBoundFS for volumes whose resolver
@@ -192,11 +195,11 @@ func NewResolverBoundFS(fs vfs.FileSystem, fn IdentityResolveFunc, principal str
 // at all when the executor is off.
 func NewConstantResolverBoundFS(fs vfs.FileSystem, fn IdentityResolveFunc, principal string, id Identity, workers int) vfs.FileSystem {
 	return &resolverBoundFS{
-		FileSystem: fs,
-		resolve:    fn,
-		principal:  principal,
-		exec:       executors.executorFor(id, workers),
-		execID:     id,
+		inner:     fs,
+		resolve:   fn,
+		principal: principal,
+		exec:      executors.executorFor(id, workers),
+		execID:    id,
 	}
 }
 
@@ -260,64 +263,64 @@ func (r *resolverBoundFS) changeIdentityFor() (Identity, func(), error) {
 // identity uses the dac_override path (fsuid stays 0 there, so new entries
 // would otherwise be root-owned). Failure is logged, not fatal — the entry
 // exists and is usable, just root-owned.
-func (r *resolverBoundFS) maybeChownNew(path string, id *Identity, context *fuse.Caller) {
+func (r *resolverBoundFS) maybeChownNew(ctx context.Context, path string, id *Identity, caller *fuse.Caller) {
 	if !wantsFchown(id) {
 		return
 	}
-	if fst := r.FileSystem.Chown(path, id.Uid, id.Gid, context); fst != fuse.OK {
+	if fst := r.inner.Chown(ctx, path, id.Uid, id.Gid, caller); fst != fuse.OK {
 		log.Log.Warn("dac_override post-create fchown failed; entry left root-owned",
 			zap.String("path", path), zap.Uint32("uid", id.Uid), zap.Uint32("gid", id.Gid),
 			zap.String("status", fst.Error()))
 	}
 }
 
-func (r *resolverBoundFS) GetAttr(name string, context *fuse.Caller) (*fuse.Attr, syscall.Errno) {
+func (r *resolverBoundFS) GetAttr(ctx context.Context, name string, caller *fuse.Caller) (*fuse.Attr, syscall.Errno) {
 	var (
 		attr *fuse.Attr
 		st   syscall.Errno
 	)
-	if rs := r.runAs(func(*Identity) { attr, st = r.FileSystem.GetAttr(name, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { attr, st = r.inner.GetAttr(ctx, name, caller) }); rs != fuse.OK {
 		return nil, rs
 	}
 	return attr, st
 }
 
-func (r *resolverBoundFS) Chmod(name string, mode uint32, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Chmod(ctx context.Context, name string, mode uint32, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Chmod(name, mode, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Chmod(ctx, name, mode, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) Chown(name string, uid uint32, gid uint32, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Chown(ctx context.Context, name string, uid uint32, gid uint32, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Chown(name, uid, gid, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Chown(ctx, name, uid, gid, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) Utimens(name string, Atime *time.Time, Mtime *time.Time, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Utimens(ctx context.Context, name string, Atime *time.Time, Mtime *time.Time, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Utimens(name, Atime, Mtime, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Utimens(ctx, name, Atime, Mtime, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) Truncate(name string, size uint64, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Truncate(ctx context.Context, name string, size uint64, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Truncate(name, size, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Truncate(ctx, name, size, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) Access(name string, mode uint32, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Access(ctx context.Context, name string, mode uint32, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
 	if rs := r.runAs(func(id *Identity) {
-		attr, gst := r.FileSystem.GetAttr(name, context)
+		attr, gst := r.inner.GetAttr(ctx, name, caller)
 		if gst != fuse.OK {
 			st = gst
 			return
@@ -336,12 +339,12 @@ func (r *resolverBoundFS) Access(name string, mode uint32, context *fuse.Caller)
 	return st
 }
 
-func (r *resolverBoundFS) Link(oldName string, newName string, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Link(ctx context.Context, oldName string, newName string, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
 	if rs := r.runAs(func(id *Identity) {
-		st = r.FileSystem.Link(oldName, newName, context)
+		st = r.inner.Link(ctx, oldName, newName, caller)
 		if st == fuse.OK {
-			r.maybeChownNew(newName, id, context)
+			r.maybeChownNew(ctx, newName, id, caller)
 		}
 	}); rs != fuse.OK {
 		return rs
@@ -349,12 +352,12 @@ func (r *resolverBoundFS) Link(oldName string, newName string, context *fuse.Cal
 	return st
 }
 
-func (r *resolverBoundFS) Mkdir(name string, mode uint32, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Mkdir(ctx context.Context, name string, mode uint32, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
 	if rs := r.runAs(func(id *Identity) {
-		st = r.FileSystem.Mkdir(name, mode, context)
+		st = r.inner.Mkdir(ctx, name, mode, caller)
 		if st == fuse.OK {
-			r.maybeChownNew(name, id, context)
+			r.maybeChownNew(ctx, name, id, caller)
 		}
 	}); rs != fuse.OK {
 		return rs
@@ -362,12 +365,12 @@ func (r *resolverBoundFS) Mkdir(name string, mode uint32, context *fuse.Caller) 
 	return st
 }
 
-func (r *resolverBoundFS) Mknod(name string, mode uint32, dev uint32, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Mknod(ctx context.Context, name string, mode uint32, dev uint32, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
 	if rs := r.runAs(func(id *Identity) {
-		st = r.FileSystem.Mknod(name, mode, dev, context)
+		st = r.inner.Mknod(ctx, name, mode, dev, caller)
 		if st == fuse.OK {
-			r.maybeChownNew(name, id, context)
+			r.maybeChownNew(ctx, name, id, caller)
 		}
 	}); rs != fuse.OK {
 		return rs
@@ -375,9 +378,9 @@ func (r *resolverBoundFS) Mknod(name string, mode uint32, dev uint32, context *f
 	return st
 }
 
-func (r *resolverBoundFS) Rename(oldName string, newName string, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Rename(ctx context.Context, oldName string, newName string, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Rename(oldName, newName, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Rename(ctx, oldName, newName, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
@@ -385,96 +388,96 @@ func (r *resolverBoundFS) Rename(oldName string, newName string, context *fuse.C
 
 // RenameFlagger is implemented by filesystems that support renameat2 flags.
 type RenameFlagger interface {
-	RenameFlags(oldName, newName string, flags uint32, context *fuse.Caller) syscall.Errno
+	RenameFlags(ctx context.Context, oldName, newName string, flags uint32, caller *fuse.Caller) syscall.Errno
 }
 
 // RenameFlags implements RenameFlagger under the bound identity.
-func (r *resolverBoundFS) RenameFlags(oldName, newName string, flags uint32, context *fuse.Caller) syscall.Errno {
-	rf, ok := r.FileSystem.(RenameFlagger)
+func (r *resolverBoundFS) RenameFlags(ctx context.Context, oldName, newName string, flags uint32, caller *fuse.Caller) syscall.Errno {
+	rf, ok := r.inner.(RenameFlagger)
 	if !ok {
 		return fuse.EINVAL
 	}
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = rf.RenameFlags(oldName, newName, flags, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = rf.RenameFlags(ctx, oldName, newName, flags, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) Rmdir(name string, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Rmdir(ctx context.Context, name string, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Rmdir(name, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Rmdir(ctx, name, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) Unlink(name string, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Unlink(ctx context.Context, name string, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.Unlink(name, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.Unlink(ctx, name, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) GetXAttr(name string, attribute string, context *fuse.Caller) ([]byte, syscall.Errno) {
+func (r *resolverBoundFS) GetXAttr(ctx context.Context, name string, attribute string, caller *fuse.Caller) ([]byte, syscall.Errno) {
 	var (
 		data []byte
 		st   syscall.Errno
 	)
-	if rs := r.runAs(func(*Identity) { data, st = r.FileSystem.GetXAttr(name, attribute, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { data, st = r.inner.GetXAttr(ctx, name, attribute, caller) }); rs != fuse.OK {
 		return nil, rs
 	}
 	return data, st
 }
 
-func (r *resolverBoundFS) ListXAttr(name string, context *fuse.Caller) ([]string, syscall.Errno) {
+func (r *resolverBoundFS) ListXAttr(ctx context.Context, name string, caller *fuse.Caller) ([]string, syscall.Errno) {
 	var (
 		attrs []string
 		st    syscall.Errno
 	)
-	if rs := r.runAs(func(*Identity) { attrs, st = r.FileSystem.ListXAttr(name, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { attrs, st = r.inner.ListXAttr(ctx, name, caller) }); rs != fuse.OK {
 		return nil, rs
 	}
 	return attrs, st
 }
 
-func (r *resolverBoundFS) RemoveXAttr(name string, attr string, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) RemoveXAttr(ctx context.Context, name string, attr string, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.RemoveXAttr(name, attr, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.RemoveXAttr(ctx, name, attr, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) SetXAttr(name string, attr string, data []byte, flags int, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) SetXAttr(ctx context.Context, name string, attr string, data []byte, flags int, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
-	if rs := r.runAs(func(*Identity) { st = r.FileSystem.SetXAttr(name, attr, data, flags, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { st = r.inner.SetXAttr(ctx, name, attr, data, flags, caller) }); rs != fuse.OK {
 		return rs
 	}
 	return st
 }
 
-func (r *resolverBoundFS) Open(name string, flags uint32, context *fuse.Caller) (vfs.File, syscall.Errno) {
+func (r *resolverBoundFS) Open(ctx context.Context, name string, flags uint32, caller *fuse.Caller) (vfs.File, syscall.Errno) {
 	var (
 		f  vfs.File
 		st syscall.Errno
 	)
-	if rs := r.runAs(func(*Identity) { f, st = r.FileSystem.Open(name, flags, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { f, st = r.inner.Open(ctx, name, flags, caller) }); rs != fuse.OK {
 		return nil, rs
 	}
 	return f, st
 }
 
-func (r *resolverBoundFS) Create(name string, flags uint32, mode uint32, context *fuse.Caller) (vfs.File, syscall.Errno) {
+func (r *resolverBoundFS) Create(ctx context.Context, name string, flags uint32, mode uint32, caller *fuse.Caller) (vfs.File, syscall.Errno) {
 	var (
 		f  vfs.File
 		st syscall.Errno
 	)
 	if rs := r.runAs(func(id *Identity) {
-		f, st = r.FileSystem.Create(name, flags, mode, context)
+		f, st = r.inner.Create(ctx, name, flags, mode, caller)
 		if st == fuse.OK {
-			r.maybeChownNew(name, id, context)
+			r.maybeChownNew(ctx, name, id, caller)
 		}
 	}); rs != fuse.OK {
 		return nil, rs
@@ -482,12 +485,12 @@ func (r *resolverBoundFS) Create(name string, flags uint32, mode uint32, context
 	return f, st
 }
 
-func (r *resolverBoundFS) OpenDir(name string, context *fuse.Caller) ([]fuse.DirEntry, syscall.Errno) {
+func (r *resolverBoundFS) OpenDir(ctx context.Context, name string, caller *fuse.Caller) ([]fuse.DirEntry, syscall.Errno) {
 	var (
 		entries []fuse.DirEntry
 		st      syscall.Errno
 	)
-	if rs := r.runAs(func(*Identity) { entries, st = r.FileSystem.OpenDir(name, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { entries, st = r.inner.OpenDir(ctx, name, caller) }); rs != fuse.OK {
 		return nil, rs
 	}
 	return entries, st
@@ -498,19 +501,19 @@ func (r *resolverBoundFS) OpenDir(name string, context *fuse.Caller) ([]fuse.Dir
 // When the wrapped FS lacks the capability, fall back to its OpenDir with nil
 // attrs (still under the switched credentials) so the wrapper satisfies
 // ReadDirPlusser unconditionally without inventing attributes.
-func (r *resolverBoundFS) ReadDirPlus(name string, withXattr bool, context *fuse.Caller) ([]DirEntryPlus, syscall.Errno) {
+func (r *resolverBoundFS) ReadDirPlus(ctx context.Context, name string, withXattr bool, caller *fuse.Caller) ([]DirEntryPlus, syscall.Errno) {
 	var (
 		out []DirEntryPlus
 		st  syscall.Errno
 	)
 	if rs := r.runAs(func(*Identity) {
-		if rdp, ok := r.FileSystem.(ReadDirPlusser); ok {
-			out, st = rdp.ReadDirPlus(name, withXattr, context)
+		if rdp, ok := r.inner.(ReadDirPlusser); ok {
+			out, st = rdp.ReadDirPlus(ctx, name, withXattr, caller)
 			return
 		}
 		// Inner FS lacks the capability: degrade to OpenDir with nil attrs
 		// (never invent attributes) under the same identity.
-		entries, ost := r.FileSystem.OpenDir(name, context)
+		entries, ost := r.inner.OpenDir(ctx, name, caller)
 		if ost != fuse.OK {
 			out, st = nil, ost
 			return
@@ -528,14 +531,14 @@ func (r *resolverBoundFS) ReadDirPlus(name string, withXattr bool, context *fuse
 
 // FsyncPath forwards under the caller's credentials: opening the path for
 // the fsync is an access the kernel must check as the principal.
-func (r *resolverBoundFS) FsyncPath(name string, datasync bool, context *fuse.Caller) syscall.Errno {
-	s, ok := r.FileSystem.(PathSyncer)
+func (r *resolverBoundFS) FsyncPath(ctx context.Context, name string, datasync bool, caller *fuse.Caller) syscall.Errno {
+	s, ok := r.inner.(PathSyncer)
 	if !ok {
 		return fuse.ENOSYS
 	}
 	var st syscall.Errno
 	if rs := r.runAs(func(*Identity) {
-		st = s.FsyncPath(name, datasync, context)
+		st = s.FsyncPath(ctx, name, datasync, caller)
 	}); rs != fuse.OK {
 		return rs
 	}
@@ -545,22 +548,22 @@ func (r *resolverBoundFS) FsyncPath(name string, datasync bool, context *fuse.Ca
 // ReadDirStream forwards under the same credential switch as OpenDir. An
 // inner FS without the capability degrades to ReadDirPlus/OpenDir, emitted in
 // chunks of batch.
-func (r *resolverBoundFS) ReadDirStream(name string, plus, withXattr bool, batch int, context *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error) {
+func (r *resolverBoundFS) ReadDirStream(ctx context.Context, name string, plus, withXattr bool, batch int, caller *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error) {
 	var (
 		st      syscall.Errno
 		emitErr error
 	)
 	if rs := r.runAs(func(*Identity) {
-		if s, ok := r.FileSystem.(ReadDirStreamer); ok {
-			st, emitErr = s.ReadDirStream(name, plus, withXattr, batch, context, emit)
+		if s, ok := r.inner.(ReadDirStreamer); ok {
+			st, emitErr = s.ReadDirStream(ctx, name, plus, withXattr, batch, caller, emit)
 			return
 		}
 		var all []DirEntryPlus
-		if rdp, ok := r.FileSystem.(ReadDirPlusser); ok && plus {
-			all, st = rdp.ReadDirPlus(name, withXattr, context)
+		if rdp, ok := r.inner.(ReadDirPlusser); ok && plus {
+			all, st = rdp.ReadDirPlus(ctx, name, withXattr, caller)
 		} else {
 			var entries []fuse.DirEntry
-			entries, st = r.FileSystem.OpenDir(name, context)
+			entries, st = r.inner.OpenDir(ctx, name, caller)
 			for _, e := range entries {
 				all = append(all, DirEntryPlus{Entry: e})
 			}
@@ -584,12 +587,12 @@ func (r *resolverBoundFS) ReadDirStream(name string, plus, withXattr bool, batch
 	return st, emitErr
 }
 
-func (r *resolverBoundFS) Symlink(value string, linkName string, context *fuse.Caller) syscall.Errno {
+func (r *resolverBoundFS) Symlink(ctx context.Context, value string, linkName string, caller *fuse.Caller) syscall.Errno {
 	var st syscall.Errno
 	if rs := r.runAs(func(id *Identity) {
-		st = r.FileSystem.Symlink(value, linkName, context)
+		st = r.inner.Symlink(ctx, value, linkName, caller)
 		if st == fuse.OK {
-			r.maybeChownNew(linkName, id, context)
+			r.maybeChownNew(ctx, linkName, id, caller)
 		}
 	}); rs != fuse.OK {
 		return rs
@@ -597,15 +600,25 @@ func (r *resolverBoundFS) Symlink(value string, linkName string, context *fuse.C
 	return st
 }
 
-func (r *resolverBoundFS) Readlink(name string, context *fuse.Caller) (string, syscall.Errno) {
+func (r *resolverBoundFS) Readlink(ctx context.Context, name string, caller *fuse.Caller) (string, syscall.Errno) {
 	var (
 		target string
 		st     syscall.Errno
 	)
-	if rs := r.runAs(func(*Identity) { target, st = r.FileSystem.Readlink(name, context) }); rs != fuse.OK {
+	if rs := r.runAs(func(*Identity) { target, st = r.inner.Readlink(ctx, name, caller) }); rs != fuse.OK {
 		return "", rs
 	}
 	return target, st
+}
+
+// StatFs runs under the bound identity like every other path op: statfs(2)
+// on a path the principal cannot reach must fail for it too.
+func (r *resolverBoundFS) StatFs(ctx context.Context, name string) *fuse.StatfsOut {
+	var out *fuse.StatfsOut
+	if rs := r.runAs(func(*Identity) { out = r.inner.StatFs(ctx, name) }); rs != fuse.OK {
+		return nil
+	}
+	return out
 }
 
 // changeIdentity pins the current OS thread and applies the identity's

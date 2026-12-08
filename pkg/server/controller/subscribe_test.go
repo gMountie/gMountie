@@ -54,7 +54,7 @@ func newRpcServerWithBus(t *testing.T, bus serverio.EventBus) *RpcServerImpl {
 	fsService.On("BindIdentity", mock.Anything, "vol-test", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	fsService.On("BindIdentity", mock.Anything, "v", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	// Access always OK — this helper is for tests that don't care about filtering.
-	mockFs.EXPECT().Access(mock.Anything, mock.Anything, mock.Anything).Return(fuse.OK).Maybe()
+	mockFs.EXPECT().Access(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(fuse.OK).Maybe()
 	sessionMgr := service.NewSessionManager(service.SessionManagerOptions{})
 	return NewGrpcServer(fsService, sessionMgr, bus, nil, nil, nil, nil)
 }
@@ -145,9 +145,9 @@ func newRpcServerWithAccessFilter(t *testing.T, bus serverio.EventBus, allowedPa
 	fsService := new(mockservice.MockVolumeService)
 	mockFs := new(vfsmock.MockFileSystem)
 	fsService.On("BindIdentity", mock.Anything, "vol-test", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
-	mockFs.EXPECT().Access(mock.MatchedBy(func(p string) bool { return allowedPaths[p] }),
+	mockFs.EXPECT().Access(mock.Anything, mock.MatchedBy(func(p string) bool { return allowedPaths[p] }),
 		mock.Anything, mock.Anything).Return(fuse.OK).Maybe()
-	mockFs.EXPECT().Access(mock.MatchedBy(func(p string) bool { return !allowedPaths[p] }),
+	mockFs.EXPECT().Access(mock.Anything, mock.MatchedBy(func(p string) bool { return !allowedPaths[p] }),
 		mock.Anything, mock.Anything).Return(fuse.EACCES).Maybe()
 	sessionMgr := service.NewSessionManager(service.SessionManagerOptions{})
 	return NewGrpcServer(fsService, sessionMgr, bus, nil, nil, nil, nil)

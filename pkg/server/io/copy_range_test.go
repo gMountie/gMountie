@@ -1,6 +1,7 @@
 package io
 
 import (
+	"context"
 	"math"
 	"os"
 	"path/filepath"
@@ -190,13 +191,13 @@ func (s *CopyRangeSuite) TestConfinedOpenReturnsRawFdFile() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { unix.Close(cfs.rootFd) })
 
-	f, st := cfs.Open("x", uint32(os.O_RDONLY), nil)
+	f, st := cfs.Open(context.Background(), "x", uint32(os.O_RDONLY), nil)
 	s.Require().Equal(fuse.OK, st)
 	s.T().Cleanup(func() { f.Release() })
 	_, ok := f.(*RawFdFile)
 	s.True(ok, "confined Open should return *RawFdFile")
 
-	g, st := cfs.Create("y", uint32(os.O_RDWR), 0o644, nil)
+	g, st := cfs.Create(context.Background(), "y", uint32(os.O_RDWR), 0o644, nil)
 	s.Require().Equal(fuse.OK, st)
 	s.T().Cleanup(func() { g.Release() })
 	_, ok = g.(*RawFdFile)

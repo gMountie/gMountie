@@ -88,7 +88,7 @@ func (r *RpcServerImpl) emitMutatedAttr(ctx context.Context, volume, path string
 // different gating (mutated guard in SetAttr, fd-receiver in Create) —
 // they inline the block directly rather than routing through this helper.
 func (r *RpcServerImpl) statAttrsAndEmit(ctx context.Context, fs vfs.FileSystem, volume, path string, id *service.Identity, fctx *fuse.Caller) *proto.Attr {
-	attr, gst := fs.GetAttr(path, fctx)
+	attr, gst := fs.GetAttr(ctx, path, fctx)
 	if gst == fuse.OK {
 		r.emitMutatedAttr(ctx, volume, path, attr)
 		return toProtoAttr(attr, id)
@@ -138,10 +138,10 @@ func (r *RpcServerImpl) renameFlagsEmit(ctx context.Context, fs vfs.FileSystem, 
 	}
 	if op.Flags == renameNoReplace {
 		return r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() syscall.Errno {
-			return rf.RenameFlags(op.OldName, op.NewName, op.Flags, fctx)
+			return rf.RenameFlags(ctx, op.OldName, op.NewName, op.Flags, fctx)
 		})
 	}
-	s := rf.RenameFlags(op.OldName, op.NewName, op.Flags, fctx)
+	s := rf.RenameFlags(ctx, op.OldName, op.NewName, op.Flags, fctx)
 	if s != fuse.OK {
 		return s
 	}

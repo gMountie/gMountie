@@ -1,6 +1,7 @@
 package io
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -50,26 +51,26 @@ func (s *ConfinedXAttrSuite) TearDownTest() {
 
 // TestSetThenGet: set a user.* xattr then read it back.
 func (s *ConfinedXAttrSuite) TestSetThenGet() {
-	st := s.fs.SetXAttr("ok.txt", "user.test", []byte("hello"), 0, nil)
+	st := s.fs.SetXAttr(context.Background(), "ok.txt", "user.test", []byte("hello"), 0, nil)
 	s.Equal(fuse.OK, st)
 
-	data, st := s.fs.GetXAttr("ok.txt", "user.test", nil)
+	data, st := s.fs.GetXAttr(context.Background(), "ok.txt", "user.test", nil)
 	s.Equal(fuse.OK, st)
 	s.Equal([]byte("hello"), data)
 }
 
 // TestGetMissing: reading a non-existent xattr returns ENODATA.
 func (s *ConfinedXAttrSuite) TestGetMissing() {
-	_, st := s.fs.GetXAttr("ok.txt", "user.nonexistent", nil)
+	_, st := s.fs.GetXAttr(context.Background(), "ok.txt", "user.nonexistent", nil)
 	s.Equal(syscall.ENODATA, st)
 }
 
 // TestList: set two attrs and confirm ListXAttr returns both names.
 func (s *ConfinedXAttrSuite) TestList() {
-	s.Equal(fuse.OK, s.fs.SetXAttr("ok.txt", "user.a", []byte("1"), 0, nil))
-	s.Equal(fuse.OK, s.fs.SetXAttr("ok.txt", "user.b", []byte("2"), 0, nil))
+	s.Equal(fuse.OK, s.fs.SetXAttr(context.Background(), "ok.txt", "user.a", []byte("1"), 0, nil))
+	s.Equal(fuse.OK, s.fs.SetXAttr(context.Background(), "ok.txt", "user.b", []byte("2"), 0, nil))
 
-	attrs, st := s.fs.ListXAttr("ok.txt", nil)
+	attrs, st := s.fs.ListXAttr(context.Background(), "ok.txt", nil)
 	s.Equal(fuse.OK, st)
 	s.Contains(attrs, "user.a")
 	s.Contains(attrs, "user.b")
@@ -77,33 +78,33 @@ func (s *ConfinedXAttrSuite) TestList() {
 
 // TestRemove: set, remove, then get returns ENODATA.
 func (s *ConfinedXAttrSuite) TestRemove() {
-	s.Equal(fuse.OK, s.fs.SetXAttr("ok.txt", "user.test", []byte("hello"), 0, nil))
-	s.Equal(fuse.OK, s.fs.RemoveXAttr("ok.txt", "user.test", nil))
+	s.Equal(fuse.OK, s.fs.SetXAttr(context.Background(), "ok.txt", "user.test", []byte("hello"), 0, nil))
+	s.Equal(fuse.OK, s.fs.RemoveXAttr(context.Background(), "ok.txt", "user.test", nil))
 
-	_, st := s.fs.GetXAttr("ok.txt", "user.test", nil)
+	_, st := s.fs.GetXAttr(context.Background(), "ok.txt", "user.test", nil)
 	s.Equal(syscall.ENODATA, st)
 }
 
 // TestGetEscape: path escape attempt returns EACCES.
 func (s *ConfinedXAttrSuite) TestGetEscape() {
-	_, st := s.fs.GetXAttr("../../etc/passwd", "user.test", nil)
+	_, st := s.fs.GetXAttr(context.Background(), "../../etc/passwd", "user.test", nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestSetEscape: path escape attempt returns EACCES.
 func (s *ConfinedXAttrSuite) TestSetEscape() {
-	st := s.fs.SetXAttr("../../etc/passwd", "user.test", []byte("x"), 0, nil)
+	st := s.fs.SetXAttr(context.Background(), "../../etc/passwd", "user.test", []byte("x"), 0, nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestListEscape: path escape attempt returns EACCES.
 func (s *ConfinedXAttrSuite) TestListEscape() {
-	_, st := s.fs.ListXAttr("../../etc/passwd", nil)
+	_, st := s.fs.ListXAttr(context.Background(), "../../etc/passwd", nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestRemoveEscape: path escape attempt returns EACCES.
 func (s *ConfinedXAttrSuite) TestRemoveEscape() {
-	st := s.fs.RemoveXAttr("../../etc/passwd", "user.test", nil)
+	st := s.fs.RemoveXAttr(context.Background(), "../../etc/passwd", "user.test", nil)
 	s.Equal(fuse.EACCES, st)
 }

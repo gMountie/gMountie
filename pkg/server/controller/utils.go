@@ -51,7 +51,7 @@ func toProtoAttr(a *fuse.Attr, id *service.Identity) *proto.Attr {
 // an Emit call. Returns 0 if GetAttr fails — the event still fires; the client
 // falls back to GetAttrIfChanged.
 func versionAfter(ctx context.Context, fs vfs.FileSystem, path string, caller *proto.Caller) uint64 {
-	attr, st := fs.GetAttr(path, createCaller(caller))
+	attr, st := fs.GetAttr(ctx, path, createCaller(caller))
 	if st != fuse.OK || attr == nil {
 		return 0
 	}

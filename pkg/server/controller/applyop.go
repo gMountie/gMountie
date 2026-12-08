@@ -112,7 +112,7 @@ func (r *RpcServerImpl) applyPathOp(
 
 	switch op.Kind {
 	case opMkdir:
-		if s := fs.Mkdir(op.Path, op.Mode, fctx); s != fuse.OK {
+		if s := fs.Mkdir(ctx, op.Path, op.Mode, fctx); s != fuse.OK {
 			return PathOpResult{Status: s}
 		}
 		return PathOpResult{
@@ -121,7 +121,7 @@ func (r *RpcServerImpl) applyPathOp(
 		}
 
 	case opSymlink:
-		if s := fs.Symlink(op.Target, op.Path, fctx); s != fuse.OK {
+		if s := fs.Symlink(ctx, op.Target, op.Path, fctx); s != fuse.OK {
 			return PathOpResult{Status: s}
 		}
 		return PathOpResult{
@@ -131,13 +131,13 @@ func (r *RpcServerImpl) applyPathOp(
 
 	case opRmdir:
 		s := r.deleteEmit(ctx, volume, op.Path, func() syscall.Errno {
-			return fs.Rmdir(op.Path, fctx)
+			return fs.Rmdir(ctx, op.Path, fctx)
 		})
 		return PathOpResult{Status: s}
 
 	case opUnlink:
 		s := r.deleteEmit(ctx, volume, op.Path, func() syscall.Errno {
-			return fs.Unlink(op.Path, fctx)
+			return fs.Unlink(ctx, op.Path, fctx)
 		})
 		return PathOpResult{Status: s}
 
@@ -146,19 +146,19 @@ func (r *RpcServerImpl) applyPathOp(
 			return PathOpResult{Status: r.renameFlagsEmit(ctx, fs, volume, op, fctx)}
 		}
 		s := r.renameEmit(ctx, fs, volume, op.OldName, op.NewName, op.Caller, func() syscall.Errno {
-			return fs.Rename(op.OldName, op.NewName, fctx)
+			return fs.Rename(ctx, op.OldName, op.NewName, fctx)
 		})
 		return PathOpResult{Status: s}
 
 	case opSetXAttr:
 		s := r.mutateEmit(ctx, fs, volume, op.Path, op.Caller, func() syscall.Errno {
-			return fs.SetXAttr(op.Path, op.XAttr, op.XData, op.XFlags, fctx)
+			return fs.SetXAttr(ctx, op.Path, op.XAttr, op.XData, op.XFlags, fctx)
 		})
 		return PathOpResult{Status: s}
 
 	case opRemoveXAttr:
 		s := r.mutateEmit(ctx, fs, volume, op.Path, op.Caller, func() syscall.Errno {
-			return fs.RemoveXAttr(op.Path, op.XAttr, fctx)
+			return fs.RemoveXAttr(ctx, op.Path, op.XAttr, fctx)
 		})
 		return PathOpResult{Status: s}
 
@@ -197,7 +197,7 @@ func (r *RpcServerImpl) applySetAttrOp(
 	request *proto.SetAttrRequest,
 ) SetAttrOpResult {
 	fctx := createCaller(request.Caller)
-	s, mutated := applySetAttr(fs, request, fctx)
+	s, mutated := applySetAttr(ctx, fs, request, fctx)
 	if s != fuse.OK {
 		if mutated {
 			r.emitMutatedAttr(ctx, volume, request.Path, nil)
@@ -205,7 +205,7 @@ func (r *RpcServerImpl) applySetAttrOp(
 		return SetAttrOpResult{Status: s}
 	}
 	res := SetAttrOpResult{Status: fuse.OK}
-	if attr, gst := fs.GetAttr(request.Path, fctx); gst == fuse.OK {
+	if attr, gst := fs.GetAttr(ctx, request.Path, fctx); gst == fuse.OK {
 		res.Attr = toProtoAttr(attr, id)
 		if mutated {
 			r.emitMutatedAttr(ctx, volume, request.Path, attr)

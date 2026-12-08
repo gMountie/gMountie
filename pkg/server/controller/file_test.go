@@ -58,7 +58,7 @@ func (s *RpcFileServerTestSuite) TestOpen() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Open("/test/path", uint32(0), mock.Anything).Return(vfs.DefaultFile{}, fuse.OK)
+	mockFs.EXPECT().Open(mock.Anything, "/test/path", uint32(0), mock.Anything).Return(vfs.DefaultFile{}, fuse.OK)
 
 	// Test.
 	request := &proto.OpenRequest{Volume: "testVolume", Path: "/test/path", Flags: 0, Caller: CreateCaller(0, 0, 0), SessionId: s.sessionID, RequestId: "test-req-open"}
@@ -75,9 +75,9 @@ func (s *RpcFileServerTestSuite) TestCreate() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Create("/test/path", uint32(0), uint32(0), mock.Anything).Return(vfs.DefaultFile{}, fuse.OK)
+	mockFs.EXPECT().Create(mock.Anything, "/test/path", uint32(0), uint32(0), mock.Anything).Return(vfs.DefaultFile{}, fuse.OK)
 	// GetAttr is called unconditionally on successful Create to populate reply.Attributes.
-	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(&fuse.Attr{Ino: 42, Mode: 0o100644}, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(&fuse.Attr{Ino: 42, Mode: 0o100644}, fuse.OK)
 
 	// Test.
 	request := &proto.CreateRequest{Volume: "testVolume", Path: "/test/path", Flags: 0, Mode: 0, Caller: CreateCaller(0, 0, 0), SessionId: s.sessionID, RequestId: "test-req-create"}
@@ -182,7 +182,7 @@ func (s *RpcFileServerTestSuite) TestOpenNonOkDoesNotRegisterFd() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	// Open returns a non-OK status.
-	mockFs.EXPECT().Open("/test/path", uint32(0), mock.Anything).
+	mockFs.EXPECT().Open(mock.Anything, "/test/path", uint32(0), mock.Anything).
 		Return(nil, fuse.ENOENT)
 
 	request := &proto.OpenRequest{
@@ -204,7 +204,7 @@ func (s *RpcFileServerTestSuite) TestOpenNonOkDoesNotRegisterFd() {
 func (s *RpcFileServerTestSuite) TestCreateNonOkDoesNotRegisterFd() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Create("/p", uint32(0), uint32(0), mock.Anything).
+	mockFs.EXPECT().Create(mock.Anything, "/p", uint32(0), uint32(0), mock.Anything).
 		Return(nil, fuse.EACCES)
 
 	request := &proto.CreateRequest{
@@ -253,7 +253,7 @@ func (s *RpcFileServerTestSuite) TestOpenEmptyRequestIDFails() {
 func (s *RpcFileServerTestSuite) TestOpenDuplicateRequestIDReturnsCachedReply() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Open("/p", uint32(0), mock.Anything).
+	mockFs.EXPECT().Open(mock.Anything, "/p", uint32(0), mock.Anything).
 		Return(vfs.DefaultFile{}, fuse.OK).Once()
 
 	request := &proto.OpenRequest{
@@ -281,7 +281,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushWritesThenFlushesAndReturnsAtt
 
 	mockFile.EXPECT().Write([]byte("hello"), int64(0)).Return(uint32(5), fuse.OK)
 	mockFile.EXPECT().Flush().Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/waf.txt", mock.Anything).Return(&fuse.Attr{Size: 5}, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/waf.txt", mock.Anything).Return(&fuse.Attr{Size: 5}, fuse.OK)
 	mockFile.EXPECT().Release().Return().Maybe()
 
 	// Test.
@@ -307,7 +307,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmptyDataIsPureFlush() {
 	ctx := testAuthedCtx("test-user")
 
 	mockFile.EXPECT().Flush().Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/waf2.txt", mock.Anything).Return(&fuse.Attr{Size: 0}, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/waf2.txt", mock.Anything).Return(&fuse.Attr{Size: 0}, fuse.OK)
 	mockFile.EXPECT().Release().Return().Maybe()
 
 	// Test.
@@ -362,7 +362,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmitsMutationEventOnSuccess() 
 
 	mockFile.EXPECT().Write([]byte("hi"), int64(0)).Return(uint32(2), fuse.OK)
 	mockFile.EXPECT().Flush().Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/emit.txt", mock.Anything).Return(&fuse.Attr{Size: 2}, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/emit.txt", mock.Anything).Return(&fuse.Attr{Size: 2}, fuse.OK).Once()
 	mockFile.EXPECT().Release().Return().Maybe()
 
 	// Test.
@@ -397,7 +397,7 @@ func (s *RpcFileServerTestSuite) TestWriteAfterRenameEmitsForNewPath() {
 
 	mockFile.EXPECT().Write([]byte("hi"), int64(0)).Return(uint32(2), fuse.OK)
 	mockFile.EXPECT().Flush().Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("new.txt", mock.Anything).Return(&fuse.Attr{Size: 2}, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "new.txt", mock.Anything).Return(&fuse.Attr{Size: 2}, fuse.OK).Once()
 	mockFile.EXPECT().Release().Return().Maybe()
 
 	reply, err := s.server.WriteAndFlush(testAuthedCtx("test-user"), &proto.WriteAndFlushRequest{
@@ -425,7 +425,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlush_ReplaySameRequestIDExecutesOn
 
 	mockFile.EXPECT().Write([]byte("hello"), int64(0)).Return(uint32(5), fuse.OK).Once()
 	mockFile.EXPECT().Flush().Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/waf-replay.txt", mock.Anything).Return(&fuse.Attr{Size: 5, Mtime: 1700000000}, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/waf-replay.txt", mock.Anything).Return(&fuse.Attr{Size: 5, Mtime: 1700000000}, fuse.OK).Once()
 	mockFile.EXPECT().Release().Return().Maybe()
 
 	req := &proto.WriteAndFlushRequest{
@@ -457,7 +457,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlush_EmptyRequestIDExecutesEachCal
 	fd := sess.RegisterFile("testVolume", "/waf-noid.txt", mockFile)
 
 	mockFile.EXPECT().Flush().Return(fuse.OK).Times(2)
-	mockFs.EXPECT().GetAttr("/waf-noid.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Times(2)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/waf-noid.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Times(2)
 	mockFile.EXPECT().Release().Return().Maybe()
 
 	req := &proto.WriteAndFlushRequest{
@@ -487,7 +487,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlush_ReplayAfterFdReleaseReturnsCa
 
 	mockFile.EXPECT().Write([]byte("hi"), int64(0)).Return(uint32(2), fuse.OK).Once()
 	mockFile.EXPECT().Flush().Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/waf-released.txt", mock.Anything).Return(&fuse.Attr{Size: 2}, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/waf-released.txt", mock.Anything).Return(&fuse.Attr{Size: 2}, fuse.OK).Once()
 	mockFile.EXPECT().Release().Return().Once() // the ReleaseFile below closes it
 
 	req := &proto.WriteAndFlushRequest{

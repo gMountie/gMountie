@@ -65,7 +65,7 @@ func (r *RpcServerImpl) GetAttr(ctx context.Context, request *proto.GetAttrReque
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.GetAttrReply{Status: st}, nil
 	}
-	attr, st := fs.GetAttr(request.Path, createCaller(request.Caller))
+	attr, st := fs.GetAttr(ctx, request.Path, createCaller(request.Caller))
 	if attr == nil {
 		return &proto.GetAttrReply{
 			Status: fserr.FromErrno(st),
@@ -181,7 +181,7 @@ func (r *RpcServerImpl) Readlink(ctx context.Context, request *proto.ReadlinkReq
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.ReadlinkReply{Status: st}, nil
 	}
-	target, st := fs.Readlink(request.Path, createCaller(request.Caller))
+	target, st := fs.Readlink(ctx, request.Path, createCaller(request.Caller))
 	return &proto.ReadlinkReply{Target: target, Status: fserr.FromErrno(st)}, nil
 }
 
@@ -266,15 +266,15 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 	var st syscall.Errno
 	var sendErr error
 	if rds, ok := fs.(serverio.ReadDirStreamer); ok {
-		st, sendErr = rds.ReadDirStream(req.Path, req.Plus, req.Plus && req.WithXattr, readDirBatchSize, fctx, emit)
+		st, sendErr = rds.ReadDirStream(stream.Context(), req.Path, req.Plus, req.Plus && req.WithXattr, readDirBatchSize, fctx, emit)
 	} else {
 		// No streaming capability: list in one go, send in batches.
 		var all []serverio.DirEntryPlus
 		if rdp, ok := fs.(serverio.ReadDirPlusser); ok && req.Plus {
-			all, st = rdp.ReadDirPlus(req.Path, req.WithXattr, fctx)
+			all, st = rdp.ReadDirPlus(stream.Context(), req.Path, req.WithXattr, fctx)
 		} else {
 			var dirs []fuse.DirEntry
-			dirs, st = fs.OpenDir(req.Path, fctx)
+			dirs, st = fs.OpenDir(stream.Context(), req.Path, fctx)
 			for _, d := range dirs {
 				all = append(all, serverio.DirEntryPlus{Entry: d})
 			}
@@ -308,7 +308,7 @@ func (r *RpcServerImpl) StatFs(ctx context.Context, request *proto.StatFsRequest
 	if err != nil {
 		return nil, err
 	}
-	statfs := fs.StatFs(request.Path)
+	statfs := fs.StatFs(ctx, request.Path)
 	if statfs == nil {
 		return nil, status.Errorf(codes.NotFound, "statfs: filesystem returned no data for path %q", request.Path)
 	}
@@ -359,7 +359,7 @@ func (r *RpcServerImpl) Access(ctx context.Context, request *proto.AccessRequest
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.AccessReply{Status: st}, nil
 	}
-	st := fs.Access(request.Path, request.Mode, createCaller(request.Caller))
+	st := fs.Access(ctx, request.Path, request.Mode, createCaller(request.Caller))
 	return &proto.AccessReply{Status: fserr.FromErrno(st)}, nil
 }
 
@@ -376,7 +376,7 @@ func (r *RpcServerImpl) FsyncPath(ctx context.Context, request *proto.FsyncPathR
 	if !ok {
 		return &proto.FsyncPathReply{Status: proto.FsError_FS_ENOSYS}, nil
 	}
-	st := syncer.FsyncPath(request.Path, request.Datasync, createCaller(request.Caller))
+	st := syncer.FsyncPath(ctx, request.Path, request.Datasync, createCaller(request.Caller))
 	return &proto.FsyncPathReply{Status: fserr.FromErrno(st)}, nil
 }
 
@@ -429,8 +429,8 @@ func (r *RpcServerImpl) SetAttr(ctx context.Context, request *proto.SetAttrReque
 // wire-contract order size→mode→owner→times, stopping at the first non-OK
 // status. mutated reports whether any step succeeded before returning, so a
 // partial failure can still invalidate client caches.
-func applySetAttr(fs vfs.FileSystem, request *proto.SetAttrRequest, fctx *fuse.Caller) (st syscall.Errno, mutated bool) {
-	return applySetAttrTo(pathTarget{fs: fs, path: request.Path, fctx: fctx}, setAttrArgs{
+func applySetAttr(ctx context.Context, fs vfs.FileSystem, request *proto.SetAttrRequest, fctx *fuse.Caller) (st syscall.Errno, mutated bool) {
+	return applySetAttrTo(pathTarget{ctx: ctx, fs: fs, path: request.Path, fctx: fctx}, setAttrArgs{
 		valid: request.Valid, mode: request.Mode, uid: request.Uid, gid: request.Gid,
 		size: request.Size, atime: request.Atime, mtime: request.Mtime,
 	})
@@ -455,18 +455,27 @@ type setAttrTarget interface {
 }
 
 type pathTarget struct {
+	ctx  context.Context
 	fs   vfs.FileSystem
 	path string
 	fctx *fuse.Caller
 }
 
-func (t pathTarget) truncate(size uint64) syscall.Errno { return t.fs.Truncate(t.path, size, t.fctx) }
-func (t pathTarget) chmod(mode uint32) syscall.Errno    { return t.fs.Chmod(t.path, mode, t.fctx) }
-func (t pathTarget) chown(uid, gid uint32) syscall.Errno {
-	return t.fs.Chown(t.path, uid, gid, t.fctx)
+func (t pathTarget) truncate(size uint64) syscall.Errno {
+	return t.fs.Truncate(t.ctx, t.path, size, t.fctx)
 }
-func (t pathTarget) utimens(a, m *time.Time) syscall.Errno { return t.fs.Utimens(t.path, a, m, t.fctx) }
-func (t pathTarget) getAttr() (*fuse.Attr, syscall.Errno)  { return t.fs.GetAttr(t.path, t.fctx) }
+func (t pathTarget) chmod(mode uint32) syscall.Errno {
+	return t.fs.Chmod(t.ctx, t.path, mode, t.fctx)
+}
+func (t pathTarget) chown(uid, gid uint32) syscall.Errno {
+	return t.fs.Chown(t.ctx, t.path, uid, gid, t.fctx)
+}
+func (t pathTarget) utimens(a, m *time.Time) syscall.Errno {
+	return t.fs.Utimens(t.ctx, t.path, a, m, t.fctx)
+}
+func (t pathTarget) getAttr() (*fuse.Attr, syscall.Errno) {
+	return t.fs.GetAttr(t.ctx, t.path, t.fctx)
+}
 
 type fileTarget struct{ f vfs.File }
 
@@ -562,7 +571,7 @@ func (r *RpcServerImpl) GetXAttr(ctx context.Context, request *proto.GetXAttrReq
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.GetXAttrReply{Status: st}, nil
 	}
-	data, st := fs.GetXAttr(request.Path, request.Attribute, createCaller(request.Caller))
+	data, st := fs.GetXAttr(ctx, request.Path, request.Attribute, createCaller(request.Caller))
 	return &proto.GetXAttrReply{Data: data, Status: fserr.FromErrno(st)}, nil
 }
 
@@ -638,7 +647,7 @@ func (r *RpcServerImpl) ListXAttr(ctx context.Context, request *proto.ListXAttrR
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return &proto.ListXAttrReply{Status: st}, nil
 	}
-	attrs, st := fs.ListXAttr(request.Path, createCaller(request.Caller))
+	attrs, st := fs.ListXAttr(ctx, request.Path, createCaller(request.Caller))
 	return &proto.ListXAttrReply{Attributes: attrs, Status: fserr.FromErrno(st)}, nil
 }
 
@@ -667,7 +676,7 @@ func (r *RpcServerImpl) GetAttrIfChanged(ctx context.Context, request *proto.Get
 	if st := arbitrateContention(ctx, r.arbiter, sessionIDFromContext(ctx), request.Volume, request.Path); st != proto.FsError_FS_OK {
 		return nil, status.Error(codes.Unavailable, "delegation recall failed; retry")
 	}
-	attr, st := fs.GetAttr(request.Path, createCaller(request.Caller))
+	attr, st := fs.GetAttr(ctx, request.Path, createCaller(request.Caller))
 	if st != fuse.OK || attr == nil {
 		if st == fuse.ENOENT {
 			return nil, status.Error(codes.NotFound, "path not found")
