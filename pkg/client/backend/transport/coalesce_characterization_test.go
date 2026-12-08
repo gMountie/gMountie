@@ -213,7 +213,7 @@ func (s *CoalesceCharacterizationSuite) TestCharacterization_StickyWriteErrSurfa
 //
 // Gate: we install a zaptest/observer core over log.Log so we can assert the
 // exact Error log entry that Release emits when it consumes the sticky error
-// (backend_grpc.go Release body). Deleting Release's takeWriteErr block removes
+// (file_io.go Release body). Deleting Release's takeWriteErr block removes
 // that log.Log.Error call, which causes Len==0 and fails the Require below.
 func (s *CoalesceCharacterizationSuite) TestCharacterization_ReleaseConsumesAndLogsStickyWriteErr() {
 	// Install a zaptest/observer core over the package logger so we can assert

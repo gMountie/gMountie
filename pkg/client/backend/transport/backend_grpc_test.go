@@ -146,7 +146,7 @@ func (s *BackendClientTestSuite) SetupTest() {
 // (Read/Write/Flush/Release/Fsync). The return type is *walHandle: when
 // cfg.WriteCoalesceBytes > 0 the walHandle owns a WriteCoalescer; when 0 the
 // walHandle has no coalescer and write() passes straight to streamingWrite.
-// This mirrors the production Open/Create path (newFileHandle in backend_grpc.go).
+// This mirrors the production Open/Create path (newFileHandle in handle.go).
 //
 // All fd-level tests receive a *walHandle regardless of coalescing, which:
 //   - allows the characterization tests to call h.takeWriteErr() directly

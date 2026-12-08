@@ -204,23 +204,23 @@ Writeback changes write semantics in ways users must understand:
 
 ### 2.7 Snappy compression (opt-in, default off)
 
-A custom Snappy codec is registered in the server's gRPC encoding registry. It
-is applied **per-call and only on streaming Read and Write RPCs**
-(`grpc.UseCompressor("snappy")` at the two call sites in
-`pkg/client/backend/backend_grpc.go`). Metadata RPCs flow uncompressed.
+A custom Snappy codec (`pkg/common/grpc/snappy`) is registered in the server's
+gRPC encoding registry. When enabled, the client applies it to **every RPC on
+the connection**: `grpc.UseCompressor("snappy")` is a dial-wide default call
+option (`defaultCallOptions` in `pkg/client/grpc/factory.go`).
 
 The current default is `rpc.compression: none` (off). **Why:**
 
-On a fast link, Snappy decompression is the bottleneck before the wire is — the
-CPU cost of compressing/decompressing ~1 MiB frames back-to-back saturates
-before the network does. On a fast link the compression/decompression CPU cost becomes the ceiling before the wire does. For the intended use case (WAN links at 10–100 Mbit where compressible
+On a fast link, Snappy is the bottleneck before the wire is: the CPU cost of
+compressing and decompressing ~1 MiB frames back-to-back saturates before the
+network does. For the intended use case (WAN links at 10–100 Mbit where compressible
 data would see a real benefit), the default should stay safe and the user who
 understands their data's compressibility should opt in with
 `rpc.compression: snappy`.
 
 The codec registration is unconditional on the server side (the server honours
-whatever compressor the client negotiates); the client-side per-call opt-in
-drives whether it engages. Metadata RPCs are unaffected either way.
+whatever compressor the client negotiates); the client's `rpc.compression`
+setting decides whether it engages.
 
 ### 2.8 gRPC keepalive
 
