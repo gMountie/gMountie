@@ -19,9 +19,9 @@ time. The `FileSystemBackend` interface was introduced as the seam for
 exactly this purpose:
 
 ```
-       go-fuse fs.Node*        (pkg/client/backend/node.go)
+       go-fuse fs.Node*        (pkg/client/fuse/gofuse/node.go)
                  ↓
-       io.FileSystemBackend   (interface)
+       backend.FileSystemBackend   (interface)
                  ↓
      ┌────────────────────────┐
      │  cache.cachedBackend   │   ← inserted when cfg.Cache.Enabled = true

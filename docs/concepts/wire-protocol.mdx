@@ -31,7 +31,7 @@ A request that names an unknown volume gets `NotFound` from the server; an unaut
 ## Transport
 
 - **gRPC over HTTP/2** — one TCP connection per client, all streams multiplexed.
-- **Snappy compression (opt-in)** — a custom codec registered on both sides, enabled with `rpc.compression: snappy` (default `none`). It pays off on slow WAN links; on fast links the compressor itself becomes the bottleneck, which is why it's off by default — see [Performance § 2.7](../design/performance.md). Codec lives at `pkg/server/grpc/snappy`.
+- **Snappy compression (opt-in)** — a custom codec registered on both sides, enabled with `rpc.compression: snappy` (default `none`). It pays off on slow WAN links; on fast links the compressor itself becomes the bottleneck, which is why it's off by default — see [Performance § 2.7](../design/performance.md). Codec lives at `pkg/common/grpc/snappy`.
 - **Streaming reads and writes** — `Read` and `Write` are server-streaming and client-streaming respectively, so a single RPC frames many in-flight chunks without per-chunk round-trips. The frame size is server-configurable.
 - **Keepalive** — gRPC HTTP/2 pings flow in both directions to detect dead connections within ~40 s by default. See [Sessions & reconnect](./sessions-and-reconnect.mdx).
 
