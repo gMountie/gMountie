@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # Orchestrate one perf run: substrate probe -> benches over lan+wan ->
-# BMF -> (optional) bencher upload. Designed to run on the self-hosted
-# perf runner. Honours these env vars:
+# BMF -> (optional) bencher upload. Runs on a GitHub-hosted runner
+# (perf.yml). Honours these env vars:
 #
 #   COUNT        go test -bench -count        (default 10)
 #   BENCHTIME    go test -benchtime           (default 10s)
-#   WORKDIR      scratch dir; MUST be on the local PV (default ./perf-out)
+#   WORKDIR      scratch dir (default ./perf-out)
 #   SUBSTRATE_DIR  fio probe dir (default $TMPDIR == bench data dir)
 #   IFACE        interface to shape           (default lo)
-#   EXPECT_GO_VERSION / EXPECT_FIO_VERSION / EXPECT_IPERF3_VERSION /
-#   EXPECT_BENCHER_VERSION  optional pinned versions; mismatch fails the run
 #   BENCHER      "1" to run bencher upload    (default unset = skip)
 #   BENCHER_PROJECT / BENCHER_TESTBED / BENCHER_BRANCH / GIT_HASH
 #   BENCHER_TESTBED_FROM_CPU  prefix; when set, the testbed is
@@ -51,18 +49,11 @@ echo "== assert toolchain present =="
 for bin in go fio iperf3 ping tc ss; do command -v "$bin" >/dev/null || { echo "missing $bin" >&2; exit 1; }; done
 [ "${BENCHER:-}" = "1" ] && { command -v bencher >/dev/null || { echo "missing bencher" >&2; exit 1; }; }
 
-echo "== assert pinned tool versions =="
-# Pins live with the runner image (infra repo) and arrive via EXPECT_* env.
-# When set, a drifted tool fails the run loudly instead of silently moving
-# the substrate floor — the spec's runner-upkeep mitigation, enforced here.
-assert_version() { # $1=label $2=actual $3=expected(optional)
-  echo "$1: $2"
-  if [ -n "${3:-}" ] && [ "$2" != "$3" ]; then echo "  ERROR: expected '$3'" >&2; exit 1; fi
-}
-assert_version go      "$(go version | awk '{print $3}')"                "${EXPECT_GO_VERSION:-}"
-assert_version fio     "$(fio --version)"                                "${EXPECT_FIO_VERSION:-}"
-assert_version iperf3  "$(iperf3 --version | head -1 | awk '{print $2}')" "${EXPECT_IPERF3_VERSION:-}"
-[ "${BENCHER:-}" = "1" ] && assert_version bencher "$(bencher --version | awk '{print $NF}')" "${EXPECT_BENCHER_VERSION:-}"
+echo "== tool versions =="
+echo "go: $(go version | awk '{print $3}')"
+echo "fio: $(fio --version)"
+echo "iperf3: $(iperf3 --version | head -1 | awk '{print $2}')"
+[ "${BENCHER:-}" = "1" ] && echo "bencher: $(bencher --version | awk '{print $NF}')"
 
 echo "== build perfbmf =="
 go build -o "$PERFBMF" ./test/e2e/perf/cmd/perfbmf/

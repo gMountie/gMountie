@@ -862,10 +862,10 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 		b.data.invalidateRange(ch.path.Get(), off, int64(len(data)))
 		// Optimistic attr update instead of eviction. We just wrote n bytes at
 		// off, so we are authoritative on the file's new minimum size: bump the
-		// cached size and stamp the path verified so the GetAttr macOS/FUSE-T
+		// cached size and stamp the path verified so the GetAttr macOS
 		// fires after every write is served from cache, not a WAN round-trip.
 		// Evicting here turned a 1 GB Finder copy into ~28k GetAttr RPCs (Linux
-		// hides it behind the kernel attr cache; FUSE-T does not). Release
+		// hides it behind the kernel attr cache; macOS does not). Release
 		// reconciles with the server's authoritative attrs.
 		b.attr.bumpSize(ch.path.Get(), off+int64(n), int64(n), b.validity.currentEpoch())
 	}

@@ -21,11 +21,22 @@ packages:
   go.gmountie.dev/gmountie/pkg/client/metrics:
     interfaces:
       Recorder: {}
+  # Only the client-side stubs the tests drive; list a new one here when a
+  # test needs it (unused mocks are dead weight on every regen).
   go.gmountie.dev/gmountie/pkg/proto:
     config:
-      all: true
       include-auto-generated: true
+    interfaces:
+      RpcFileClient: {}
+      RpcFile_ReadClient: {}
+      RpcFile_WriteClient: {}
+      RpcFsClient: {}
+      RpcFs_ReadDirClient: {}
+      RpcFs_RecallClient: {}
+      SessionServiceClient: {}
+      SessionService_KeepaliveClient: {}
+      VersionServiceClient: {}
+      VolumeServiceClient: {}
   go.gmountie.dev/gmountie/pkg/server/service:
-    config:
-      recursive: true
-      include-interface-regex: .*(Repository|Service)
+    interfaces:
+      VolumeService: {}

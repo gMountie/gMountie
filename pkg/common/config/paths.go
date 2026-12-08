@@ -16,7 +16,6 @@ const (
 	DefaultConfigDirName        = "gmountie"
 	DefaultServerConfigFileName = "server.yaml"
 	DefaultClientConfigFileName = "client.yaml"
-	DefaultMountDirName         = "gMountie"
 )
 
 // XDGDirs is a snapshot of the XDG base directories.
@@ -63,17 +62,6 @@ func EnsureConfigDir() error {
 func WriteDefaultConfig(configName, content string) error {
 	configPath := GetDefaultConfigPath(configName)
 	return os.WriteFile(configPath, []byte(content), 0600)
-}
-
-// GetDefaultMountPath returns the default mount path
-func GetDefaultMountPath() string {
-	return filepath.Join(XDG().Home, DefaultMountDirName)
-}
-
-// EnsureMountDir creates the mount directory if it doesn't exist
-func EnsureMountDir() error {
-	mountPath := GetDefaultMountPath()
-	return os.MkdirAll(mountPath, 0755)
 }
 
 // ProfilesDirName is the subdirectory under the config dir holding named

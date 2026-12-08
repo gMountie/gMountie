@@ -45,7 +45,7 @@ const (
 	// mirrors the attr TTL and TTL+invalidation are the only freshness signals.
 	DefaultCacheXAttrTTL = 5 * time.Minute
 	// DefaultCacheStatFsTTL is the lifetime for cached StatFs (free-space)
-	// results. macOS/FUSE-T issues a statfs alongside nearly every op (free-
+	// results. macOS issues a statfs alongside nearly every op (free-
 	// space polling) — 26 of the 39 RPCs in a single `ls`. Free space is
 	// advisory (the OS attempts writes and handles ENOSPC at write time, rather
 	// than gating on statfs), so a generous TTL is safe: the only effect of

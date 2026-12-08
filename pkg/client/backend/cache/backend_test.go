@@ -368,7 +368,7 @@ func (s *CachedBackendTestSuite) TestWriteUpdatesAttrAndInvalidatesData() {
 	// Data range invalidated (a later read re-fetches):
 	s.Assert().Nil(s.b.data.get("/f", 0))
 	// Attr is NOT evicted — optimistically kept and stamped verified so the
-	// GetAttr macOS/FUSE-T fires after the write is served from cache, not a RPC.
+	// GetAttr macOS fires after the write is served from cache, not a RPC.
 	a, hit, pos := s.b.attr.get("/f")
 	s.Require().True(hit)
 	s.Require().True(pos)
