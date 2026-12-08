@@ -148,7 +148,7 @@ func asSynthetic(fh backend.FileHandle) *syntheticHandle {
 
 // Layer wraps inner with WAL read-your-own-writes semantics.
 type Layer struct {
-	backend.PassthroughBackend
+	Inner backend.FileSystemBackend
 	mgr   *delegation.Manager
 	coord *Coordinator
 	// open tracks synthetic handles' paths so Rename/Unlink move or detach them.

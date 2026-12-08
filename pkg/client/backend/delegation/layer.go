@@ -12,7 +12,6 @@ import (
 // an LCA delegation root to piggyback on the next RPC. All durability still
 // lives in the transport leaf; this layer only tracks and records.
 type layer struct {
-	backend.PassthroughBackend
 	inner backend.FileSystemBackend
 	mgr   *Manager
 }
@@ -25,7 +24,7 @@ var _ backend.FileSystemBackend = (*layer)(nil)
 // cross-subtree rename down the synchronous path (it cannot be covered by a
 // single delegation). All durability still happens in the transport leaf.
 func NewLayer(inner backend.FileSystemBackend, m *Manager) backend.FileSystemBackend {
-	return &layer{PassthroughBackend: backend.PassthroughBackend{Inner: inner}, inner: inner, mgr: m}
+	return &layer{inner: inner, mgr: m}
 }
 
 func (l *layer) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {

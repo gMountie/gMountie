@@ -156,11 +156,12 @@ type FileHandle interface {
 //     dispatches ops concurrently, including multiple ops on one handle.
 //   - Invalidation flows UP: the transport owns the Subscribe stream; events
 //     propagate outward (transport -> ... -> cache -> node).
-//   - Layering: layers may embed PassthroughBackend and override only the ops
-//     they handle (observers add side-effects; semantic layers like cache and
-//     identity transform specific ops). When this interface gains a method,
-//     TestFileSystemBackendMethodSet fails to force review of every layer —
-//     that is the safety net replacing per-layer full-surface implementation.
+//   - Layering: a semantic layer (cache, identity, WAL, delegation — anything
+//     that transforms ops) implements every method, writing the unchanged
+//     ones as explicit forwards (its forward.go), so a method added here does
+//     not compile until each such layer decides what to do with it. Only
+//     transparent observers embed PassthroughBackend; for them
+//     TestFileSystemBackendMethodSet is the review prompt.
 //
 // renameat2(2) flags accepted by FileSystemBackend.Rename (Linux values).
 const (
