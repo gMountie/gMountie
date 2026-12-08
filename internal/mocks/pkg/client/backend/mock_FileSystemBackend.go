@@ -971,6 +971,80 @@ func (_c *MockFileSystemBackend_GetXAttr_Call) RunAndReturn(run func(ctx context
 	return _c
 }
 
+// Link provides a mock function for the type MockFileSystemBackend
+func (_mock *MockFileSystemBackend) Link(ctx context.Context, oldPath string, newPath string) (*backend.Attr, proto.FsError) {
+	ret := _mock.Called(ctx, oldPath, newPath)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Link")
+	}
+
+	var r0 *backend.Attr
+	var r1 proto.FsError
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string) (*backend.Attr, proto.FsError)); ok {
+		return returnFunc(ctx, oldPath, newPath)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string) *backend.Attr); ok {
+		r0 = returnFunc(ctx, oldPath, newPath)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*backend.Attr)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string) proto.FsError); ok {
+		r1 = returnFunc(ctx, oldPath, newPath)
+	} else {
+		r1 = ret.Get(1).(proto.FsError)
+	}
+	return r0, r1
+}
+
+// MockFileSystemBackend_Link_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Link'
+type MockFileSystemBackend_Link_Call struct {
+	*mock.Call
+}
+
+// Link is a helper method to define mock.On call
+//   - ctx context.Context
+//   - oldPath string
+//   - newPath string
+func (_e *MockFileSystemBackend_Expecter) Link(ctx interface{}, oldPath interface{}, newPath interface{}) *MockFileSystemBackend_Link_Call {
+	return &MockFileSystemBackend_Link_Call{Call: _e.mock.On("Link", ctx, oldPath, newPath)}
+}
+
+func (_c *MockFileSystemBackend_Link_Call) Run(run func(ctx context.Context, oldPath string, newPath string)) *MockFileSystemBackend_Link_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystemBackend_Link_Call) Return(attr *backend.Attr, fsError proto.FsError) *MockFileSystemBackend_Link_Call {
+	_c.Call.Return(attr, fsError)
+	return _c
+}
+
+func (_c *MockFileSystemBackend_Link_Call) RunAndReturn(run func(ctx context.Context, oldPath string, newPath string) (*backend.Attr, proto.FsError)) *MockFileSystemBackend_Link_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListDir provides a mock function for the type MockFileSystemBackend
 func (_mock *MockFileSystemBackend) ListDir(ctx context.Context, path string) ([]backend.DirEntryPlus, proto.FsError) {
 	ret := _mock.Called(ctx, path)

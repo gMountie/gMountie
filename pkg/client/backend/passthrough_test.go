@@ -69,6 +69,7 @@ var wantMethods = []string{
 	"GetAttrIfChanged",
 	"GetLk",
 	"GetXAttr",
+	"Link",
 	"ListDir",
 	"ListXAttr",
 	"Lookup",

@@ -368,6 +368,24 @@ message SymlinkReply {
   DelegationGrant grant = 3;
 }
 
+// LinkRequest creates a hard link: new_path becomes another name of the file
+// at old_path (link(2)). Directories can't be linked.
+message LinkRequest {
+  string volume = 1;
+  Caller caller = 2;
+  string old_path = 3;    // the existing file
+  string new_path = 4;    // the new name; must not exist
+  string request_id = 5;
+  string session_id = 6;
+  DelegationRequest delegation = 7;
+}
+
+message LinkReply {
+  FsError status     = 1;
+  Attr  attributes = 2;  // the file's attrs after the link (nlink raised); fills EntryOut
+  DelegationGrant grant = 3;
+}
+
 message GetXAttrRequest {
   string volume = 1;
   Caller caller = 2;
@@ -511,6 +529,7 @@ service RpcFs {
   rpc Readlink (ReadlinkRequest) returns (ReadlinkReply);
   rpc FsyncPath (FsyncPathRequest) returns (FsyncPathReply);
   rpc Symlink (SymlinkRequest) returns (SymlinkReply);
+  rpc Link (LinkRequest) returns (LinkReply);
   rpc GetXAttr (GetXAttrRequest) returns (GetXAttrReply);
   rpc SetXAttr (SetXAttrRequest) returns (SetXAttrReply);
   rpc RemoveXAttr (RemoveXAttrRequest) returns (RemoveXAttrReply);

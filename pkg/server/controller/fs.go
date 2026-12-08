@@ -220,6 +220,41 @@ func (r *RpcServerImpl) Symlink(ctx context.Context, request *proto.SymlinkReque
 	})
 }
 
+// Link creates a hard link (link(2)): new_path becomes another name of the
+// file at old_path. Both names are arbitrated — the link changes the existing
+// file (its link count) and adds a name to new_path's parent.
+func (r *RpcServerImpl) Link(ctx context.Context, request *proto.LinkRequest) (*proto.LinkReply, error) {
+	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
+	if err != nil {
+		return nil, err
+	}
+	fs, id, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
+	if err != nil {
+		return nil, err
+	}
+	return withIdempotency(sess, request.RequestId, func() (*proto.LinkReply, error) {
+		for _, p := range []string{request.OldPath, request.NewPath} {
+			if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, p); st != proto.FsError_FS_OK {
+				return &proto.LinkReply{Status: st}, nil
+			}
+		}
+		res := r.applyPathOp(ctx, fs, &id, request.Volume, PathOp{
+			Kind:    opLink,
+			OldName: request.OldPath,
+			NewName: request.NewPath,
+			Caller:  request.Caller,
+		})
+		if res.Status != fuse.OK {
+			return &proto.LinkReply{Status: applyOpProtoStatus(res.Status)}, nil //nolint:nilerr // the status (a syscall.Errno) goes in the reply
+		}
+		return &proto.LinkReply{
+			Status:     proto.FsError_FS_OK,
+			Attributes: res.Attr,
+			Grant:      grantFor(ctx, r.arbiter, request.SessionId, request.Volume, request.Delegation),
+		}, nil
+	})
+}
+
 // readDirBatchSize bounds a single ReadDirBatch message. 512 entries keeps a
 // worst-case batch (long names + full attrs) comfortably under the default
 // 4 MiB gRPC message limit while large directories still need few messages.

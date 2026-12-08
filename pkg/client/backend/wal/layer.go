@@ -700,8 +700,9 @@ func (l *Layer) settle(ctx context.Context, path string) proto.FsError {
 // multiLinked reports whether path names a pre-existing server file with more
 // than one hard link. Its pending state would be keyed by this one name, so a
 // read through another name would miss it (#267): mutations of such files are
-// never deferred. Overlay-created files have a single name (the client cannot
-// create hard links), and directories' link counts don't name other paths.
+// never deferred. Overlay-created files have a single name (Link flushes the
+// overlay before linking, so a linked file is always a server file), and
+// directories' link counts don't name other paths.
 func (l *Layer) multiLinked(ctx context.Context, path string) bool {
 	if !l.mgr.IsDelegated(path) {
 		return false // not deferrable anyway: skip the stat
@@ -1160,6 +1161,18 @@ func (l *Layer) changesOwner(ctx context.Context, path string, in backend.SetAtt
 	}
 	return (in.Valid&backend.FATTR_UID != 0 && in.Uid != cur.Uid) ||
 		(in.Valid&backend.FATTR_GID != 0 && in.Gid != cur.Gid)
+}
+
+// Link is never deferred: deferred state is keyed by path, and a hard link
+// gives a file a second name. Everything pending is flushed first (the file,
+// or newPath's parent, may exist only in the overlay so far), then the link
+// goes to the server. Afterwards the file has more than one link on the
+// server, so multiLinked writes its later mutations through as well.
+func (l *Layer) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
+		return nil, st
+	}
+	return l.Inner.Link(ctx, oldPath, newPath)
 }
 
 // Symlink records a pending symlink create for delegated paths. Falls back to

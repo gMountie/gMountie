@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/gob"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -105,9 +106,22 @@ func (c *attrCache) putPositive(path string, attr *backend.Attr) {
 	c.putPositiveAt(path, attr, 0)
 }
 
+// attrCacheable reports whether attr may be cached under one path. A
+// non-directory with more than one hard link is not: the cache is keyed by
+// path, and a change through another of its names (a write, an unlink, a
+// chmod) would leave this name's entry stale. Such files are always asked
+// fresh — like the WAL layer writes them through (multiLinked).
+func attrCacheable(attr *backend.Attr) bool {
+	return attr.Mode&syscall.S_IFMT == syscall.S_IFDIR || attr.Nlink <= 1
+}
+
 // putPositiveAt caches a successful Stat result stamped with trust epoch.
 func (c *attrCache) putPositiveAt(path string, attr *backend.Attr, epoch uint64) {
 	if attr == nil {
+		return
+	}
+	if !attrCacheable(attr) {
+		c.invalidate(path)
 		return
 	}
 	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch)
@@ -151,6 +165,10 @@ func (c *attrCache) putNegativeReply(path string, epoch uint64, untouched bool) 
 // tok was captured (the result may predate that invalidation).
 func (c *attrCache) putPositiveIf(path string, attr *backend.Attr, epoch uint64, tok genToken) {
 	if attr == nil {
+		return
+	}
+	if !attrCacheable(attr) {
+		c.invalidate(path)
 		return
 	}
 	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch)
@@ -343,6 +361,9 @@ func newAttrCacheWithPersist(acct *accountant, attrTTL, negativeTTL time.Duratio
 		// evicted from memory and reloaded within the same epoch). A previous
 		// mount's epochs never match (random per-mount base), so its entries
 		// revalidate once.
+		if !pa.Negative && pa.Attr != nil && !attrCacheable(pa.Attr) {
+			return nil, 0, false // written before multiply-linked files went uncached
+		}
 		ae := newAttrEntry(pa.Attr, pa.Negative, time.Unix(0, pa.ExpiresAt), pa.Epoch)
 		return ae, attrEntrySize(key, ae), true
 	}

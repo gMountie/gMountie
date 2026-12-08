@@ -29,6 +29,7 @@ const (
 	RpcFs_Readlink_FullMethodName           = "/gmountie.RpcFs/Readlink"
 	RpcFs_FsyncPath_FullMethodName          = "/gmountie.RpcFs/FsyncPath"
 	RpcFs_Symlink_FullMethodName            = "/gmountie.RpcFs/Symlink"
+	RpcFs_Link_FullMethodName               = "/gmountie.RpcFs/Link"
 	RpcFs_GetXAttr_FullMethodName           = "/gmountie.RpcFs/GetXAttr"
 	RpcFs_SetXAttr_FullMethodName           = "/gmountie.RpcFs/SetXAttr"
 	RpcFs_RemoveXAttr_FullMethodName        = "/gmountie.RpcFs/RemoveXAttr"
@@ -61,6 +62,7 @@ type RpcFsClient interface {
 	Readlink(ctx context.Context, in *ReadlinkRequest, opts ...grpc.CallOption) (*ReadlinkReply, error)
 	FsyncPath(ctx context.Context, in *FsyncPathRequest, opts ...grpc.CallOption) (*FsyncPathReply, error)
 	Symlink(ctx context.Context, in *SymlinkRequest, opts ...grpc.CallOption) (*SymlinkReply, error)
+	Link(ctx context.Context, in *LinkRequest, opts ...grpc.CallOption) (*LinkReply, error)
 	GetXAttr(ctx context.Context, in *GetXAttrRequest, opts ...grpc.CallOption) (*GetXAttrReply, error)
 	SetXAttr(ctx context.Context, in *SetXAttrRequest, opts ...grpc.CallOption) (*SetXAttrReply, error)
 	RemoveXAttr(ctx context.Context, in *RemoveXAttrRequest, opts ...grpc.CallOption) (*RemoveXAttrReply, error)
@@ -186,6 +188,16 @@ func (c *rpcFsClient) Symlink(ctx context.Context, in *SymlinkRequest, opts ...g
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SymlinkReply)
 	err := c.cc.Invoke(ctx, RpcFs_Symlink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rpcFsClient) Link(ctx context.Context, in *LinkRequest, opts ...grpc.CallOption) (*LinkReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LinkReply)
+	err := c.cc.Invoke(ctx, RpcFs_Link_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +357,7 @@ type RpcFsServer interface {
 	Readlink(context.Context, *ReadlinkRequest) (*ReadlinkReply, error)
 	FsyncPath(context.Context, *FsyncPathRequest) (*FsyncPathReply, error)
 	Symlink(context.Context, *SymlinkRequest) (*SymlinkReply, error)
+	Link(context.Context, *LinkRequest) (*LinkReply, error)
 	GetXAttr(context.Context, *GetXAttrRequest) (*GetXAttrReply, error)
 	SetXAttr(context.Context, *SetXAttrRequest) (*SetXAttrReply, error)
 	RemoveXAttr(context.Context, *RemoveXAttrRequest) (*RemoveXAttrReply, error)
@@ -405,6 +418,9 @@ func (UnimplementedRpcFsServer) FsyncPath(context.Context, *FsyncPathRequest) (*
 }
 func (UnimplementedRpcFsServer) Symlink(context.Context, *SymlinkRequest) (*SymlinkReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Symlink not implemented")
+}
+func (UnimplementedRpcFsServer) Link(context.Context, *LinkRequest) (*LinkReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Link not implemented")
 }
 func (UnimplementedRpcFsServer) GetXAttr(context.Context, *GetXAttrRequest) (*GetXAttrReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetXAttr not implemented")
@@ -640,6 +656,24 @@ func _RpcFs_Symlink_Handler(srv interface{}, ctx context.Context, dec func(inter
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RpcFs_Link_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RpcFsServer).Link(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RpcFs_Link_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RpcFsServer).Link(ctx, req.(*LinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RpcFs_GetXAttr_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetXAttrRequest)
 	if err := dec(in); err != nil {
@@ -848,6 +882,10 @@ var RpcFs_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Symlink",
 			Handler:    _RpcFs_Symlink_Handler,
+		},
+		{
+			MethodName: "Link",
+			Handler:    _RpcFs_Link_Handler,
 		},
 		{
 			MethodName: "GetXAttr",

@@ -45,6 +45,7 @@ const (
 	opUnlink
 	opSymlink
 	opRename
+	opLink
 	opSetXAttr
 	opRemoveXAttr
 )
@@ -60,15 +61,16 @@ const (
 //	UnlinkRequest    → Kind=opUnlink,      Path=path
 //	SymlinkRequest   → Kind=opSymlink,     Path=link_path, Target=target
 //	RenameRequest    → Kind=opRename,      OldName=old_name, NewName=new_name
+//	LinkRequest      → Kind=opLink,        OldName=old_path, NewName=new_path
 //	SetXAttrRequest  → Kind=opSetXAttr,    Path=path, XAttr=attribute, XData=data, XFlags=flags
 //	RemoveXAttrRequest → Kind=opRemoveXAttr, Path=path, XAttr=attribute
 type PathOp struct {
 	Kind pathOpKind
 
-	// Rename uses OldName/NewName; all others use Path.
+	// Rename and Link use OldName/NewName; all others use Path.
 	Path    string
-	OldName string // rename only
-	NewName string // rename only
+	OldName string // rename, link
+	NewName string // rename, link
 	Flags   uint32 // rename only: renameat2 flags (RENAME_NOREPLACE / RENAME_EXCHANGE)
 
 	Mode   uint32 // Mkdir
@@ -127,6 +129,15 @@ func (r *RpcServerImpl) applyPathOp(
 		return PathOpResult{
 			Status: fuse.OK,
 			Attr:   r.statAttrsAndEmit(ctx, fs, volume, op.Path, id, fctx),
+		}
+
+	case opLink:
+		if s := fs.Link(ctx, op.OldName, op.NewName, fctx); s != fuse.OK {
+			return PathOpResult{Status: s}
+		}
+		return PathOpResult{
+			Status: fuse.OK,
+			Attr:   r.linkAttrsAndEmit(ctx, fs, volume, op.OldName, op.NewName, id, fctx),
 		}
 
 	case opRmdir:

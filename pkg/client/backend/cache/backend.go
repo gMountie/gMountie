@@ -715,6 +715,34 @@ func (b *cachedBackend) Access(ctx context.Context, p string, mode uint32) proto
 // path. The reply attrs prime the attr cache (like Create) so the kernel's
 // immediate Lookup on the new link is a cache hit; nil attrs (server stat
 // failed) leave the entry invalidated so the next Stat refetches.
+// Link adds newPath to its parent's listing and caches the reply attrs under
+// both names: they are one file, whose link count and ctime just changed.
+// Parent nlink is unchanged (no subdirectory added).
+func (b *cachedBackend) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	epoch := b.validity.currentEpoch()
+	oldTok := b.attr.token(oldPath)
+	tok := b.attr.token(newPath)
+	parent := backend.ParentPath(newPath)
+	ptok := b.dir.editToken(parent)
+	a, st := b.Inner.Link(ctx, oldPath, newPath)
+	if st != proto.FsError_FS_OK {
+		b.dir.invalidate(parent) // the op may have run server-side (see mutationFailed)
+		b.attr.invalidate(oldPath)
+		return nil, st
+	}
+	untouched := b.attr.current(newPath, tok)
+	oldUntouched := b.attr.current(oldPath, oldTok)
+	b.addToParent(parent, ptok, backend.BaseName(newPath), a, untouched)
+	b.attr.bumpParentEntryAdded(parent)
+	for _, p := range []string{oldPath, newPath} {
+		b.attr.invalidate(p)
+		b.access.invalidate(p)
+	}
+	b.attr.putReply(newPath, a, epoch, untouched)
+	b.attr.putReply(oldPath, a, epoch, oldUntouched)
+	return a, proto.FsError_FS_OK
+}
+
 func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*backend.Attr, proto.FsError) {
 	epoch := b.validity.currentEpoch()
 	tok := b.attr.token(linkPath)

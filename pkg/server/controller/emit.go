@@ -109,6 +109,19 @@ func (r *RpcServerImpl) statAttrsAndEmit(ctx context.Context, fs vfs.FileSystem,
 	return nil
 }
 
+// linkAttrsAndEmit is statAttrsAndEmit for a new hard link: a mutation event
+// for BOTH names — the new one appeared in its parent, and the old one's link
+// count and ctime changed. The reply attrs come from the new name's stat.
+func (r *RpcServerImpl) linkAttrsAndEmit(ctx context.Context, fs vfs.FileSystem, volume, oldName, newName string, id *service.Identity, fctx *fuse.Caller) *proto.Attr {
+	pa := r.statAttrsAndEmit(ctx, fs, volume, newName, id, fctx)
+	attr, gst := fs.GetAttr(ctx, oldName, fctx)
+	if gst != fuse.OK {
+		attr = nil // version 0: clients revalidate
+	}
+	r.emitMutatedAttr(ctx, volume, oldName, attr)
+	return pa
+}
+
 // renameEmit runs op and, when it returns fuse.OK, re-points open fds under
 // oldName (their later fd-op events and arbitration must name the new path)
 // and emits the rename event for oldName→newName with the new path's fresh

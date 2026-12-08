@@ -262,6 +262,10 @@ type FileSystemBackend interface {
 	// resolve time, not at create time. Returns the new link's attrs like
 	// Mkdir (nil with FS_OK when the server's trailing stat failed).
 	Symlink(ctx context.Context, target, linkPath string) (*Attr, proto.FsError)
+	// Link creates newPath as a hard link to the file at oldPath and returns
+	// the file's attrs after the link (link count raised; nil with FS_OK when
+	// the server's trailing stat failed). Directories can't be linked.
+	Link(ctx context.Context, oldPath, newPath string) (*Attr, proto.FsError)
 	// SetAttr applies the fields named by in.Valid in one RPC and returns the
 	// resulting attrs (no trailing Stat needed). The server applies
 	// size→mode→owner→times and stops at the first failure, so a non-OK
