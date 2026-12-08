@@ -145,8 +145,8 @@ func (s *DelegationHandlerSuite) TestForeignMkdirRecallsHolder() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Mkdir("d/sub", uint32(0), mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("d/sub", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().Mkdir(mock.Anything, "d/sub", uint32(0), mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "d/sub", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	_, err := s.srv.Mkdir(s.ctxFor(s.sidB), &proto.MkdirRequest{
 		Volume:    s.vol,
@@ -167,8 +167,8 @@ func (s *DelegationHandlerSuite) TestPiggybackedRequestReturnsGrant() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Mkdir("proj/x", uint32(0), mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("proj/x", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().Mkdir(mock.Anything, "proj/x", uint32(0), mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "proj/x", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	reply, err := s.srv.Mkdir(s.ctxFor(s.sidA), &proto.MkdirRequest{
 		Volume:     s.vol,
@@ -195,7 +195,7 @@ func (s *DelegationHandlerSuite) TestGetAttrRecallsForeignDelegation() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().GetAttr("proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
 
 	reply, err := s.srv.GetAttr(s.ctxForSession(s.sidB), &proto.GetAttrRequest{
 		Volume: s.vol,
@@ -216,7 +216,7 @@ func (s *DelegationHandlerSuite) TestGetAttrSelfAccessDoesNotRecall() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, s.vol, mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().GetAttr("proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
 
 	reply, err := s.srv.GetAttr(s.ctxForSession(s.sidA), &proto.GetAttrRequest{
 		Volume: s.vol,
@@ -314,9 +314,9 @@ func (s *DelegationHandlerSuite) TestCrossVolumeContentionDoesNotRecall() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "vol2", mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().GetAttr("proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
-	mockFs.EXPECT().Mkdir("proj/sub", uint32(0), mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("proj/sub", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().GetAttr(mock.Anything, "proj/f.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Once()
+	mockFs.EXPECT().Mkdir(mock.Anything, "proj/sub", uint32(0), mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "proj/sub", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	// Read on the other volume: no recall, no EAGAIN.
 	getReply, err := s.srv.GetAttr(s.ctxForSession(s.sidB), &proto.GetAttrRequest{

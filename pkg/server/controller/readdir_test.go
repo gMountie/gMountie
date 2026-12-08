@@ -152,7 +152,7 @@ func (s *RpcServerTestSuite) TestReadDirPlusFallbackWithoutCapability() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).
 		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().OpenDir("/", mock.Anything).
+	mockFs.EXPECT().OpenDir(mock.Anything, "/", mock.Anything).
 		Return([]fuse.DirEntry{{Name: "a.txt", Mode: fuse.S_IFREG}}, fuse.OK)
 	stream := &stubReadDirStream{ctx: context.Background()}
 

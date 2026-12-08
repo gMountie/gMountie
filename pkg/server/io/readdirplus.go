@@ -1,6 +1,7 @@
 package io
 
 import (
+	"context"
 	"io"
 	"os"
 	"syscall"
@@ -35,7 +36,7 @@ type DirEntryPlus struct {
 // to it directly; callers type-assert and fall back to OpenDir + nil attrs
 // when the filesystem does not implement it.
 type ReadDirPlusser interface {
-	ReadDirPlus(name string, withXattr bool, context *fuse.Caller) ([]DirEntryPlus, syscall.Errno)
+	ReadDirPlus(ctx context.Context, name string, withXattr bool, caller *fuse.Caller) ([]DirEntryPlus, syscall.Errno)
 }
 
 // ReadDirStreamer lists a directory in chunks of at most batch entries, handing
@@ -45,7 +46,7 @@ type ReadDirPlusser interface {
 // failure to open or read the directory; emit's error (the client went away)
 // is returned as err and stops the listing.
 type ReadDirStreamer interface {
-	ReadDirStream(name string, plus, withXattr bool, batch int, context *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error)
+	ReadDirStream(ctx context.Context, name string, plus, withXattr bool, batch int, caller *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error)
 }
 
 // ReadDirPlus lists a directory beneath the volume root and stats every
@@ -65,9 +66,9 @@ type ReadDirStreamer interface {
 // listXattrAt; on success XattrListed is set so the client need not issue a
 // separate ListXAttr RPC. A per-entry listxattr failure (entry vanished,
 // ENOTSUP) leaves XattrListed=false — the client falls back gracefully.
-func (c *ConfinedLoopbackFileSystem) ReadDirPlus(name string, withXattr bool, ctx *fuse.Caller) ([]DirEntryPlus, syscall.Errno) {
+func (c *ConfinedLoopbackFileSystem) ReadDirPlus(ctx context.Context, name string, withXattr bool, caller *fuse.Caller) ([]DirEntryPlus, syscall.Errno) {
 	var out []DirEntryPlus
-	st, _ := c.ReadDirStream(name, true, withXattr, 4096, ctx, func(chunk []DirEntryPlus) error {
+	st, _ := c.ReadDirStream(ctx, name, true, withXattr, 4096, caller, func(chunk []DirEntryPlus) error {
 		out = append(out, chunk...)
 		return nil
 	})
@@ -83,7 +84,7 @@ func (c *ConfinedLoopbackFileSystem) ReadDirPlus(name string, withXattr bool, ct
 // ReadDirStream implements ReadDirStreamer; see ReadDirPlus for the
 // confinement and per-entry stat reasoning (the directory fd anchors every
 // fstatat).
-func (c *ConfinedLoopbackFileSystem) ReadDirStream(name string, plus, withXattr bool, batch int, _ *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error) {
+func (c *ConfinedLoopbackFileSystem) ReadDirStream(ctx context.Context, name string, plus, withXattr bool, batch int, _ *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error) {
 	f, st := c.openConfinedDirFile(name)
 	if st != fuse.OK {
 		return st, nil
@@ -94,6 +95,13 @@ func (c *ConfinedLoopbackFileSystem) ReadDirStream(name string, plus, withXattr 
 		batch = 512
 	}
 	for {
+		// A listing is the one place a path op waits between steps, so a
+		// cancelled request (the client went away) stops here. It is reported
+		// like a failed emit — as the stream's error, never as an in-band
+		// status that could be cached.
+		if err := ctx.Err(); err != nil {
+			return fuse.OK, err
+		}
 		entries, rerr := f.ReadDir(batch)
 		if len(entries) > 0 {
 			out := make([]DirEntryPlus, 0, len(entries))

@@ -129,7 +129,7 @@ func (s *StreamingWriteSuite) registerWriter() (uint64, *recordingWriter) {
 	mockFs := new(vfsmock.MockFileSystem)
 	mockFile := new(vfsmock.MockFile)
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Maybe()
-	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 	writer := &recordingWriter{status: fuse.OK}
 	mockFile.EXPECT().
 		Write(mock.Anything, mock.AnythingOfType("int64")).
@@ -366,7 +366,7 @@ func (s *StreamingWriteSuite) TestWrite_WithSubscriber_EmitsVersionFromStat() {
 	mockFile := new(vfsmock.MockFile)
 	attr := &fuse.Attr{Ino: 9, Size: 7, Mtime: 1700000000}
 	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Once()
-	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(attr, fuse.OK).Once()
 	writer := &recordingWriter{status: fuse.OK}
 	mockFile.EXPECT().
 		Write(mock.Anything, mock.AnythingOfType("int64")).

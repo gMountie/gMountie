@@ -56,7 +56,7 @@ func (s *RpcServerTestSuite) TestGetAttr() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := context.Background()
-	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK)
 
 	// Test.
 	request := &proto.GetAttrRequest{Volume: "testVolume", Path: "/test/path", Caller: CreateCaller(0, 0, 0)}
@@ -73,8 +73,8 @@ func (s *RpcServerTestSuite) TestMkdir() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Mkdir("/test/path", uint32(0), mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().Mkdir(mock.Anything, "/test/path", uint32(0), mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	// Test.
 	request := &proto.MkdirRequest{
@@ -96,7 +96,7 @@ func (s *RpcServerTestSuite) TestRmdir() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Rmdir("/test/path", mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().Rmdir(mock.Anything, "/test/path", mock.Anything).Return(fuse.OK)
 
 	// Test.
 	request := &proto.RmdirRequest{
@@ -118,8 +118,8 @@ func (s *RpcServerTestSuite) TestRename() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Rename("/old/path", "/new/path", mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/new/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().Rename(mock.Anything, "/old/path", "/new/path", mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/new/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	// Test.
 	request := &proto.RenameRequest{
@@ -142,9 +142,9 @@ func (s *RpcServerTestSuite) TestRename() {
 func (s *RpcServerTestSuite) TestRenameRepointsOpenFds() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Rename("d", "e", mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().Rename("e/f", "g", mock.Anything).Return(fuse.EACCES).Once()
-	mockFs.EXPECT().GetAttr(mock.Anything, mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().Rename(mock.Anything, "d", "e", mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().Rename(mock.Anything, "e/f", "g", mock.Anything).Return(fuse.EACCES).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, mock.Anything, mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 	sess, err := s.sessionMgr.Get(s.sessionID)
 	s.Require().NoError(err)
 	fd := sess.RegisterFile("testVolume", "d/f", vfs.DefaultFile{})
@@ -172,7 +172,7 @@ func (s *RpcServerTestSuite) TestStatFs() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := context.Background()
-	mockFs.EXPECT().StatFs("/test/path").Return(&fuse.StatfsOut{})
+	mockFs.EXPECT().StatFs(mock.Anything, "/test/path").Return(&fuse.StatfsOut{})
 
 	// Test.
 	request := &proto.StatFsRequest{Volume: "testVolume", Path: "/test/path"}
@@ -188,7 +188,7 @@ func (s *RpcServerTestSuite) TestStatFs_NilReplyReturnsError() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := context.Background()
-	mockFs.EXPECT().StatFs("/test/path").Return(nil)
+	mockFs.EXPECT().StatFs(mock.Anything, "/test/path").Return(nil)
 
 	// Test.
 	request := &proto.StatFsRequest{Volume: "testVolume", Path: "/test/path"}
@@ -205,7 +205,7 @@ func (s *RpcServerTestSuite) TestUnlink() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := testAuthedCtx("test-user")
-	mockFs.EXPECT().Unlink("/test/path", mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().Unlink(mock.Anything, "/test/path", mock.Anything).Return(fuse.OK)
 
 	// Test.
 	request := &proto.UnlinkRequest{
@@ -227,7 +227,7 @@ func (s *RpcServerTestSuite) TestAccess() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := context.Background()
-	mockFs.EXPECT().Access("/test/path", uint32(0), mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().Access(mock.Anything, "/test/path", uint32(0), mock.Anything).Return(fuse.OK)
 
 	// Test.
 	request := &proto.AccessRequest{Volume: "testVolume", Path: "/test/path", Mode: 0, Caller: CreateCaller(0, 0, 0)}
@@ -254,7 +254,7 @@ func (s *RpcServerTestSuite) TestGetAttrBindsRequestIdentity() {
 			gotCaller = c
 		}).
 		Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().GetAttr("/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK)
 
 	request := &proto.GetAttrRequest{Volume: "testVolume", Path: "/test/path", Caller: caller}
 	_, err := s.server.GetAttr(context.Background(), request)
@@ -274,7 +274,7 @@ func (s *RpcServerTestSuite) TestGetXAttr() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := context.Background()
-	mockFs.EXPECT().GetXAttr("/test/path", "attribute", mock.Anything).Return([]byte("data"), fuse.OK)
+	mockFs.EXPECT().GetXAttr(mock.Anything, "/test/path", "attribute", mock.Anything).Return([]byte("data"), fuse.OK)
 
 	// Test.
 	request := &proto.GetXAttrRequest{Volume: "testVolume", Path: "/test/path", Attribute: "attribute", Caller: CreateCaller(0, 0, 0)}
@@ -306,8 +306,8 @@ func (s *RpcServerTestSuite) TestMkdirEmptyRequestIDFails() {
 func (s *RpcServerTestSuite) TestMkdirDuplicateRequestIDReturnsCachedReply() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Mkdir("/p", uint32(0), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/p", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().Mkdir(mock.Anything, "/p", uint32(0), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/p", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	request := &proto.MkdirRequest{
 		Volume: "testVolume", Path: "/p", Mode: 0,
@@ -342,7 +342,7 @@ func (s *RpcServerTestSuite) TestUnlinkEmitsDeletedEvent() {
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Unlink("/test/path", mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().Unlink(mock.Anything, "/test/path", mock.Anything).Return(fuse.OK)
 
 	// Act.
 	request := &proto.UnlinkRequest{
@@ -378,7 +378,7 @@ func (s *RpcServerTestSuite) TestGetAttrIfChanged_NotModified() {
 		Ino: 123, Size: 1024, Mode: 0644, Nlink: 1,
 		Owner: fuse.Owner{Uid: 0, Gid: 0},
 	}
-	mockFs.EXPECT().GetAttr("/existing.bin", mock.Anything).Return(attr, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/existing.bin", mock.Anything).Return(attr, fuse.OK)
 
 	// First call GetAttr to learn the version.
 	getAttrReq := &proto.GetAttrRequest{
@@ -394,7 +394,7 @@ func (s *RpcServerTestSuite) TestGetAttrIfChanged_NotModified() {
 
 	// Now call GetAttrIfChanged with that known version.
 	// We need another mock for the second GetAttr call in GetAttrIfChanged.
-	mockFs.EXPECT().GetAttr("/existing.bin", mock.Anything).Return(attr, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/existing.bin", mock.Anything).Return(attr, fuse.OK)
 
 	request := &proto.GetAttrIfChangedRequest{
 		Volume:       "testVolume",
@@ -417,7 +417,7 @@ func (s *RpcServerTestSuite) TestGetAttrIfChanged_Changed() {
 		Ino: 456, Size: 2048, Mode: 0644, Nlink: 1,
 		Owner: fuse.Owner{Uid: 0, Gid: 0},
 	}
-	mockFs.EXPECT().GetAttr("/existing.bin", mock.Anything).Return(attr, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/existing.bin", mock.Anything).Return(attr, fuse.OK)
 
 	// Call with a version that does not match the current version.
 	request := &proto.GetAttrIfChangedRequest{
@@ -439,7 +439,7 @@ func (s *RpcServerTestSuite) TestGetAttrIfChanged_ENOENT() {
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	ctx := context.Background()
 
-	mockFs.EXPECT().GetAttr("/no-such.bin", mock.Anything).Return((*fuse.Attr)(nil), fuse.ENOENT)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/no-such.bin", mock.Anything).Return((*fuse.Attr)(nil), fuse.ENOENT)
 
 	// Call with a non-existent path.
 	request := &proto.GetAttrIfChangedRequest{
@@ -468,7 +468,7 @@ func (s *RpcServerTestSuite) TestGetAttrIfChanged_PassesWireCaller() {
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", CallerFromProto(wireCaller)).Return(mockFs, service.Identity{}, nil).Once()
 
 	attr := &fuse.Attr{Ino: 1, Size: 1, Mode: 0o644, Nlink: 1}
-	mockFs.EXPECT().GetAttr("/x.bin", mock.Anything).Return(attr, fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/x.bin", mock.Anything).Return(attr, fuse.OK)
 
 	_, err := s.server.GetAttrIfChanged(context.Background(), &proto.GetAttrIfChangedRequest{
 		Volume:       "testVolume",
@@ -486,8 +486,8 @@ func (s *RpcServerTestSuite) TestSetAttr_SizeOnly() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 7, Size: 128, Mode: 0o644, Nlink: 1, Mtime: 1700000000}
-	mockFs.EXPECT().Truncate("/f", uint64(128), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(128), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -510,12 +510,12 @@ func (s *RpcServerTestSuite) TestSetAttr_MultiFieldAppliesAll() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	mtime := time.Unix(1577836800, 42)
-	mockFs.EXPECT().Truncate("/f", uint64(64), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().Chmod("/f", uint32(0o600), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(64), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().Chmod(mock.Anything, "/f", uint32(0o600), mock.Anything).Return(fuse.OK).Once()
 	// ATIME valid bit is unset, so atime must be passed as nil (UTIME_OMIT)
 	// even though the request carries an Atime payload.
-	mockFs.EXPECT().Utimens("/f", (*time.Time)(nil), &mtime, mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(&fuse.Attr{Ino: 1, Size: 64}, fuse.OK).Once()
+	mockFs.EXPECT().Utimens(mock.Anything, "/f", (*time.Time)(nil), &mtime, mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(&fuse.Attr{Ino: 1, Size: 64}, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -538,8 +538,8 @@ func (s *RpcServerTestSuite) TestSetAttr_StopsAtFirstFailure() {
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Truncate("/f", uint64(0), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().Chmod("/f", uint32(0o600), mock.Anything).Return(fuse.EPERM).Once()
+	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(0), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().Chmod(mock.Anything, "/f", uint32(0o600), mock.Anything).Return(fuse.EPERM).Once()
 	// No Chown/Utimens/GetAttr expectations: applying anything after the
 	// failed chmod (or statting for reply attrs) fails the test via the
 	// strict mock.
@@ -575,7 +575,7 @@ func (s *RpcServerTestSuite) TestSetAttr_FirstStepFailureEmitsNothing() {
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Truncate("/f", uint64(0), mock.Anything).Return(fuse.EACCES).Once()
+	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(0), mock.Anything).Return(fuse.EACCES).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -612,7 +612,7 @@ func (s *RpcServerTestSuite) TestSetAttr_NoBitsIsReadOnly() {
 	attr := &fuse.Attr{Ino: 42, Size: 256, Mode: 0o644, Nlink: 1, Mtime: 1700000000}
 	// Exactly one GetAttr call for the reply attrs — no mutation expectations
 	// registered, so the strict mock will fail if any are made.
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -640,8 +640,8 @@ func (s *RpcServerTestSuite) TestSetAttr_UidOnlyResolvesGidFromStat() {
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 3, Owner: fuse.Owner{Uid: 500, Gid: 2000}}
 	// One stat resolves the unset gid half; a second serves the reply attrs.
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(attr, fuse.OK).Times(2)
-	mockFs.EXPECT().Chown("/f", uint32(1000), uint32(2000), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Times(2)
+	mockFs.EXPECT().Chown(mock.Anything, "/f", uint32(1000), uint32(2000), mock.Anything).Return(fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -660,8 +660,8 @@ func (s *RpcServerTestSuite) TestSetAttr_GidOnlyResolvesUidFromStat() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 3, Owner: fuse.Owner{Uid: 500, Gid: 2000}}
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(attr, fuse.OK).Times(2)
-	mockFs.EXPECT().Chown("/f", uint32(500), uint32(3000), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Times(2)
+	mockFs.EXPECT().Chown(mock.Anything, "/f", uint32(500), uint32(3000), mock.Anything).Return(fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -680,8 +680,8 @@ func (s *RpcServerTestSuite) TestSetAttr_IdempotentReplay() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 9, Size: 32, Mtime: 1700000000}
-	mockFs.EXPECT().Truncate("/f", uint64(32), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().Truncate(mock.Anything, "/f", uint64(32), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	req := &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -706,10 +706,10 @@ func (s *RpcServerTestSuite) TestSetAttr_EmitsMutatedSeededFromReplyStat() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 11, Size: 5, Mtime: 1700000000}
-	mockFs.EXPECT().Chmod("/f", uint32(0o640), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().Chmod(mock.Anything, "/f", uint32(0o640), mock.Anything).Return(fuse.OK).Once()
 	// ONE stat total: the reply-attrs GetAttr also seeds the event version —
 	// the handler must not re-stat via versionAfter.
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -735,7 +735,7 @@ func (s *RpcServerTestSuite) TestSetAttr_EmitsMutatedSeededFromReplyStat() {
 func (s *RpcServerTestSuite) TestReadlink() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Readlink("/link", mock.Anything).Return("real.txt", fuse.OK)
+	mockFs.EXPECT().Readlink(mock.Anything, "/link", mock.Anything).Return("real.txt", fuse.OK)
 
 	reply, err := s.server.Readlink(context.Background(), &proto.ReadlinkRequest{
 		Volume: "testVolume",
@@ -750,8 +750,8 @@ func (s *RpcServerTestSuite) TestReadlink() {
 func (s *RpcServerTestSuite) TestSymlink() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Symlink("../target", "/link", mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/link", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFs.EXPECT().Symlink(mock.Anything, "../target", "/link", mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/link", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
 
 	reply, err := s.server.Symlink(testAuthedCtx("test-user"), &proto.SymlinkRequest{
 		Volume:    "testVolume",
@@ -776,8 +776,8 @@ func (s *RpcServerTestSuite) TestMkdir_ReplyAttrsFromSingleTrailingStat() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 21, Mode: fuse.S_IFDIR | 0o755, Nlink: 2, Mtime: 1700000000}
-	mockFs.EXPECT().Mkdir("/d", uint32(0o755), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/d", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().Mkdir(mock.Anything, "/d", uint32(0o755), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/d", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.Mkdir(testAuthedCtx("test-user"), &proto.MkdirRequest{
 		Volume: "testVolume", Path: "/d", Mode: 0o755,
@@ -814,8 +814,8 @@ func (s *RpcServerTestSuite) TestMkdir_TrailingStatFailureStillOK() {
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Mkdir("/d", uint32(0o700), mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/d", mock.Anything).Return(nil, fuse.EIO).Once()
+	mockFs.EXPECT().Mkdir(mock.Anything, "/d", uint32(0o700), mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/d", mock.Anything).Return(nil, fuse.EIO).Once()
 
 	reply, err := s.server.Mkdir(testAuthedCtx("test-user"), &proto.MkdirRequest{
 		Volume: "testVolume", Path: "/d", Mode: 0o700,
@@ -847,8 +847,8 @@ func (s *RpcServerTestSuite) TestSymlink_ReplyAttrsFromSingleTrailingStat() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 33, Mode: fuse.S_IFLNK | 0o777, Nlink: 1, Size: 9, Mtime: 1700000001}
-	mockFs.EXPECT().Symlink("../target", "/link", mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/link", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().Symlink(mock.Anything, "../target", "/link", mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/link", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.Symlink(testAuthedCtx("test-user"), &proto.SymlinkRequest{
 		Volume: "testVolume", Target: "../target", LinkPath: "/link",
@@ -881,8 +881,8 @@ func (s *RpcServerTestSuite) TestSymlink_TrailingStatFailureStillOK() {
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().Symlink("t", "/link", mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/link", mock.Anything).Return(nil, fuse.EIO).Once()
+	mockFs.EXPECT().Symlink(mock.Anything, "t", "/link", mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/link", mock.Anything).Return(nil, fuse.EIO).Once()
 
 	reply, err := s.server.Symlink(testAuthedCtx("test-user"), &proto.SymlinkRequest{
 		Volume: "testVolume", Target: "t", LinkPath: "/link",
@@ -907,8 +907,8 @@ func (s *RpcServerTestSuite) TestSymlink_TrailingStatFailureStillOK() {
 func (s *RpcServerTestSuite) TestSetXAttr_Happy() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().SetXAttr("/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(&fuse.Attr{Ino: 1}, fuse.OK).Maybe()
+	mockFs.EXPECT().SetXAttr(mock.Anything, "/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(&fuse.Attr{Ino: 1}, fuse.OK).Maybe()
 
 	// Subscribe to assert a mutation event is emitted on success.
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
@@ -943,8 +943,8 @@ func (s *RpcServerTestSuite) TestSetXAttr_DisallowedNamespace_EPERM() {
 func (s *RpcServerTestSuite) TestSetXAttr_IdempotentReplay() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().SetXAttr("/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(&fuse.Attr{Ino: 1}, fuse.OK).Maybe()
+	mockFs.EXPECT().SetXAttr(mock.Anything, "/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(&fuse.Attr{Ino: 1}, fuse.OK).Maybe()
 
 	req := &proto.SetXAttrRequest{
 		Volume: "testVolume", Path: "/f", Attribute: "user.k", Data: []byte("v"),
@@ -961,8 +961,8 @@ func (s *RpcServerTestSuite) TestSetXAttr_IdempotentReplay() {
 func (s *RpcServerTestSuite) TestRemoveXAttr_Happy() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().RemoveXAttr("/f", "user.k", mock.Anything).Return(fuse.OK)
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(&fuse.Attr{Ino: 1}, fuse.OK).Maybe()
+	mockFs.EXPECT().RemoveXAttr(mock.Anything, "/f", "user.k", mock.Anything).Return(fuse.OK)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(&fuse.Attr{Ino: 1}, fuse.OK).Maybe()
 
 	reply, err := s.server.RemoveXAttr(testAuthedCtx("test-user"), &proto.RemoveXAttrRequest{
 		Volume: "testVolume", Path: "/f", Attribute: "user.k",
@@ -985,7 +985,7 @@ func (s *RpcServerTestSuite) TestRemoveXAttr_DisallowedNamespace_EPERM() {
 func (s *RpcServerTestSuite) TestListXAttr_Happy() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
-	mockFs.EXPECT().ListXAttr("/f", mock.Anything).Return([]string{"user.a", "user.b"}, fuse.OK)
+	mockFs.EXPECT().ListXAttr(mock.Anything, "/f", mock.Anything).Return([]string{"user.a", "user.b"}, fuse.OK)
 
 	reply, err := s.server.ListXAttr(testAuthedCtx("test-user"), &proto.ListXAttrRequest{
 		Volume: "testVolume", Path: "/f",
@@ -1048,7 +1048,7 @@ func (s *RpcServerTestSuite) TestSetXAttr_NoSubscribers_SkipsStatAndEmit() {
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	// Deliberately NO GetAttr expectation: the mock is strict, so a
 	// versionAfter stat would fail the test.
-	mockFs.EXPECT().SetXAttr("/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().SetXAttr(mock.Anything, "/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK).Once()
 
 	reply, err := server.SetXAttr(testAuthedCtx("test-user"), &proto.SetXAttrRequest{
 		Volume: "testVolume", Path: "/f", Attribute: "user.k", Data: []byte("v"),
@@ -1071,8 +1071,8 @@ func (s *RpcServerTestSuite) TestSetXAttr_WithSubscriber_StatSeedsEventVersion()
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	attr := &fuse.Attr{Ino: 7, Size: 3, Mtime: 1700000000}
-	mockFs.EXPECT().SetXAttr("/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK).Once()
-	mockFs.EXPECT().GetAttr("/f", mock.Anything).Return(attr, fuse.OK).Once()
+	mockFs.EXPECT().SetXAttr(mock.Anything, "/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK).Once()
+	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.SetXAttr(testAuthedCtx("test-user"), &proto.SetXAttrRequest{
 		Volume: "testVolume", Path: "/f", Attribute: "user.k", Data: []byte("v"),

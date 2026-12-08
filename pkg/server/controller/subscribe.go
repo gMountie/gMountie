@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"path"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
@@ -55,7 +56,7 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 			// termination signal (SS-M1).
 			return nil
 		case ev := <-events:
-			if !accessibleToPrincipal(boundFS, ev, fctx) {
+			if !accessibleToPrincipal(ctx, boundFS, ev, fctx) {
 				continue
 			}
 			if err := stream.Send(toPBEvent(ev)); err != nil {
@@ -78,28 +79,28 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 // of a rename (gone), and a dangling symlink (access() follows links) — those
 // events were dropped, so peers kept serving the removed entry, or a stale
 // negative one for a new symlink, until their TTL expired.
-func accessibleToPrincipal(boundFS vfs.FileSystem, ev serverio.Event, fctx *fuse.Caller) bool {
+func accessibleToPrincipal(ctx context.Context, boundFS vfs.FileSystem, ev serverio.Event, fctx *fuse.Caller) bool {
 	switch ev.Kind {
 	case serverio.KindHeartbeat:
 		return true
 	case serverio.KindDeleted:
-		return canLookupIn(boundFS, parentDir(ev.Path), fctx)
+		return canLookupIn(ctx, boundFS, parentDir(ev.Path), fctx)
 	case serverio.KindRenamed:
-		if !canLookupIn(boundFS, parentDir(ev.Path), fctx) {
+		if !canLookupIn(ctx, boundFS, parentDir(ev.Path), fctx) {
 			return false
 		}
-		if ev.NewPath != "" && !canLookupIn(boundFS, parentDir(ev.NewPath), fctx) {
+		if ev.NewPath != "" && !canLookupIn(ctx, boundFS, parentDir(ev.NewPath), fctx) {
 			return false
 		}
 		return true
 	default:
-		return canLookupIn(boundFS, parentDir(ev.Path), fctx)
+		return canLookupIn(ctx, boundFS, parentDir(ev.Path), fctx)
 	}
 }
 
 // canLookupIn reports whether the principal may resolve names inside dir.
-func canLookupIn(boundFS vfs.FileSystem, dir string, fctx *fuse.Caller) bool {
-	return boundFS.Access(dir, unix.X_OK, fctx) == fuse.OK
+func canLookupIn(ctx context.Context, boundFS vfs.FileSystem, dir string, fctx *fuse.Caller) bool {
+	return boundFS.Access(ctx, dir, unix.X_OK, fctx) == fuse.OK
 }
 
 // parentDir returns the volume-relative parent of p ("" for a top-level

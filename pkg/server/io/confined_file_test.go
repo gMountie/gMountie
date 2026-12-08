@@ -1,6 +1,7 @@
 package io
 
 import (
+	"context"
 	"os"
 	"syscall"
 	"testing"
@@ -49,7 +50,7 @@ func (s *ConfinedFileSuite) TearDownTest() {
 
 // TestOpenReadInTree opens r.txt and reads its contents via the vfs.File interface.
 func (s *ConfinedFileSuite) TestOpenReadInTree() {
-	f, st := s.fs.Open("r.txt", uint32(os.O_RDONLY), nil)
+	f, st := s.fs.Open(context.Background(), "r.txt", uint32(os.O_RDONLY), nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().NotNil(f)
 	defer func() {
@@ -67,14 +68,14 @@ func (s *ConfinedFileSuite) TestOpenReadInTree() {
 
 // TestOpenEscape verifies that traversal attempts are denied.
 func (s *ConfinedFileSuite) TestOpenEscape() {
-	f, st := s.fs.Open("../../etc/passwd", uint32(os.O_RDONLY), nil)
+	f, st := s.fs.Open(context.Background(), "../../etc/passwd", uint32(os.O_RDONLY), nil)
 	s.Nil(f)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestCreateInTree creates a new file and verifies it exists on disk.
 func (s *ConfinedFileSuite) TestCreateInTree() {
-	f, st := s.fs.Create("new.txt", uint32(os.O_WRONLY), 0o644, nil)
+	f, st := s.fs.Create(context.Background(), "new.txt", uint32(os.O_WRONLY), 0o644, nil)
 	s.Require().Equal(fuse.OK, st)
 	s.Require().NotNil(f)
 	f.Flush()
@@ -94,7 +95,7 @@ func (s *ConfinedFileSuite) TestCreateInTree() {
 // (regressed cache e2e in CI run 26583955243). Create masks to perms only.
 func (s *ConfinedFileSuite) TestCreateAcceptsLibcMode() {
 	const libcMode = 0o100644 // S_IFREG | 0o644 — what libc actually passes
-	f, st := s.fs.Create("libc.txt", uint32(os.O_WRONLY), libcMode, nil)
+	f, st := s.fs.Create(context.Background(), "libc.txt", uint32(os.O_WRONLY), libcMode, nil)
 	s.Require().Equal(fuse.OK, st, "S_IFREG in mode must not trip openat2")
 	s.Require().NotNil(f)
 	f.Flush()
@@ -106,14 +107,14 @@ func (s *ConfinedFileSuite) TestCreateAcceptsLibcMode() {
 
 // TestCreateEscape verifies that escape paths are denied on Create.
 func (s *ConfinedFileSuite) TestCreateEscape() {
-	f, st := s.fs.Create("../../tmp/evil.txt", uint32(os.O_WRONLY), 0o644, nil)
+	f, st := s.fs.Create(context.Background(), "../../tmp/evil.txt", uint32(os.O_WRONLY), 0o644, nil)
 	s.Nil(f)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestOpenDirInTree lists the root and checks expected names and type bits.
 func (s *ConfinedFileSuite) TestOpenDirInTree() {
-	entries, st := s.fs.OpenDir("", nil)
+	entries, st := s.fs.OpenDir(context.Background(), "", nil)
 	s.Require().Equal(fuse.OK, st)
 
 	names := make(map[string]fuse.DirEntry, len(entries))
@@ -134,7 +135,7 @@ func (s *ConfinedFileSuite) TestOpenDirInTree() {
 
 // TestOpenDirSubdir lists sub/ and finds inner.txt.
 func (s *ConfinedFileSuite) TestOpenDirSubdir() {
-	entries, st := s.fs.OpenDir("sub", nil)
+	entries, st := s.fs.OpenDir(context.Background(), "sub", nil)
 	s.Require().Equal(fuse.OK, st)
 
 	names := make(map[string]struct{}, len(entries))
@@ -146,14 +147,14 @@ func (s *ConfinedFileSuite) TestOpenDirSubdir() {
 
 // TestOpenDirEscape verifies that escape paths are denied on OpenDir.
 func (s *ConfinedFileSuite) TestOpenDirEscape() {
-	entries, st := s.fs.OpenDir("../../etc", nil)
+	entries, st := s.fs.OpenDir(context.Background(), "../../etc", nil)
 	s.Nil(entries)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestOpenDirNotDir opens a regular file as a directory; expect ENOTDIR.
 func (s *ConfinedFileSuite) TestOpenDirNotDir() {
-	entries, st := s.fs.OpenDir("r.txt", nil)
+	entries, st := s.fs.OpenDir(context.Background(), "r.txt", nil)
 	s.Nil(entries)
 	s.Equal(syscall.ENOTDIR, st)
 }

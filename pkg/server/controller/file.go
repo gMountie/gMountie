@@ -147,7 +147,7 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, request.Path); st != proto.FsError_FS_OK {
 			return &proto.OpenReply{Status: st}, nil
 		}
-		file, s := fs.Open(request.Path, request.Flags, createCaller(request.Caller))
+		file, s := fs.Open(ctx, request.Path, request.Flags, createCaller(request.Caller))
 		reply := &proto.OpenReply{Status: fserr.FromErrno(s)}
 		if s == fuse.OK {
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
@@ -172,7 +172,7 @@ func (r *RpcFileServerImpl) Create(ctx context.Context, request *proto.CreateReq
 		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, request.Path); st != proto.FsError_FS_OK {
 			return &proto.CreateReply{Status: st}, nil
 		}
-		file, s := fs.Create(request.Path, request.Flags, request.Mode, createCaller(request.Caller))
+		file, s := fs.Create(ctx, request.Path, request.Flags, request.Mode, createCaller(request.Caller))
 		reply := &proto.CreateReply{Status: fserr.FromErrno(s)}
 		if s == fuse.OK {
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
@@ -183,7 +183,7 @@ func (r *RpcFileServerImpl) Create(ctx context.Context, request *proto.CreateReq
 				return reply, nil
 			}
 			reply.Grant = grantFor(ctx, r.arbiter, request.SessionId, request.Volume, request.Delegation)
-			if attr, gst := fs.GetAttr(request.Path, createCaller(request.Caller)); gst == fuse.OK {
+			if attr, gst := fs.GetAttr(ctx, request.Path, createCaller(request.Caller)); gst == fuse.OK {
 				reply.Attributes = toProtoAttr(attr, &id)
 				r.emitMutatedAttr(ctx, request.Volume, request.Path, attr)
 			} else {
@@ -561,7 +561,7 @@ func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteA
 		// returns no attrs to the kernel). The stat uses a nil caller — fine while
 		// it only feeds the bus version. A future client that consumes final_attr
 		// for a caller-scoped view would need a Caller field on WriteAndFlushRequest.
-		if attr, gst := fs.GetAttr(entry.Path(), createCaller(nil)); gst == fuse.OK {
+		if attr, gst := fs.GetAttr(ctx, entry.Path(), createCaller(nil)); gst == fuse.OK {
 			reply.FinalAttr = toProtoAttr(attr, nil)
 			if st == fuse.OK {
 				r.emitMutatedAttr(ctx, req.Volume, entry.Path(), attr)

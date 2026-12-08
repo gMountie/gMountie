@@ -500,7 +500,7 @@ func (r *RpcServerImpl) idempotentSkip(ctx context.Context, fs vfs.FileSystem, o
 // or 0 if it cannot be stat'd. fs.GetAttr is lstat-style (does not follow the
 // final symlink), so a symlink reports S_IFLNK.
 func existingFileMode(ctx context.Context, fs vfs.FileSystem, path string, caller *proto.Caller) uint32 {
-	attr, gst := fs.GetAttr(path, createCaller(caller))
+	attr, gst := fs.GetAttr(ctx, path, createCaller(caller))
 	if gst != fuse.OK {
 		return 0
 	}
@@ -522,7 +522,7 @@ func (r *RpcServerImpl) applyCreate(
 	req *proto.CreateRequest,
 ) syscall.Errno {
 	fctx := createCaller(req.Caller)
-	file, st := fs.Create(req.Path, req.Flags, req.Mode, fctx)
+	file, st := fs.Create(ctx, req.Path, req.Flags, req.Mode, fctx)
 	if st != fuse.OK {
 		return st
 	}
@@ -534,7 +534,7 @@ func (r *RpcServerImpl) applyCreate(
 	file.Release()
 
 	// Emit cache-invalidation (same contract as unary Create).
-	if attr, gst := fs.GetAttr(req.Path, fctx); gst == fuse.OK {
+	if attr, gst := fs.GetAttr(ctx, req.Path, fctx); gst == fuse.OK {
 		r.emitMutatedAttr(ctx, volume, req.Path, attr)
 		_ = toProtoAttr(attr, id) // populate version token (return discarded here)
 	} else {
@@ -562,7 +562,7 @@ func (r *RpcServerImpl) applyWrite(
 	req *proto.WriteOp,
 ) syscall.Errno {
 	fctx := createCaller(req.Caller)
-	file, st := openForDeferredWrite(fs, req.Path, fctx)
+	file, st := openForDeferredWrite(ctx, fs, req.Path, fctx)
 	if st != fuse.OK {
 		return st
 	}
@@ -581,7 +581,7 @@ func (r *RpcServerImpl) applyWrite(
 	}
 
 	// Emit cache-invalidation so subscribers see the updated content.
-	if attr, gst := fs.GetAttr(req.Path, fctx); gst == fuse.OK {
+	if attr, gst := fs.GetAttr(ctx, req.Path, fctx); gst == fuse.OK {
 		r.emitMutatedAttr(ctx, volume, req.Path, attr)
 		_ = toProtoAttr(attr, id)
 	} else {
@@ -601,21 +601,21 @@ func (r *RpcServerImpl) applyWrite(
 // runs with the caller's credentials, so the kernel allows it only for the
 // owner (or CAP_FOWNER), who could grant themselves write anyway: no new
 // right, and group/other bits never change.
-func openForDeferredWrite(fs vfs.FileSystem, path string, fctx *fuse.Caller) (vfs.File, syscall.Errno) {
-	file, st := fs.Open(path, syscall.O_WRONLY, fctx)
+func openForDeferredWrite(ctx context.Context, fs vfs.FileSystem, path string, fctx *fuse.Caller) (vfs.File, syscall.Errno) {
+	file, st := fs.Open(ctx, path, syscall.O_WRONLY, fctx)
 	if st != fuse.EACCES {
 		return file, st
 	}
-	attr, gst := fs.GetAttr(path, fctx)
+	attr, gst := fs.GetAttr(ctx, path, fctx)
 	if gst != fuse.OK || attr.Mode&syscall.S_IFMT != syscall.S_IFREG || attr.Mode&syscall.S_IWUSR != 0 {
 		return nil, st // not a mode-bits refusal the owner override can lift
 	}
 	perm := attr.Mode &^ syscall.S_IFMT
-	if fs.Chmod(path, perm|syscall.S_IWUSR, fctx) != fuse.OK {
+	if fs.Chmod(ctx, path, perm|syscall.S_IWUSR, fctx) != fuse.OK {
 		return nil, st // not the owner
 	}
-	file, ost := fs.Open(path, syscall.O_WRONLY, fctx)
-	if cst := fs.Chmod(path, perm, fctx); cst != fuse.OK {
+	file, ost := fs.Open(ctx, path, syscall.O_WRONLY, fctx)
+	if cst := fs.Chmod(ctx, path, perm, fctx); cst != fuse.OK {
 		log.Log.Warn("wal apply: restoring mode after owner-override open failed",
 			zap.String("path", path), zap.Uint32("mode", perm), zap.String("status", cst.Error()))
 	}

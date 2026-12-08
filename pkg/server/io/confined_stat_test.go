@@ -1,6 +1,7 @@
 package io
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,7 +41,7 @@ func (s *ConfinedStatSuite) TearDownTest() {
 
 // TestGetAttrInTree: stat a plain in-tree file returns OK + regular file mode.
 func (s *ConfinedStatSuite) TestGetAttrInTree() {
-	attr, st := s.fs.GetAttr("ok.txt", nil)
+	attr, st := s.fs.GetAttr(context.Background(), "ok.txt", nil)
 	s.Equal(fuse.OK, st)
 	s.Require().NotNil(attr)
 	s.Equal(uint32(0o100000), attr.Mode&0o170000, "expected regular file mode, got %o", attr.Mode)
@@ -48,32 +49,32 @@ func (s *ConfinedStatSuite) TestGetAttrInTree() {
 
 // TestGetAttrEscape: traversal past root returns EACCES.
 func (s *ConfinedStatSuite) TestGetAttrEscape() {
-	_, st := s.fs.GetAttr("../../etc/passwd", nil)
+	_, st := s.fs.GetAttr(context.Background(), "../../etc/passwd", nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestReadlinkInTree: reading an in-tree relative symlink returns the link target string.
 func (s *ConfinedStatSuite) TestReadlinkInTree() {
-	target, st := s.fs.Readlink("link", nil)
+	target, st := s.fs.Readlink(context.Background(), "link", nil)
 	s.Equal(fuse.OK, st)
 	s.Equal("sub/ok.txt", target)
 }
 
 // TestReadlinkEscapeBlocked: resolving the symlink NAME past root returns EACCES.
 func (s *ConfinedStatSuite) TestReadlinkEscapeBlocked() {
-	_, st := s.fs.Readlink("../../etc/passwd", nil)
+	_, st := s.fs.Readlink(context.Background(), "../../etc/passwd", nil)
 	s.Equal(fuse.EACCES, st)
 }
 
 // TestAccessInTree: R_OK on a world-readable file returns OK.
 func (s *ConfinedStatSuite) TestAccessInTree() {
-	st := s.fs.Access("ok.txt", unix.R_OK, nil)
+	st := s.fs.Access(context.Background(), "ok.txt", unix.R_OK, nil)
 	s.Equal(fuse.OK, st)
 }
 
 // TestAccessEscape: traversal past root returns EACCES.
 func (s *ConfinedStatSuite) TestAccessEscape() {
-	st := s.fs.Access("../../etc/passwd", 0, nil)
+	st := s.fs.Access(context.Background(), "../../etc/passwd", 0, nil)
 	s.Equal(fuse.EACCES, st)
 }
 
@@ -83,13 +84,13 @@ func (s *ConfinedStatSuite) TestAccessEscape() {
 // is readable by anyone — a silent escape. The openat2 RESOLVE_BENEATH
 // pre-step traps the cross-root resolve as EXDEV → EACCES.
 func (s *ConfinedStatSuite) TestAccessSymlinkTargetEscape() {
-	st := s.fs.Access("evil", 0, nil) // evil -> /etc/passwd, planted in SetupTest
+	st := s.fs.Access(context.Background(), "evil", 0, nil) // evil -> /etc/passwd, planted in SetupTest
 	s.Equal(fuse.EACCES, st, "symlink-to-outside-root must not be access-checkable")
 }
 
 // TestStatFsRoot: StatFs on the root returns a non-nil result with non-zero Bsize.
 func (s *ConfinedStatSuite) TestStatFsRoot() {
-	out := s.fs.StatFs("")
+	out := s.fs.StatFs(context.Background(), "")
 	s.Require().NotNil(out)
 	s.NotZero(out.Bsize)
 }
