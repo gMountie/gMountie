@@ -30,7 +30,10 @@
     "@docusaurus/types": "3.10.2"
   },
   "overrides": {
-    "serialize-javascript": "^7.0.5",
+    "tinypool": "^2.2.0",
+    "websocket-driver": "^0.8.3",
+    "qs": "^6.17.1",
+    "serialize-javascript": "^7.1.5",
     "sockjs": {
       "uuid": "^11.1.1"
     }
