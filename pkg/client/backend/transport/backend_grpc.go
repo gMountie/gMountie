@@ -212,16 +212,6 @@ func attrFromProto(p *proto.Attr) *backend.Attr {
 	return out
 }
 
-// joinPath joins parent and name with a "/" separator. An empty parent
-// returns name unchanged, matching Lookup's expectation when the caller
-// already passes the root.
-func joinPath(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return parent + "/" + name
-}
-
 // statusFromRPCError maps a transport-level gRPC error to the closest FUSE
 // errno, instead of the blanket EIO that loses errno fidelity. The mapping
 // mirrors what the server actually produces (controller/*.go, grpc/auth.go):
@@ -322,7 +312,7 @@ func (b *BackendClient) Close() error { return nil }
 // dedicated Lookup RPC; this is implemented as GetAttr on the joined
 // path. The inode is folded into Attr.Ino.
 func (b *BackendClient) Lookup(ctx context.Context, parent, name string) (*backend.Attr, proto.FsError) {
-	return b.Stat(ctx, joinPath(parent, name))
+	return b.Stat(ctx, backend.JoinPath(parent, name))
 }
 
 // listDirResult is the accumulated outcome of a single streaming ReadDir
@@ -826,7 +816,7 @@ func (b *BackendClient) Open(ctx context.Context, path string, flags uint32) (ba
 // without a follow-up Stat RPC. A nil Attr is returned when the server omits
 // Attributes (older servers); in that case the node adapter falls back to Stat.
 func (b *BackendClient) Create(ctx context.Context, parent, name string, flags, mode uint32) (backend.FileHandle, *backend.Attr, proto.FsError) {
-	path := joinPath(parent, name)
+	path := backend.JoinPath(parent, name)
 	// classPathMutation: Create mutates the namespace, so a session-id change
 	// makes a replay unsafe (the new session's idempotency cache is empty —
 	// replay could surface a spurious EEXIST). The request_id is allocated

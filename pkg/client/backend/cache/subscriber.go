@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -129,24 +128,13 @@ func (c *subscribeConsumer) runOnce(ctx context.Context) error {
 	}
 }
 
-// subscribePathParent is the same pathParent logic the cache layer uses
-// elsewhere. Kept local so the consumer can be tested without pulling
-// in cachedBackend.
-func subscribePathParent(p string) string {
-	d := path.Dir(p)
-	if d == "." {
-		return ""
-	}
-	return d
-}
-
 // invalidatePathAndParent drops the cached attrs, data, and parent directory
 // listing for p. Any operation that modifies the directory tree — create,
 // unlink, rename — bumps the parent's mtime on the server. Over-invalidating
 // the parent attr on plain writes is cheap (one extra Stat RTT at most) and
 // safe, so we apply the same pattern uniformly across all event kinds.
 func (c *subscribeConsumer) invalidatePathAndParent(p string) {
-	parent := subscribePathParent(p)
+	parent := backend.ParentPath(p)
 	c.cache.invalidateAttr(p)
 	c.cache.invalidateData(p)
 	c.cache.invalidateXAttr(p)

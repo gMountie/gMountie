@@ -12,10 +12,10 @@
 // (GetLk/SetLk/SetLkw succeed without tracking ranges); StatFs returns
 // plausible constants.
 //
-// Path convention MUST match the cache layer's joinPath/pathParent (root is
+// Path convention MUST match backend.JoinPath/ParentPath (root is
 // the empty string "", no leading slash, parent + "/" + name) so that a cache
 // decorator forwarding opaque path strings resolves to the same node whether
-// it calls Lookup(parent, name) or Stat(joinPath(parent, name)).
+// it calls Lookup(parent, name) or Stat(backend.JoinPath(parent, name)).
 package memfs
 
 import (
@@ -170,28 +170,6 @@ func splitPath(p string) []string {
 	return strings.Split(p, "/")
 }
 
-// pathParent mirrors the cache layer's pathParent so split/join agree.
-func pathParent(p string) string {
-	if p == "" || p == "/" {
-		return ""
-	}
-	idx := strings.LastIndex(p, "/")
-	if idx <= 0 {
-		return ""
-	}
-	return p[:idx]
-}
-
-// baseName returns the final path component.
-func baseName(p string) string {
-	p = strings.TrimSuffix(p, "/")
-	idx := strings.LastIndex(p, "/")
-	if idx < 0 {
-		return p
-	}
-	return p[idx+1:]
-}
-
 // lookup walks the tree to the node at path. Caller holds mu. Returns
 // (node, FS_OK) or (nil, ENOENT/ENOTDIR).
 func (fs *memFS) lookup(path string) (*node, proto.FsError) {
@@ -212,11 +190,11 @@ func (fs *memFS) lookup(path string) (*node, proto.FsError) {
 // parentOf resolves the parent directory of path and returns it plus the
 // base name. Caller holds mu.
 func (fs *memFS) parentOf(path string) (*node, string, proto.FsError) {
-	base := baseName(path)
+	base := backend.BaseName(path)
 	if base == "" {
 		return nil, "", proto.FsError_FS_EINVAL
 	}
-	parent, st := fs.lookup(pathParent(path))
+	parent, st := fs.lookup(backend.ParentPath(path))
 	if st != proto.FsError_FS_OK {
 		return nil, "", st
 	}
@@ -442,7 +420,7 @@ func (fs *memFS) Create(_ context.Context, parent, name string, flags, mode uint
 		if existing.isDir() {
 			return nil, nil, proto.FsError_FS_EISDIR
 		}
-		full := joinPath(parent, name)
+		full := backend.JoinPath(parent, name)
 		return &memHandle{path: full, n: existing}, existing.attr(), proto.FsError_FS_OK
 	}
 	now := time.Now()
@@ -457,7 +435,7 @@ func (fs *memFS) Create(_ context.Context, parent, name string, flags, mode uint
 	}
 	pn.children[name] = child
 	pn.touch()
-	full := joinPath(parent, name)
+	full := backend.JoinPath(parent, name)
 	return &memHandle{path: full, n: child}, child.attr(), proto.FsError_FS_OK
 }
 
@@ -824,13 +802,3 @@ func setAttrNode(n *node, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
 }
 
 func (fs *memFS) Close() error { return nil }
-
-// joinPath mirrors the cache layer's joinPath byte-for-byte (root "" passes
-// through, otherwise parent + "/" + name) so a memHandle's reported Path()
-// matches the path a cache decorator would derive for the same (parent, name).
-func joinPath(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return parent + "/" + name
-}
