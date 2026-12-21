@@ -60,7 +60,7 @@ jobs:
 
       - name: Install bencher
         if: env.BENCHER_API_TOKEN != ''
-        uses: bencherdev/bencher@c1af422ce465c0caec8070ec00e1966ba24c0ef1 # v0.6.19
+        uses: bencherdev/bencher@c6b42f11edb51a77f1df038b1b5a9f0108a03d2b # v0.6.21
 
       - name: Track baseline (master)
         if: env.BENCHER_API_TOKEN != '' && github.event_name != 'pull_request'
