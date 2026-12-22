@@ -18,10 +18,19 @@ func NewMockRpcFile_ReadClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockRpcFile_ReadClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockRpcFile_ReadClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -263,7 +272,7 @@ type MockRpcFile_ReadClient_RecvMsg_Call struct {
 
 // RecvMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockRpcFile_ReadClient_Expecter) RecvMsg(m interface{}) *MockRpcFile_ReadClient_RecvMsg_Call {
+func (_e *MockRpcFile_ReadClient_Expecter) RecvMsg(m any) *MockRpcFile_ReadClient_RecvMsg_Call {
 	return &MockRpcFile_ReadClient_RecvMsg_Call{Call: _e.mock.On("RecvMsg", m)}
 }
 
@@ -314,7 +323,7 @@ type MockRpcFile_ReadClient_SendMsg_Call struct {
 
 // SendMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockRpcFile_ReadClient_Expecter) SendMsg(m interface{}) *MockRpcFile_ReadClient_SendMsg_Call {
+func (_e *MockRpcFile_ReadClient_Expecter) SendMsg(m any) *MockRpcFile_ReadClient_SendMsg_Call {
 	return &MockRpcFile_ReadClient_SendMsg_Call{Call: _e.mock.On("SendMsg", m)}
 }
 

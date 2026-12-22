@@ -37,7 +37,7 @@ jobs:
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
           # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
-          version: 3.51.1
+          version: 3.55.0
           # Authenticate the release fetch so we don't hit the unauthenticated
           # GitHub release API rate limit on busy shared runners.
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -73,7 +73,7 @@ jobs:
           cache-dependency-path: 'go.sum'
       - name: govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.3.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
 
   test:
@@ -103,7 +103,7 @@ jobs:
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
           # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
-          version: 3.51.1
+          version: 3.55.0
           # Authenticate the release fetch so we don't hit the unauthenticated
           # GitHub release API rate limit on busy shared runners.
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -163,7 +163,7 @@ jobs:
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
           # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
-          version: 3.51.1
+          version: 3.55.0
           # Authenticate the release fetch so we don't hit the unauthenticated
           # GitHub release API rate limit on busy shared runners.
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -191,7 +191,7 @@ jobs:
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
           # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
-          version: 3.51.1
+          version: 3.55.0
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       # protoc is the one variable in proto generation outside go.mod (the Go
       # plugins are pinned via its tool block). `task gen:grpc` installs the

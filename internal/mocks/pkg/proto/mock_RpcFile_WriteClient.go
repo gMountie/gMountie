@@ -18,10 +18,19 @@ func NewMockRpcFile_WriteClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockRpcFile_WriteClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockRpcFile_WriteClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -263,7 +272,7 @@ type MockRpcFile_WriteClient_RecvMsg_Call struct {
 
 // RecvMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockRpcFile_WriteClient_Expecter) RecvMsg(m interface{}) *MockRpcFile_WriteClient_RecvMsg_Call {
+func (_e *MockRpcFile_WriteClient_Expecter) RecvMsg(m any) *MockRpcFile_WriteClient_RecvMsg_Call {
 	return &MockRpcFile_WriteClient_RecvMsg_Call{Call: _e.mock.On("RecvMsg", m)}
 }
 
@@ -314,7 +323,7 @@ type MockRpcFile_WriteClient_Send_Call struct {
 
 // Send is a helper method to define mock.On call
 //   - writeFrame *proto.WriteFrame
-func (_e *MockRpcFile_WriteClient_Expecter) Send(writeFrame interface{}) *MockRpcFile_WriteClient_Send_Call {
+func (_e *MockRpcFile_WriteClient_Expecter) Send(writeFrame any) *MockRpcFile_WriteClient_Send_Call {
 	return &MockRpcFile_WriteClient_Send_Call{Call: _e.mock.On("Send", writeFrame)}
 }
 
@@ -365,7 +374,7 @@ type MockRpcFile_WriteClient_SendMsg_Call struct {
 
 // SendMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockRpcFile_WriteClient_Expecter) SendMsg(m interface{}) *MockRpcFile_WriteClient_SendMsg_Call {
+func (_e *MockRpcFile_WriteClient_Expecter) SendMsg(m any) *MockRpcFile_WriteClient_SendMsg_Call {
 	return &MockRpcFile_WriteClient_SendMsg_Call{Call: _e.mock.On("SendMsg", m)}
 }
 

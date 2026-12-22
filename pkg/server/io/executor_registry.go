@@ -8,7 +8,7 @@ import (
 
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
-	"github.com/puzpuzpuz/xsync/v3"
+	"github.com/puzpuzpuz/xsync/v4"
 	"go.uber.org/zap"
 )
 
@@ -21,7 +21,7 @@ type executorRegistry struct {
 	// build constructs the executor; a seam so tests can count constructions
 	// and inject failures without touching the credential syscall seams.
 	build   func(Identity, int) (*identityExecutor, error)
-	entries *xsync.MapOf[string, *executorEntry]
+	entries *xsync.Map[string, *executorEntry]
 }
 
 // executorEntry collapses concurrent first-use of one identity tuple: the
@@ -35,7 +35,7 @@ type executorEntry struct {
 func newExecutorRegistry() *executorRegistry {
 	return &executorRegistry{
 		build:   newIdentityExecutor,
-		entries: xsync.NewMapOf[string, *executorEntry](),
+		entries: xsync.NewMap[string, *executorEntry](),
 	}
 }
 
@@ -55,8 +55,8 @@ func (r *executorRegistry) executorFor(id Identity, workers int) *identityExecut
 	if workers <= 0 {
 		return nil
 	}
-	entry, _ := r.entries.LoadOrCompute(executorKey(&id), func() *executorEntry {
-		return &executorEntry{}
+	entry, _ := r.entries.LoadOrCompute(executorKey(&id), func() (*executorEntry, bool) {
+		return &executorEntry{}, false
 	})
 	entry.once.Do(func() {
 		exec, err := r.build(id, workers)

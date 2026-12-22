@@ -18,10 +18,19 @@ func NewMockVersionServiceClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockVersionServiceClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockVersionServiceClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -42,11 +51,11 @@ func (_m *MockVersionServiceClient) EXPECT() *MockVersionServiceClient_Expecter 
 // Get provides a mock function for the type MockVersionServiceClient
 func (_mock *MockVersionServiceClient) Get(ctx context.Context, in *proto.VersionRequest, opts ...grpc.CallOption) (*proto.VersionReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -84,9 +93,9 @@ type MockVersionServiceClient_Get_Call struct {
 //   - ctx context.Context
 //   - in *proto.VersionRequest
 //   - opts ...grpc.CallOption
-func (_e *MockVersionServiceClient_Expecter) Get(ctx interface{}, in interface{}, opts ...interface{}) *MockVersionServiceClient_Get_Call {
+func (_e *MockVersionServiceClient_Expecter) Get(ctx any, in any, opts ...any) *MockVersionServiceClient_Get_Call {
 	return &MockVersionServiceClient_Get_Call{Call: _e.mock.On("Get",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockVersionServiceClient_Get_Call) Run(run func(ctx context.Context, in *proto.VersionRequest, opts ...grpc.CallOption)) *MockVersionServiceClient_Get_Call {

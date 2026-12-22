@@ -20,10 +20,19 @@ func NewMockVolumeService(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockVolumeService {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockVolumeService{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -84,7 +93,7 @@ type MockVolumeService_BindIdentity_Call struct {
 //   - ctx context.Context
 //   - volume string
 //   - caller *service.Caller
-func (_e *MockVolumeService_Expecter) BindIdentity(ctx interface{}, volume interface{}, caller interface{}) *MockVolumeService_BindIdentity_Call {
+func (_e *MockVolumeService_Expecter) BindIdentity(ctx any, volume any, caller any) *MockVolumeService_BindIdentity_Call {
 	return &MockVolumeService_BindIdentity_Call{Call: _e.mock.On("BindIdentity", ctx, volume, caller)}
 }
 
@@ -156,7 +165,7 @@ type MockVolumeService_GetVolumeFileSystem_Call struct {
 
 // GetVolumeFileSystem is a helper method to define mock.On call
 //   - name string
-func (_e *MockVolumeService_Expecter) GetVolumeFileSystem(name interface{}) *MockVolumeService_GetVolumeFileSystem_Call {
+func (_e *MockVolumeService_Expecter) GetVolumeFileSystem(name any) *MockVolumeService_GetVolumeFileSystem_Call {
 	return &MockVolumeService_GetVolumeFileSystem_Call{Call: _e.mock.On("GetVolumeFileSystem", name)}
 }
 
@@ -218,7 +227,7 @@ type MockVolumeService_List_Call struct {
 
 // List is a helper method to define mock.On call
 //   - ctx context.Context
-func (_e *MockVolumeService_Expecter) List(ctx interface{}) *MockVolumeService_List_Call {
+func (_e *MockVolumeService_Expecter) List(ctx any) *MockVolumeService_List_Call {
 	return &MockVolumeService_List_Call{Call: _e.mock.On("List", ctx)}
 }
 
@@ -270,7 +279,7 @@ type MockVolumeService_PrincipalCanAccess_Call struct {
 // PrincipalCanAccess is a helper method to define mock.On call
 //   - ctx context.Context
 //   - volume string
-func (_e *MockVolumeService_Expecter) PrincipalCanAccess(ctx interface{}, volume interface{}) *MockVolumeService_PrincipalCanAccess_Call {
+func (_e *MockVolumeService_Expecter) PrincipalCanAccess(ctx any, volume any) *MockVolumeService_PrincipalCanAccess_Call {
 	return &MockVolumeService_PrincipalCanAccess_Call{Call: _e.mock.On("PrincipalCanAccess", ctx, volume)}
 }
 
@@ -315,7 +324,7 @@ type MockVolumeService_ReloadAuth_Call struct {
 
 // ReloadAuth is a helper method to define mock.On call
 //   - cfg *config.Config
-func (_e *MockVolumeService_Expecter) ReloadAuth(cfg interface{}) *MockVolumeService_ReloadAuth_Call {
+func (_e *MockVolumeService_Expecter) ReloadAuth(cfg any) *MockVolumeService_ReloadAuth_Call {
 	return &MockVolumeService_ReloadAuth_Call{Call: _e.mock.On("ReloadAuth", cfg)}
 }
 
@@ -376,7 +385,7 @@ type MockVolumeService_Resolve_Call struct {
 // Resolve is a helper method to define mock.On call
 //   - ctx context.Context
 //   - volume string
-func (_e *MockVolumeService_Expecter) Resolve(ctx interface{}, volume interface{}) *MockVolumeService_Resolve_Call {
+func (_e *MockVolumeService_Expecter) Resolve(ctx any, volume any) *MockVolumeService_Resolve_Call {
 	return &MockVolumeService_Resolve_Call{Call: _e.mock.On("Resolve", ctx, volume)}
 }
 
@@ -443,7 +452,7 @@ type MockVolumeService_ResolveIdentity_Call struct {
 //   - ctx context.Context
 //   - volume string
 //   - caller *service.Caller
-func (_e *MockVolumeService_Expecter) ResolveIdentity(ctx interface{}, volume interface{}, caller interface{}) *MockVolumeService_ResolveIdentity_Call {
+func (_e *MockVolumeService_Expecter) ResolveIdentity(ctx any, volume any, caller any) *MockVolumeService_ResolveIdentity_Call {
 	return &MockVolumeService_ResolveIdentity_Call{Call: _e.mock.On("ResolveIdentity", ctx, volume, caller)}
 }
 

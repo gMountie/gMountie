@@ -18,10 +18,19 @@ func NewMockFileSystemBackend(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockFileSystemBackend {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockFileSystemBackend{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -65,7 +74,7 @@ type MockFileSystemBackend_Access_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - mode uint32
-func (_e *MockFileSystemBackend_Expecter) Access(ctx interface{}, path interface{}, mode interface{}) *MockFileSystemBackend_Access_Call {
+func (_e *MockFileSystemBackend_Expecter) Access(ctx any, path any, mode any) *MockFileSystemBackend_Access_Call {
 	return &MockFileSystemBackend_Access_Call{Call: _e.mock.On("Access", ctx, path, mode)}
 }
 
@@ -130,7 +139,7 @@ type MockFileSystemBackend_Allocate_Call struct {
 //   - off uint64
 //   - size uint64
 //   - mode uint32
-func (_e *MockFileSystemBackend_Expecter) Allocate(ctx interface{}, fh interface{}, off interface{}, size interface{}, mode interface{}) *MockFileSystemBackend_Allocate_Call {
+func (_e *MockFileSystemBackend_Expecter) Allocate(ctx any, fh any, off any, size any, mode any) *MockFileSystemBackend_Allocate_Call {
 	return &MockFileSystemBackend_Allocate_Call{Call: _e.mock.On("Allocate", ctx, fh, off, size, mode)}
 }
 
@@ -260,7 +269,7 @@ type MockFileSystemBackend_CopyFileRange_Call struct {
 //   - offOut uint64
 //   - length uint64
 //   - flags uint64
-func (_e *MockFileSystemBackend_Expecter) CopyFileRange(ctx interface{}, fhIn interface{}, offIn interface{}, fhOut interface{}, offOut interface{}, length interface{}, flags interface{}) *MockFileSystemBackend_CopyFileRange_Call {
+func (_e *MockFileSystemBackend_Expecter) CopyFileRange(ctx any, fhIn any, offIn any, fhOut any, offOut any, length any, flags any) *MockFileSystemBackend_CopyFileRange_Call {
 	return &MockFileSystemBackend_CopyFileRange_Call{Call: _e.mock.On("CopyFileRange", ctx, fhIn, offIn, fhOut, offOut, length, flags)}
 }
 
@@ -364,7 +373,7 @@ type MockFileSystemBackend_Create_Call struct {
 //   - name string
 //   - flags uint32
 //   - mode uint32
-func (_e *MockFileSystemBackend_Expecter) Create(ctx interface{}, parent interface{}, name interface{}, flags interface{}, mode interface{}) *MockFileSystemBackend_Create_Call {
+func (_e *MockFileSystemBackend_Expecter) Create(ctx any, parent any, name any, flags any, mode any) *MockFileSystemBackend_Create_Call {
 	return &MockFileSystemBackend_Create_Call{Call: _e.mock.On("Create", ctx, parent, name, flags, mode)}
 }
 
@@ -447,7 +456,7 @@ type MockFileSystemBackend_FGetAttr_Call struct {
 // FGetAttr is a helper method to define mock.On call
 //   - ctx context.Context
 //   - fh backend.FileHandle
-func (_e *MockFileSystemBackend_Expecter) FGetAttr(ctx interface{}, fh interface{}) *MockFileSystemBackend_FGetAttr_Call {
+func (_e *MockFileSystemBackend_Expecter) FGetAttr(ctx any, fh any) *MockFileSystemBackend_FGetAttr_Call {
 	return &MockFileSystemBackend_FGetAttr_Call{Call: _e.mock.On("FGetAttr", ctx, fh)}
 }
 
@@ -516,7 +525,7 @@ type MockFileSystemBackend_FSetAttr_Call struct {
 //   - ctx context.Context
 //   - fh backend.FileHandle
 //   - in backend.SetAttrIn
-func (_e *MockFileSystemBackend_Expecter) FSetAttr(ctx interface{}, fh interface{}, in interface{}) *MockFileSystemBackend_FSetAttr_Call {
+func (_e *MockFileSystemBackend_Expecter) FSetAttr(ctx any, fh any, in any) *MockFileSystemBackend_FSetAttr_Call {
 	return &MockFileSystemBackend_FSetAttr_Call{Call: _e.mock.On("FSetAttr", ctx, fh, in)}
 }
 
@@ -578,7 +587,7 @@ type MockFileSystemBackend_Flush_Call struct {
 // Flush is a helper method to define mock.On call
 //   - ctx context.Context
 //   - fh backend.FileHandle
-func (_e *MockFileSystemBackend_Expecter) Flush(ctx interface{}, fh interface{}) *MockFileSystemBackend_Flush_Call {
+func (_e *MockFileSystemBackend_Expecter) Flush(ctx any, fh any) *MockFileSystemBackend_Flush_Call {
 	return &MockFileSystemBackend_Flush_Call{Call: _e.mock.On("Flush", ctx, fh)}
 }
 
@@ -636,7 +645,7 @@ type MockFileSystemBackend_Fsync_Call struct {
 //   - ctx context.Context
 //   - fh backend.FileHandle
 //   - flags int64
-func (_e *MockFileSystemBackend_Expecter) Fsync(ctx interface{}, fh interface{}, flags interface{}) *MockFileSystemBackend_Fsync_Call {
+func (_e *MockFileSystemBackend_Expecter) Fsync(ctx any, fh any, flags any) *MockFileSystemBackend_Fsync_Call {
 	return &MockFileSystemBackend_Fsync_Call{Call: _e.mock.On("Fsync", ctx, fh, flags)}
 }
 
@@ -699,7 +708,7 @@ type MockFileSystemBackend_FsyncPath_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - datasync bool
-func (_e *MockFileSystemBackend_Expecter) FsyncPath(ctx interface{}, path interface{}, datasync interface{}) *MockFileSystemBackend_FsyncPath_Call {
+func (_e *MockFileSystemBackend_Expecter) FsyncPath(ctx any, path any, datasync any) *MockFileSystemBackend_FsyncPath_Call {
 	return &MockFileSystemBackend_FsyncPath_Call{Call: _e.mock.On("FsyncPath", ctx, path, datasync)}
 }
 
@@ -779,7 +788,7 @@ type MockFileSystemBackend_GetAttrIfChanged_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - knownVersion uint64
-func (_e *MockFileSystemBackend_Expecter) GetAttrIfChanged(ctx interface{}, path interface{}, knownVersion interface{}) *MockFileSystemBackend_GetAttrIfChanged_Call {
+func (_e *MockFileSystemBackend_Expecter) GetAttrIfChanged(ctx any, path any, knownVersion any) *MockFileSystemBackend_GetAttrIfChanged_Call {
 	return &MockFileSystemBackend_GetAttrIfChanged_Call{Call: _e.mock.On("GetAttrIfChanged", ctx, path, knownVersion)}
 }
 
@@ -845,7 +854,7 @@ type MockFileSystemBackend_GetLk_Call struct {
 //   - lk *backend.FileLock
 //   - flags uint32
 //   - out *backend.FileLock
-func (_e *MockFileSystemBackend_Expecter) GetLk(ctx interface{}, fh interface{}, owner interface{}, lk interface{}, flags interface{}, out interface{}) *MockFileSystemBackend_GetLk_Call {
+func (_e *MockFileSystemBackend_Expecter) GetLk(ctx any, fh any, owner any, lk any, flags any, out any) *MockFileSystemBackend_GetLk_Call {
 	return &MockFileSystemBackend_GetLk_Call{Call: _e.mock.On("GetLk", ctx, fh, owner, lk, flags, out)}
 }
 
@@ -934,7 +943,7 @@ type MockFileSystemBackend_GetXAttr_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - attr string
-func (_e *MockFileSystemBackend_Expecter) GetXAttr(ctx interface{}, path interface{}, attr interface{}) *MockFileSystemBackend_GetXAttr_Call {
+func (_e *MockFileSystemBackend_Expecter) GetXAttr(ctx any, path any, attr any) *MockFileSystemBackend_GetXAttr_Call {
 	return &MockFileSystemBackend_GetXAttr_Call{Call: _e.mock.On("GetXAttr", ctx, path, attr)}
 }
 
@@ -1008,7 +1017,7 @@ type MockFileSystemBackend_Link_Call struct {
 //   - ctx context.Context
 //   - oldPath string
 //   - newPath string
-func (_e *MockFileSystemBackend_Expecter) Link(ctx interface{}, oldPath interface{}, newPath interface{}) *MockFileSystemBackend_Link_Call {
+func (_e *MockFileSystemBackend_Expecter) Link(ctx any, oldPath any, newPath any) *MockFileSystemBackend_Link_Call {
 	return &MockFileSystemBackend_Link_Call{Call: _e.mock.On("Link", ctx, oldPath, newPath)}
 }
 
@@ -1081,7 +1090,7 @@ type MockFileSystemBackend_ListDir_Call struct {
 // ListDir is a helper method to define mock.On call
 //   - ctx context.Context
 //   - path string
-func (_e *MockFileSystemBackend_Expecter) ListDir(ctx interface{}, path interface{}) *MockFileSystemBackend_ListDir_Call {
+func (_e *MockFileSystemBackend_Expecter) ListDir(ctx any, path any) *MockFileSystemBackend_ListDir_Call {
 	return &MockFileSystemBackend_ListDir_Call{Call: _e.mock.On("ListDir", ctx, path)}
 }
 
@@ -1149,7 +1158,7 @@ type MockFileSystemBackend_ListXAttr_Call struct {
 // ListXAttr is a helper method to define mock.On call
 //   - ctx context.Context
 //   - path string
-func (_e *MockFileSystemBackend_Expecter) ListXAttr(ctx interface{}, path interface{}) *MockFileSystemBackend_ListXAttr_Call {
+func (_e *MockFileSystemBackend_Expecter) ListXAttr(ctx any, path any) *MockFileSystemBackend_ListXAttr_Call {
 	return &MockFileSystemBackend_ListXAttr_Call{Call: _e.mock.On("ListXAttr", ctx, path)}
 }
 
@@ -1218,7 +1227,7 @@ type MockFileSystemBackend_Lookup_Call struct {
 //   - ctx context.Context
 //   - parent string
 //   - name string
-func (_e *MockFileSystemBackend_Expecter) Lookup(ctx interface{}, parent interface{}, name interface{}) *MockFileSystemBackend_Lookup_Call {
+func (_e *MockFileSystemBackend_Expecter) Lookup(ctx any, parent any, name any) *MockFileSystemBackend_Lookup_Call {
 	return &MockFileSystemBackend_Lookup_Call{Call: _e.mock.On("Lookup", ctx, parent, name)}
 }
 
@@ -1291,7 +1300,7 @@ type MockFileSystemBackend_Lseek_Call struct {
 //   - fh backend.FileHandle
 //   - offset uint64
 //   - whence uint32
-func (_e *MockFileSystemBackend_Expecter) Lseek(ctx interface{}, fh interface{}, offset interface{}, whence interface{}) *MockFileSystemBackend_Lseek_Call {
+func (_e *MockFileSystemBackend_Expecter) Lseek(ctx any, fh any, offset any, whence any) *MockFileSystemBackend_Lseek_Call {
 	return &MockFileSystemBackend_Lseek_Call{Call: _e.mock.On("Lseek", ctx, fh, offset, whence)}
 }
 
@@ -1370,7 +1379,7 @@ type MockFileSystemBackend_Mkdir_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - mode uint32
-func (_e *MockFileSystemBackend_Expecter) Mkdir(ctx interface{}, path interface{}, mode interface{}) *MockFileSystemBackend_Mkdir_Call {
+func (_e *MockFileSystemBackend_Expecter) Mkdir(ctx any, path any, mode any) *MockFileSystemBackend_Mkdir_Call {
 	return &MockFileSystemBackend_Mkdir_Call{Call: _e.mock.On("Mkdir", ctx, path, mode)}
 }
 
@@ -1444,7 +1453,7 @@ type MockFileSystemBackend_Open_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - flags uint32
-func (_e *MockFileSystemBackend_Expecter) Open(ctx interface{}, path interface{}, flags interface{}) *MockFileSystemBackend_Open_Call {
+func (_e *MockFileSystemBackend_Expecter) Open(ctx any, path any, flags any) *MockFileSystemBackend_Open_Call {
 	return &MockFileSystemBackend_Open_Call{Call: _e.mock.On("Open", ctx, path, flags)}
 }
 
@@ -1517,7 +1526,7 @@ type MockFileSystemBackend_Read_Call struct {
 //   - fh backend.FileHandle
 //   - off int64
 //   - dest []byte
-func (_e *MockFileSystemBackend_Expecter) Read(ctx interface{}, fh interface{}, off interface{}, dest interface{}) *MockFileSystemBackend_Read_Call {
+func (_e *MockFileSystemBackend_Expecter) Read(ctx any, fh any, off any, dest any) *MockFileSystemBackend_Read_Call {
 	return &MockFileSystemBackend_Read_Call{Call: _e.mock.On("Read", ctx, fh, off, dest)}
 }
 
@@ -1593,7 +1602,7 @@ type MockFileSystemBackend_Readlink_Call struct {
 // Readlink is a helper method to define mock.On call
 //   - ctx context.Context
 //   - path string
-func (_e *MockFileSystemBackend_Expecter) Readlink(ctx interface{}, path interface{}) *MockFileSystemBackend_Readlink_Call {
+func (_e *MockFileSystemBackend_Expecter) Readlink(ctx any, path any) *MockFileSystemBackend_Readlink_Call {
 	return &MockFileSystemBackend_Readlink_Call{Call: _e.mock.On("Readlink", ctx, path)}
 }
 
@@ -1650,7 +1659,7 @@ type MockFileSystemBackend_Release_Call struct {
 // Release is a helper method to define mock.On call
 //   - ctx context.Context
 //   - fh backend.FileHandle
-func (_e *MockFileSystemBackend_Expecter) Release(ctx interface{}, fh interface{}) *MockFileSystemBackend_Release_Call {
+func (_e *MockFileSystemBackend_Expecter) Release(ctx any, fh any) *MockFileSystemBackend_Release_Call {
 	return &MockFileSystemBackend_Release_Call{Call: _e.mock.On("Release", ctx, fh)}
 }
 
@@ -1708,7 +1717,7 @@ type MockFileSystemBackend_RemoveXAttr_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - attr string
-func (_e *MockFileSystemBackend_Expecter) RemoveXAttr(ctx interface{}, path interface{}, attr interface{}) *MockFileSystemBackend_RemoveXAttr_Call {
+func (_e *MockFileSystemBackend_Expecter) RemoveXAttr(ctx any, path any, attr any) *MockFileSystemBackend_RemoveXAttr_Call {
 	return &MockFileSystemBackend_RemoveXAttr_Call{Call: _e.mock.On("RemoveXAttr", ctx, path, attr)}
 }
 
@@ -1772,7 +1781,7 @@ type MockFileSystemBackend_Rename_Call struct {
 //   - oldPath string
 //   - newPath string
 //   - flags uint32
-func (_e *MockFileSystemBackend_Expecter) Rename(ctx interface{}, oldPath interface{}, newPath interface{}, flags interface{}) *MockFileSystemBackend_Rename_Call {
+func (_e *MockFileSystemBackend_Expecter) Rename(ctx any, oldPath any, newPath any, flags any) *MockFileSystemBackend_Rename_Call {
 	return &MockFileSystemBackend_Rename_Call{Call: _e.mock.On("Rename", ctx, oldPath, newPath, flags)}
 }
 
@@ -1839,7 +1848,7 @@ type MockFileSystemBackend_Rmdir_Call struct {
 // Rmdir is a helper method to define mock.On call
 //   - ctx context.Context
 //   - path string
-func (_e *MockFileSystemBackend_Expecter) Rmdir(ctx interface{}, path interface{}) *MockFileSystemBackend_Rmdir_Call {
+func (_e *MockFileSystemBackend_Expecter) Rmdir(ctx any, path any) *MockFileSystemBackend_Rmdir_Call {
 	return &MockFileSystemBackend_Rmdir_Call{Call: _e.mock.On("Rmdir", ctx, path)}
 }
 
@@ -1908,7 +1917,7 @@ type MockFileSystemBackend_SetAttr_Call struct {
 //   - ctx context.Context
 //   - path string
 //   - in backend.SetAttrIn
-func (_e *MockFileSystemBackend_Expecter) SetAttr(ctx interface{}, path interface{}, in interface{}) *MockFileSystemBackend_SetAttr_Call {
+func (_e *MockFileSystemBackend_Expecter) SetAttr(ctx any, path any, in any) *MockFileSystemBackend_SetAttr_Call {
 	return &MockFileSystemBackend_SetAttr_Call{Call: _e.mock.On("SetAttr", ctx, path, in)}
 }
 
@@ -1973,7 +1982,7 @@ type MockFileSystemBackend_SetLk_Call struct {
 //   - owner uint64
 //   - lk *backend.FileLock
 //   - flags uint32
-func (_e *MockFileSystemBackend_Expecter) SetLk(ctx interface{}, fh interface{}, owner interface{}, lk interface{}, flags interface{}) *MockFileSystemBackend_SetLk_Call {
+func (_e *MockFileSystemBackend_Expecter) SetLk(ctx any, fh any, owner any, lk any, flags any) *MockFileSystemBackend_SetLk_Call {
 	return &MockFileSystemBackend_SetLk_Call{Call: _e.mock.On("SetLk", ctx, fh, owner, lk, flags)}
 }
 
@@ -2048,7 +2057,7 @@ type MockFileSystemBackend_SetLkw_Call struct {
 //   - owner uint64
 //   - lk *backend.FileLock
 //   - flags uint32
-func (_e *MockFileSystemBackend_Expecter) SetLkw(ctx interface{}, fh interface{}, owner interface{}, lk interface{}, flags interface{}) *MockFileSystemBackend_SetLkw_Call {
+func (_e *MockFileSystemBackend_Expecter) SetLkw(ctx any, fh any, owner any, lk any, flags any) *MockFileSystemBackend_SetLkw_Call {
 	return &MockFileSystemBackend_SetLkw_Call{Call: _e.mock.On("SetLkw", ctx, fh, owner, lk, flags)}
 }
 
@@ -2123,7 +2132,7 @@ type MockFileSystemBackend_SetXAttr_Call struct {
 //   - attr string
 //   - data []byte
 //   - flags uint32
-func (_e *MockFileSystemBackend_Expecter) SetXAttr(ctx interface{}, path interface{}, attr interface{}, data interface{}, flags interface{}) *MockFileSystemBackend_SetXAttr_Call {
+func (_e *MockFileSystemBackend_Expecter) SetXAttr(ctx any, path any, attr any, data any, flags any) *MockFileSystemBackend_SetXAttr_Call {
 	return &MockFileSystemBackend_SetXAttr_Call{Call: _e.mock.On("SetXAttr", ctx, path, attr, data, flags)}
 }
 
@@ -2206,7 +2215,7 @@ type MockFileSystemBackend_Stat_Call struct {
 // Stat is a helper method to define mock.On call
 //   - ctx context.Context
 //   - path string
-func (_e *MockFileSystemBackend_Expecter) Stat(ctx interface{}, path interface{}) *MockFileSystemBackend_Stat_Call {
+func (_e *MockFileSystemBackend_Expecter) Stat(ctx any, path any) *MockFileSystemBackend_Stat_Call {
 	return &MockFileSystemBackend_Stat_Call{Call: _e.mock.On("Stat", ctx, path)}
 }
 
@@ -2274,7 +2283,7 @@ type MockFileSystemBackend_StatFs_Call struct {
 // StatFs is a helper method to define mock.On call
 //   - ctx context.Context
 //   - path string
-func (_e *MockFileSystemBackend_Expecter) StatFs(ctx interface{}, path interface{}) *MockFileSystemBackend_StatFs_Call {
+func (_e *MockFileSystemBackend_Expecter) StatFs(ctx any, path any) *MockFileSystemBackend_StatFs_Call {
 	return &MockFileSystemBackend_StatFs_Call{Call: _e.mock.On("StatFs", ctx, path)}
 }
 
@@ -2343,7 +2352,7 @@ type MockFileSystemBackend_Symlink_Call struct {
 //   - ctx context.Context
 //   - target string
 //   - linkPath string
-func (_e *MockFileSystemBackend_Expecter) Symlink(ctx interface{}, target interface{}, linkPath interface{}) *MockFileSystemBackend_Symlink_Call {
+func (_e *MockFileSystemBackend_Expecter) Symlink(ctx any, target any, linkPath any) *MockFileSystemBackend_Symlink_Call {
 	return &MockFileSystemBackend_Symlink_Call{Call: _e.mock.On("Symlink", ctx, target, linkPath)}
 }
 
@@ -2405,7 +2414,7 @@ type MockFileSystemBackend_Unlink_Call struct {
 // Unlink is a helper method to define mock.On call
 //   - ctx context.Context
 //   - path string
-func (_e *MockFileSystemBackend_Expecter) Unlink(ctx interface{}, path interface{}) *MockFileSystemBackend_Unlink_Call {
+func (_e *MockFileSystemBackend_Expecter) Unlink(ctx any, path any) *MockFileSystemBackend_Unlink_Call {
 	return &MockFileSystemBackend_Unlink_Call{Call: _e.mock.On("Unlink", ctx, path)}
 }
 
@@ -2473,7 +2482,7 @@ type MockFileSystemBackend_Write_Call struct {
 //   - fh backend.FileHandle
 //   - off int64
 //   - data []byte
-func (_e *MockFileSystemBackend_Expecter) Write(ctx interface{}, fh interface{}, off interface{}, data interface{}) *MockFileSystemBackend_Write_Call {
+func (_e *MockFileSystemBackend_Expecter) Write(ctx any, fh any, off any, data any) *MockFileSystemBackend_Write_Call {
 	return &MockFileSystemBackend_Write_Call{Call: _e.mock.On("Write", ctx, fh, off, data)}
 }
 

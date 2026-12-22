@@ -17,7 +17,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/pkg/errors"
-	"github.com/puzpuzpuz/xsync/v3"
+	"github.com/puzpuzpuz/xsync/v4"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -207,7 +207,7 @@ type VolumeServiceImpl struct {
 	// mapped modes. Entries are safe to reuse indefinitely because the wrapper
 	// holds a reference to the TTL-cached resolver and resolves identity fresh on
 	// every op — staleness is bounded by the resolver's own TTL.
-	boundFSCache *xsync.MapOf[boundFSCacheKey, vfs.FileSystem]
+	boundFSCache *xsync.Map[boundFSCacheKey, vfs.FileSystem]
 
 	// metrics records per-volume authorization and identity-resolution denials.
 	// Never nil — defaults to a noop sink so tests and metrics-disabled servers
@@ -227,7 +227,7 @@ func NewVolumeService(cfg *config.Config, options ...VolumeServiceOptions) (Volu
 		config:       cfg,
 		volumes:      make(map[string]*volumeEntry),
 		middleware:   make([]io.Middleware, 0),
-		boundFSCache: xsync.NewMapOf[boundFSCacheKey, vfs.FileSystem](),
+		boundFSCache: xsync.NewMap[boundFSCacheKey, vfs.FileSystem](),
 		metrics:      noopVolumeMetrics{},
 	}
 	for _, option := range options {

@@ -18,10 +18,19 @@ func NewMockSessionService_KeepaliveClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockSessionService_KeepaliveClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockSessionService_KeepaliveClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -263,7 +272,7 @@ type MockSessionService_KeepaliveClient_RecvMsg_Call struct {
 
 // RecvMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockSessionService_KeepaliveClient_Expecter) RecvMsg(m interface{}) *MockSessionService_KeepaliveClient_RecvMsg_Call {
+func (_e *MockSessionService_KeepaliveClient_Expecter) RecvMsg(m any) *MockSessionService_KeepaliveClient_RecvMsg_Call {
 	return &MockSessionService_KeepaliveClient_RecvMsg_Call{Call: _e.mock.On("RecvMsg", m)}
 }
 
@@ -314,7 +323,7 @@ type MockSessionService_KeepaliveClient_SendMsg_Call struct {
 
 // SendMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockSessionService_KeepaliveClient_Expecter) SendMsg(m interface{}) *MockSessionService_KeepaliveClient_SendMsg_Call {
+func (_e *MockSessionService_KeepaliveClient_Expecter) SendMsg(m any) *MockSessionService_KeepaliveClient_SendMsg_Call {
 	return &MockSessionService_KeepaliveClient_SendMsg_Call{Call: _e.mock.On("SendMsg", m)}
 }
 

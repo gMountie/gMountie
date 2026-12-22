@@ -22,7 +22,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/pkg/errors"
-	"github.com/puzpuzpuz/xsync/v3"
+	"github.com/puzpuzpuz/xsync/v4"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -69,13 +69,13 @@ type SingleVolumeMounterImpl struct {
 	wal config.WALConfig
 	// rawIDs disables WhoAmI-based UID/GID rewriting when true.
 	rawIDs bool
-	mounts *xsync.MapOf[string, mountHandle]
+	mounts *xsync.Map[string, mountHandle]
 	// mountPaths tracks the local mountpoint per volume so Unmount
 	// can request a lazy fusermount3 -uz fallback if the regular
 	// unmount keeps failing with EBUSY.
-	mountPaths *xsync.MapOf[string, string]
-	persists   *xsync.MapOf[string, *persist.Persist]
-	backends   *xsync.MapOf[string, backend.FileSystemBackend]
+	mountPaths *xsync.Map[string, string]
+	persists   *xsync.Map[string, *persist.Persist]
+	backends   *xsync.Map[string, backend.FileSystemBackend]
 	// releases holds one release state per mounted volume: releaseVolume can
 	// be reached from two goroutines at unmount (Unmount, and the Wait
 	// goroutine woken by the FUSE detach); whichever runs second must WAIT for
@@ -83,9 +83,9 @@ type SingleVolumeMounterImpl struct {
 	// it used to return success at once, the CLI then closed its gRPC client
 	// and exited mid-flush, and the deferred writes were left behind (found
 	// dogfooding: the tail of a tar extract missing on the server).
-	releases *xsync.MapOf[string, *releaseState]
+	releases *xsync.Map[string, *releaseState]
 	// coords holds each write-caching volume's WAL coordinator (for WALStats).
-	coords *xsync.MapOf[string, *wal.Coordinator]
+	coords *xsync.Map[string, *wal.Coordinator]
 }
 
 // releaseState makes one volume's release happen once; every caller waits
@@ -116,12 +116,12 @@ func NewSingleVolumeMounter(client grpcclient.Client, fuseCfg *config.FUSEConfig
 		cache:      cacheCfg,
 		wal:        walCfg,
 		rawIDs:     rawIDs,
-		mounts:     xsync.NewMapOf[string, mountHandle](),
-		mountPaths: xsync.NewMapOf[string, string](),
-		persists:   xsync.NewMapOf[string, *persist.Persist](),
-		backends:   xsync.NewMapOf[string, backend.FileSystemBackend](),
-		releases:   xsync.NewMapOf[string, *releaseState](),
-		coords:     xsync.NewMapOf[string, *wal.Coordinator](),
+		mounts:     xsync.NewMap[string, mountHandle](),
+		mountPaths: xsync.NewMap[string, string](),
+		persists:   xsync.NewMap[string, *persist.Persist](),
+		backends:   xsync.NewMap[string, backend.FileSystemBackend](),
+		releases:   xsync.NewMap[string, *releaseState](),
+		coords:     xsync.NewMap[string, *wal.Coordinator](),
 	}
 }
 
@@ -650,10 +650,13 @@ func (m *SingleVolumeMounterImpl) releaseVolume(volume string) error {
 	}
 	rs.once.Do(func() {
 		rs.err = m.doRelease(volume)
-		m.releases.Compute(volume, func(cur *releaseState, loaded bool) (*releaseState, bool) {
+		m.releases.Compute(volume, func(cur *releaseState, loaded bool) (*releaseState, xsync.ComputeOp) {
 			// Drop only OUR state: a remount may already have registered a
-			// new one for the volume.
-			return cur, loaded && cur == rs
+			// new one for the volume, or ours may already be gone.
+			if loaded && cur == rs {
+				return nil, xsync.DeleteOp
+			}
+			return cur, xsync.CancelOp
 		})
 		close(rs.done)
 	})

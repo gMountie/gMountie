@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/pkg/errors"
-	"github.com/puzpuzpuz/xsync/v3"
+	"github.com/puzpuzpuz/xsync/v4"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 )
@@ -229,7 +229,7 @@ type sessionImpl struct {
 	principal string // set once at Create; never mutated
 	serial    string // canonical cert SerialKey; "" for basic-auth
 	fdNum     atomic.Uint64
-	files     *xsync.MapOf[uint64, *FileEntry]
+	files     *xsync.Map[uint64, *FileEntry]
 	replies   *lru.Cache[string, any]
 	sf        singleflight.Group
 	metrics   SessionMetrics // never nil; manager injects its sink
@@ -357,8 +357,8 @@ type pendingReap struct {
 }
 
 type sessionManagerImpl struct {
-	sessions             *xsync.MapOf[string, *sessionImpl]
-	reapers              *xsync.MapOf[string, *pendingReap]
+	sessions             *xsync.Map[string, *sessionImpl]
+	reapers              *xsync.Map[string, *pendingReap]
 	grace                time.Duration
 	idempotencyCacheSize int
 	metrics              SessionMetrics
@@ -387,8 +387,8 @@ func NewSessionManager(opts SessionManagerOptions) SessionManager {
 	}
 	return &sessionManagerImpl{
 		maxFiles:             maxFiles,
-		sessions:             xsync.NewMapOf[string, *sessionImpl](),
-		reapers:              xsync.NewMapOf[string, *pendingReap](),
+		sessions:             xsync.NewMap[string, *sessionImpl](),
+		reapers:              xsync.NewMap[string, *pendingReap](),
 		grace:                grace,
 		idempotencyCacheSize: cacheSize,
 		metrics:              m,
@@ -406,7 +406,7 @@ func (m *sessionManagerImpl) Create(principal, serial string) (string, error) {
 		id:        id,
 		principal: principal,
 		serial:    serial,
-		files:     xsync.NewMapOf[uint64, *FileEntry](),
+		files:     xsync.NewMap[uint64, *FileEntry](),
 		replies:   replies,
 		metrics:   m.metrics,
 		maxFiles:  m.maxFiles,
