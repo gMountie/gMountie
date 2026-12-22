@@ -244,7 +244,10 @@ client's WAL identity `(principal, volume, wal_epoch)`, not to a session:
   wal_epoch}`); `Arbiter.Reclaim` re-binds that identity's entries to the new
   session. A piggybacked `DelegationRequest` and an `Apply` stream do the same,
   so the returning holder is never a contender of its own grant and keeps its
-  gen (its pending ops stay valid). The server **answers the hello**
+  gen (its pending ops stay valid). A mount opens the stream and waits for the
+  hello's answer **before** the kernel's first request
+  (`SingleVolumeMounterImpl.greet`): after a crash the server still holds the
+  grant for the old session, and an unannounced request would be a stranger's. The server **answers the hello**
   (`RecallMsg{hello_reply, held_gens}`): any grant the client holds whose gen
   is missing was fenced while it was away and is dropped at once
   (`Manager.Confirm`) — not at its next, failing flush. An untagged client (no

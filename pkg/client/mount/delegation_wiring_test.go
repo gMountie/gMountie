@@ -93,7 +93,7 @@ func (s *DelegationWiringSuite) TestRecallGoroutineExitsOnClose() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		mounter.runRecallLoop(ctx, mgr, "test-vol")
+		mounter.runRecallLoop(ctx, mgr, "test-vol", nil)
 	}()
 
 	// Wait until the goroutine is alive (stream opened).
@@ -163,7 +163,7 @@ func (s *DelegationWiringSuite) TestRecallGoroutineDeliversOnRecall() {
 	mgr.SetCancel(cancel)
 	defer mgr.Close()
 
-	go mounter.runRecallLoop(ctx, mgr, "test-vol")
+	go mounter.runRecallLoop(ctx, mgr, "test-vol", nil)
 
 	// Wait for the RecallAck.
 	select {
@@ -229,7 +229,7 @@ func (s *DelegationWiringSuite) TestRecallGoroutineSendsAbortAckOnFlushFailure()
 	mgr.SetCancel(cancel)
 	defer mgr.Close()
 
-	go mounter.runRecallLoop(ctx, mgr, "test-vol")
+	go mounter.runRecallLoop(ctx, mgr, "test-vol", nil)
 
 	select {
 	case ack := <-ackSent:
@@ -290,7 +290,7 @@ func (s *DelegationWiringSuite) TestRecallGoroutineAbortAckMapsTransientHaltToEA
 	mgr.SetCancel(cancel)
 	defer mgr.Close()
 
-	go mounter.runRecallLoop(ctx, mgr, "test-vol")
+	go mounter.runRecallLoop(ctx, mgr, "test-vol", nil)
 
 	select {
 	case ack := <-ackSent:
