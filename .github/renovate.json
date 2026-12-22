@@ -83,6 +83,12 @@
       "automerge": true
     },
     {
+      "description": "A digest has no release date, so waiting for its age never ends and would block the automerge above",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pinDigest"],
+      "minimumReleaseAge": null
+    },
+    {
       "description": "Same full version, different commit: either our version comment is wrong or someone moved the tag. Never merged unseen",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["digest"],
