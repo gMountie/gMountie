@@ -422,6 +422,14 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	m.backends.Store(volume, composed)
 	m.releases.Store(volume, &releaseState{done: make(chan struct{})})
 
+	// Say who we are before the kernel's first request: see greet.
+	var greeting *recallStream
+	if delMgr != nil {
+		recallCtx, cancel := context.WithCancel(context.Background())
+		delMgr.SetCancel(cancel) // a failed mount's rollback closes the manager
+		greeting = m.greet(recallCtx, delMgr, volume, m.client.MetaTimeout())
+	}
+
 	handle, err := establishMount(mountPath, volume, m.client.GetEndpoint(), composed, m.fuse, params.MaxWriteBytes, params.DefaultPermissions)
 	if err == nil && remoteSrc != nil {
 		// Push events must also invalidate the KERNEL caches (dentries cached
@@ -473,53 +481,134 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 			// func that stopFlusher invokes so a fast unmount does not hang.
 			coord.StartupReplay(context.Background())
 		}
-		m.startRecallGoroutine(delMgr, volume)
+		go m.runRecallLoop(greeting.ctx, delMgr, volume, greeting)
 	}
 
 	return nil
 }
 
-// startRecallGoroutine starts the background goroutine that drains the
-// server-pushed Recall stream. It creates a context whose cancellation is
-// wired into delMgr.Close() via SetCancel, so the goroutine exits cleanly
-// on unmount. The goroutine models the reconnect loop of the Subscribe
-// consumer in pkg/client/backend/cache/subscriber.go.
-func (m *SingleVolumeMounterImpl) startRecallGoroutine(mgr *delegation.Manager, volume string) {
-	ctx, cancel := context.WithCancel(context.Background())
-	mgr.SetCancel(cancel)
-	go m.runRecallLoop(ctx, mgr, volume)
-}
-
-// runRecallLoop is the blocking body of the recall goroutine. It is separated
-// from startRecallGoroutine so tests can drive it directly (same package,
-// no FUSE required). It reconnects with exponential backoff (1s → 30s) and
-// exits when ctx is cancelled.
 // recallMaxBackoff caps the Recall-stream reopen backoff (well under the
 // server's reclaim_wait, default 30s).
 const recallMaxBackoff = 5 * time.Second
 
-func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delegation.Manager, volume string) {
+// recallStream is an open Recall stream whose hello has been sent.
+type recallStream struct {
+	// ctx is the lifetime of the mount's recall loop, not of this one stream.
+	ctx    context.Context
+	stream proto.RpcFs_RecallClient // nil when it could not be opened
+	// asked: the grants the hello asked about. The reply only judges those; a
+	// grant received after the hello is not in the reply's snapshot and must
+	// not be dropped as fenced (see Manager.Confirm).
+	asked []uint64
+	// early holds messages that arrived while greet waited for the hello reply.
+	early []*proto.RecallMsg
+}
+
+func (r *recallStream) recv() (*proto.RecallMsg, error) {
+	if len(r.early) > 0 {
+		msg := r.early[0]
+		r.early = r.early[1:]
+		return msg, nil
+	}
+	return r.stream.Recv()
+}
+
+// openRecallStream opens the stream and says hello: it names the WAL identity
+// behind this session, so the server re-binds this client's grants (dormant
+// after a reconnect or a server restart) to the current session.
+func (m *SingleVolumeMounterImpl) openRecallStream(ctx context.Context, mgr *delegation.Manager, volume string) (*recallStream, error) {
+	stream, err := m.client.Fs().Recall(ctx, waitForReady())
+	if err != nil {
+		return nil, err
+	}
+	rs := &recallStream{ctx: ctx, stream: stream}
+	if ep := mgr.WalEpoch(); ep != "" {
+		rs.asked = mgr.HeldGens()
+		_ = stream.Send(&proto.RecallAck{RecallId: 0, Volume: volume, WalEpoch: ep})
+	}
+	return rs, nil
+}
+
+// greet opens the mount's first Recall stream and waits until the server has
+// answered its hello. This has to happen before the mount's first request.
+//
+// After a crash the server still holds this client's grant for its old session.
+// A request from the new session, before the hello, is a stranger's request to
+// the server: it waits reclaim_wait for the holder to come back, and then fences
+// it. The mount hung for half a minute and then lost the writes that the crash
+// had left in the log, although nobody else used the volume.
+//
+// Best effort: without an answer in time (server unreachable, or write caching
+// off) the mount goes on, and the recall loop reopens the stream.
+func (m *SingleVolumeMounterImpl) greet(ctx context.Context, mgr *delegation.Manager, volume string, timeout time.Duration) *recallStream {
+	type result struct {
+		rs  *recallStream
+		err error
+	}
+	streamCtx, stop := context.WithCancel(ctx)
+	greeted := false
+	defer func() {
+		if !greeted {
+			stop() // else the stream lives on, until ctx ends
+		}
+	}()
+	answered := make(chan result, 1)
+	go func() {
+		rs, err := m.openRecallStream(streamCtx, mgr, volume)
+		for err == nil && mgr.WalEpoch() != "" {
+			var msg *proto.RecallMsg
+			if msg, err = rs.stream.Recv(); err != nil {
+				break
+			}
+			rs.early = append(rs.early, msg) // the loop handles it, the reply included
+			if msg.GetHelloReply() {
+				break
+			}
+		}
+		answered <- result{rs, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-answered:
+		if res.err == nil {
+			greeted = true
+			res.rs.ctx = ctx
+			return res.rs
+		}
+		if status.Code(res.err) != codes.FailedPrecondition {
+			log.Log.Warn("could not reclaim this client's write-cache grants before mounting; retrying in the background",
+				zap.String("volume", volume), zap.Error(res.err))
+		}
+	case <-timer.C:
+		log.Log.Warn("the server did not confirm this client's write-cache grants in time; retrying in the background",
+			zap.String("volume", volume))
+	}
+	return &recallStream{ctx: ctx}
+}
+
+// runRecallLoop is the blocking body of the recall goroutine: it drains the
+// server-pushed Recall stream, starting with the one greet opened (first; nil
+// or without a stream = open one). It is a method of its own so tests can drive
+// it directly (same package, no FUSE required). It reconnects with exponential
+// backoff and exits when ctx is cancelled, which delMgr.Close() does on unmount.
+// The reconnect loop is modelled on pkg/client/backend/cache/subscriber.go.
+func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delegation.Manager, volume string, first *recallStream) {
 	backoff := time.Second
 	writeCachingOffLogged := false
 	for ctx.Err() == nil {
-		stream, err := m.client.Fs().Recall(ctx, waitForReady())
+		rs, err := first, error(nil)
+		first = nil
+		if rs == nil || rs.stream == nil {
+			rs, err = m.openRecallStream(ctx, mgr, volume)
+		}
 		if err == nil {
 			// Reset backoff on a successful stream open so that after a
 			// server restart the goroutine doesn't stay pinned at the max.
 			backoff = time.Second
-			// Hello: name the WAL identity behind this session, so the server
-			// re-binds this client's grants (dormant after a reconnect or a
-			// server restart) to the current session — grant reclaim.
-			// asked: the grants this hello asks about. The reply only judges
-			// those; a grant received after the hello is not in the reply's
-			// snapshot and must not be dropped as fenced (see Confirm).
-			var asked []uint64
-			if ep := mgr.WalEpoch(); ep != "" {
-				asked = mgr.HeldGens()
-				_ = stream.Send(&proto.RecallAck{RecallId: 0, Volume: volume, WalEpoch: ep})
-			}
+			stream := rs.stream
 			for {
-				msg, rerr := stream.Recv()
+				msg, rerr := rs.recv()
 				if rerr != nil {
 					if status.Code(rerr) == codes.FailedPrecondition {
 						// The server runs with server.delegation.policy=off: it
@@ -539,7 +628,7 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 					// The server's answer to our hello: drop any grant it fenced
 					// while we were away (else our cache trusts it and new ops are
 					// deferred under a dead gen until a flush fails).
-					mgr.Confirm(asked, msg.GetHeldGens())
+					mgr.Confirm(rs.asked, msg.GetHeldGens())
 					continue
 				}
 				if err := mgr.OnRecall(ctx, msg.GetRoot()); err != nil {
