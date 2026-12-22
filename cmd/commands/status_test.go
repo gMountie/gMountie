@@ -10,6 +10,8 @@ import (
 
 	"github.com/adrg/xdg"
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type StatusSuite struct {
@@ -119,7 +121,13 @@ func (s *StatusSuite) TestHeartbeatWritesHealthAndStops() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMountHeartbeat(mountState{Mountpoint: "/mnt/hb", Volume: "v", PID: 7}, healthy.Load,
+		runMountHeartbeat(mountState{Mountpoint: "/mnt/hb", Volume: "v", PID: 7},
+			func() (bool, string) {
+				if healthy.Load() {
+					return true, ""
+				}
+				return false, sessionProblem(status.Error(codes.Unauthenticated, "no"))
+			},
 			func() *walSummary { return &walSummary{PendingOps: 3, PendingBytes: 4096} }, stop)
 	}()
 
@@ -132,7 +140,7 @@ func (s *StatusSuite) TestHeartbeatWritesHealthAndStops() {
 	healthy.Store(false)
 	s.Eventually(func() bool {
 		st, ok, err := findMountState("/mnt/hb")
-		return err == nil && ok && !st.Healthy
+		return err == nil && ok && !st.Healthy && st.Problem == "login refused"
 	}, 5*time.Second, 5*time.Millisecond, "heartbeat must reflect the latest session health")
 	close(stop)
 	<-done

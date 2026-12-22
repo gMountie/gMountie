@@ -17,11 +17,13 @@ import (
 
 	grpcmocks "go.gmountie.dev/gmountie/internal/mocks/pkg/client/grpc"
 	mockProto "go.gmountie.dev/gmountie/internal/mocks/pkg/proto"
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/grpc"
 )
 
 // captureWriteDrain is a test double for WriteDrain that records the Drain call
@@ -36,14 +38,14 @@ type captureWriteDrain struct {
 
 func (d *captureWriteDrain) Drain(
 	ctx context.Context,
-	path string,
+	path *backend.LivePath,
 	pendingData []byte,
 	pendingOff int64,
 	requestID string,
 	wireFlush func(ctx context.Context, data []byte, off int64, reqID string) proto.FsError,
 ) proto.FsError {
 	d.called = true
-	d.captPath = path
+	d.captPath = path.Get()
 	d.captData = append([]byte(nil), pendingData...)
 	d.captOff = pendingOff
 	d.captReqID = requestID
@@ -123,6 +125,37 @@ func (s *WriteDrainWiringSuite) TestWithWriteDrain_DrainIsCalledWithPath() {
 	s.Assert().Equal(pending, s.drain.captData, "Drain must receive the pending bytes")
 	s.Assert().Equal(int64(5), s.drain.captOff, "Drain must receive the correct offset")
 	s.Assert().NotEmpty(s.drain.captReqID, "Drain must receive a non-empty requestID")
+}
+
+// TestIdleWriteReachesTheServer: a small write nobody flushes is sent on its
+// own after idleFlushAfter, once, and a released handle sends nothing.
+func (s *WriteDrainWiringSuite) TestIdleWriteReachesTheServer() {
+	old := idleFlushAfter
+	idleFlushAfter = 20 * time.Millisecond
+	defer func() { idleFlushAfter = old }()
+	h := s.newHandle("/log", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	sent := make(chan string, 2)
+	s.fileClient.EXPECT().WriteAndFlush(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, r *proto.WriteAndFlushRequest, _ ...grpc.CallOption) (*proto.WriteAndFlushReply, error) {
+			sent <- string(r.Data)
+			return &proto.WriteAndFlushReply{Written: uint32(len(r.Data))}, nil
+		}).Once()
+
+	_, st := h.write([]byte("one "), 0)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	_, st = h.write([]byte("two"), 4)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	select {
+	case got := <-sent:
+		s.Equal("one two", got)
+	case <-time.After(5 * time.Second):
+		s.FailNow("the idle write was never sent")
+	}
+	s.Eventually(func() bool { return !h.isDirty() }, time.Second, time.Millisecond,
+		"close must not need another round trip")
+	h.release()
+	time.Sleep(3 * idleFlushAfter)
+	s.Empty(sent)
 }
 
 // TestWithWriteDrain_NilOptionIsNoop verifies that WithWriteDrain(nil) leaves

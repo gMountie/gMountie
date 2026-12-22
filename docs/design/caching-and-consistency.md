@@ -60,8 +60,7 @@ Caches the result of `Stat` and `Lookup` — the `io.Attr` struct that
 corresponds to a `fuse.Attr`. Keyed by path string. Entries carry an
 `expiresAt` timestamp from insert time.
 
-- **TTL:** 5 minutes (`cache.attr_ttl`). Early versions used a 5 s TTL;
-  the current 5-minute default reflects Subscribe push being the primary
+- **TTL:** 30 seconds (`cache.attr_ttl`). Subscribe push is the primary
   freshness signal. TTL is the safety net for out-of-band changes and
   emit-path bugs.
 - **Population:** read-through on `Stat` miss and `Lookup` miss. Also
@@ -72,11 +71,14 @@ corresponds to a `fuse.Attr`. Keyed by path string. Entries carry an
 - **Persistence:** yes — gob-encoded `persistedAttr{Attr, Version, ExpiresAt,
   Negative}` in the `attr` bbolt bucket.
 
-**Hard-linked files are not cached.** The cache is keyed by path, and a
+**Hard-linked files are cached for one second at most.** The cache is keyed by path, and a
 non-directory with more than one link has other names: a write, chmod or
 unlink through one of them would leave this name's entry stale. So an attr
-with `Nlink > 1` (directories aside) is never stored, and such a file's
-`Stat` always reaches the server. The WAL layer writes these files through
+with `Nlink > 1` (directories aside) lives for `linkedAttrTTL` (1 s), and dies
+at once with any local change or pushed event on *any* path
+(`invalGen.total`). That is just enough for the stats that follow a listing:
+without it, `ls -l` of 300 hard-linked files took 300 round trips. Such
+entries are never edited in place, nor taken from a mutation's reply. The WAL layer writes these files through
 for the same reason (`multiLinked`).
 
 The FUSE adapter keeps one go-fuse inode for every name of a hard-linked
@@ -90,7 +92,7 @@ stale name.
 
 Caches the `[]io.DirEntry` result of `ListDir`. Keyed by directory path.
 
-- **TTL:** 5 minutes (`cache.dir_ttl`). Same policy as attr.
+- **TTL:** 30 seconds (`cache.dir_ttl`). Same policy as attr.
 - **Population:** read-through on `ListDir` miss; and an **empty** listing for
   a directory this client just created with `Mkdir` (known empty).
 - **Local mutations edit it in place.** A successful `Create`, `Symlink`,
@@ -459,9 +461,10 @@ it is the last line of defence for two cases Subscribe cannot cover:
 2. **Emit-path bugs** — if a server handler fails to call `eventBus.Emit`
    after a successful mutation. The TTL bounds the staleness window.
 
-The defaults are deliberately long (5 min for attr and dir, 30 s for negative)
-because Subscribe handles the common case; TTL need only bound the worst-case
-lag, not the steady-state lag.
+The defaults (30 s for attr, dir and negative) bound case 1, which is ordinary
+use: a folder that a program on the server also writes to. An expired entry
+costs one cheap round trip, and changes made through gMountie never wait for
+it.
 
 Setting a TTL to `0` disables time-based expiry for that tier entirely.
 Operators who fully trust Subscribe (single-tenant servers, no out-of-band
@@ -781,8 +784,8 @@ All keys are under the `cache` prefix. Env vars use `GMOUNTIE_CACHE_*`.
 | `cache.memory_max_bytes` | `268435456` (256 MiB) | In-memory tier byte cap across all sub-caches. `0` = unbounded. |
 | `cache.disk_max_bytes` | `10737418240` (10 GiB) | On-disk `chunks/` byte cap. `0` = unbounded. |
 | `cache.chunk_size_bytes` | `1048576` (1 MiB) | Data cache chunk granularity. Range: `[4096, 16777216]`. |
-| `cache.attr_ttl` | `5m` | Positive attr cache TTL. `0` = no expiry. |
-| `cache.dir_ttl` | `5m` | Dir listing cache TTL. `0` = no expiry. |
+| `cache.attr_ttl` | `30s` | Positive attr cache TTL. `0` = no expiry. |
+| `cache.dir_ttl` | `30s` | Dir listing cache TTL. `0` = no expiry. |
 | `cache.negative_ttl` | `30s` | Negative (ENOENT) attr cache TTL. `0` = no expiry. |
 | `cache.xattr_ttl` | `5m` | XAttr names cache TTL per entry. `0` = no expiry. |
 

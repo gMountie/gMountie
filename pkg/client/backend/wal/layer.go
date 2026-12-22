@@ -873,6 +873,19 @@ func (l *Layer) recordDeferred(ctx context.Context, op Op) error {
 	}
 }
 
+// recordNameChange is recordDeferred for a rename or unlink: moveHandles moves
+// or detaches the inner layers' open handles in one step with the record, so no
+// buffered write is recorded under the old name in between (Coordinator.names).
+func (l *Layer) recordNameChange(ctx context.Context, op Op, moveHandles func()) error {
+	l.coord.names.Lock()
+	defer l.coord.names.Unlock()
+	err := l.recordDeferred(ctx, op)
+	if err == nil {
+		moveHandles()
+	}
+	return err
+}
+
 // deferOrForward is the shared status-only body: defer via the WAL, or forward
 // to inner when not write-delegated, or EIO on a durable-append failure.
 func (l *Layer) deferOrForward(ctx context.Context, op Op, forward func() proto.FsError) proto.FsError {
@@ -940,12 +953,13 @@ func (l *Layer) Unlink(ctx context.Context, path string) proto.FsError {
 	defer l.nsMu.Unlock()
 	undo := l.orphanOpenAt(path) // open handles keep the unlinked file (#274)
 	var st proto.FsError
-	switch err := l.recordDeferred(ctx, Op{Kind: OpUnlink, Path: path}); {
+	// Inner handles open on the file detach too: the deferred unlink never
+	// reaches them, and the name may be re-created (#279).
+	switch err := l.recordNameChange(ctx, Op{Kind: OpUnlink, Path: path}, func() {
+		backend.NotifyDeferredUnlink(l.Inner, path)
+	}); {
 	case err == nil:
 		st = proto.FsError_FS_OK
-		// Inner handles open on the file detach too: the deferred unlink
-		// never reaches them, and the name may be re-created (#279).
-		backend.NotifyDeferredUnlink(l.Inner, path)
 	case stderrors.Is(err, ErrNotDelegated):
 		st = l.Inner.Unlink(ctx, path)
 	default:
@@ -1039,12 +1053,13 @@ func (l *Layer) rename(ctx context.Context, oldPath, newPath string, flags uint3
 	// state on either endpoint is flushed (#262).
 	if flags == 0 {
 		op := Op{Kind: OpRename, Path: oldPath, NewPath: newPath}
-		switch err := l.recordDeferred(ctx, op); {
+		// Inner handles follow (or, replaced, detach) as well: the deferred
+		// rename never reaches them (#279).
+		switch err := l.recordNameChange(ctx, op, func() {
+			backend.NotifyDeferredRename(l.Inner, oldPath, newPath)
+		}); {
 		case err == nil:
 			l.open.Rename(oldPath, newPath)
-			// Inner handles follow (or, replaced, detach) as well: the
-			// deferred rename never reaches them (#279).
-			backend.NotifyDeferredRename(l.Inner, oldPath, newPath)
 			return proto.FsError_FS_OK
 		case stderrors.Is(err, ErrNotOwned), stderrors.Is(err, ErrNotDelegated):
 			// Not deferrable: run synchronously below.

@@ -70,6 +70,9 @@ type Client interface {
 	// its on-disk record so `gmountie status` can distinguish a working mount
 	// from one whose session is locked out (revoked/expired cert).
 	SessionLive() bool
+	// SessionProblem is why the session is not live: the last error of trying
+	// to restore it. nil while it is live or before the first attempt.
+	SessionProblem() error
 	// PerFileConfig returns the runtime knobs each newly-opened GrpcFile
 	// inherits from the Client. Bundling them keeps the interface from
 	// widening on every new per-file feature.
@@ -455,6 +458,14 @@ func (c *ClientImpl) SessionLive() bool {
 		return false
 	}
 	return c.handshake.IsHealthy()
+}
+
+// SessionProblem returns why the session is not live (see Client).
+func (c *ClientImpl) SessionProblem() error {
+	if c.handshake == nil {
+		return nil
+	}
+	return c.handshake.Problem()
 }
 
 // MetaTimeout returns the per-RPC timeout for metadata operations.

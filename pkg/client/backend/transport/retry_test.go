@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
+	"go.gmountie.dev/gmountie/pkg/proto"
 
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"
@@ -306,4 +307,70 @@ func (s *RetryOpSuite) TestLifetimeCancelAborts() {
 
 func TestRetryOpSuite(t *testing.T) {
 	suite.Run(t, new(RetryOpSuite))
+}
+
+// A signal to the application ends an op that has been stuck for a while.
+func (s *RetryOpSuite) TestInterruptEndsStuckOp() {
+	f := &fakeRetryClient{id: "A", life: context.Background(), window: time.Minute, meta: time.Minute}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the signal arrives at once; it counts from interruptAfter on
+	start := time.Now()
+	_, err := retryOp[int](f, ctx, "GetAttr", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+		<-ctx.Done() // a server that swallows packets
+		return 0, status.FromContextError(ctx.Err()).Err()
+	})
+	s.Equal(proto.FsError_FS_EINTR, statusFromRPCError(err))
+	s.InDelta(interruptAfter.Seconds(), time.Since(start).Seconds(), 1)
+}
+
+// An early signal is ignored: the Go runtime sends itself plenty.
+func (s *RetryOpSuite) TestEarlyInterruptIsIgnored() {
+	f := &fakeRetryClient{id: "A", life: context.Background(), window: time.Minute, meta: time.Minute}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := retryOp[int](f, ctx, "GetAttr", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+		time.Sleep(20 * time.Millisecond)
+		return 7, ctx.Err()
+	})
+	s.Require().NoError(err)
+	s.Equal(7, got)
+}
+
+// Ops that carry the application's data are never given up on a signal: a
+// Ctrl-C during a short outage must not lose what was already written.
+func (s *RetryOpSuite) TestInterruptNeverDropsData() {
+	for _, op := range []string{"Write", "WriteAndFlush", "Fsync", "Release", "FSetAttr", "Allocate", "CopyFileRange", "SetLk"} {
+		s.False(isInteractive(op, classFdOp), op)
+	}
+	s.False(isInteractive("FsyncPath", classIdempotentRead))
+	s.True(isInteractive("Read", classFdOp))
+	s.True(isInteractive("Mkdir", classPathMutation))
+}
+
+// The ops of one command share the retry window instead of waiting one each.
+func (s *RetryOpSuite) TestOutageSharesTheWindow() {
+	var o outage
+	const window = time.Minute
+	t0 := time.Now()
+	s.Equal(t0.Add(window), o.deadline(t0, window), "no outage: the full window")
+	o.failed(t0, window)
+	o.failed(t0.Add(59*time.Second), window)
+	s.Equal(t0.Add(window), o.deadline(t0.Add(20*time.Second), window), "counted from the start of the outage")
+	late := t0.Add(61 * time.Second)
+	s.Equal(late.Add(outageGrace), o.deadline(late, window), "after the window: a short try")
+	idle := t0.Add(time.Hour)
+	s.Equal(idle.Add(window), o.deadline(idle, window), "an old failure says nothing about now")
+	o.answered()
+	s.Equal(late.Add(window), o.deadline(late, window), "the server answered")
+}
+
+// A slow but healthy first attempt is not cut to a short retry window.
+func (s *RetryOpSuite) TestFirstAttemptKeepsItsTime() {
+	f := &fakeRetryClient{id: "A", life: context.Background(), window: time.Second, meta: time.Minute}
+	_, err := retryOp[int](f, context.Background(), "Fsync", classFdOp, f.meta, func(ctx context.Context) (int, error) {
+		d, _ := ctx.Deadline()
+		s.Greater(time.Until(d), 50*time.Second)
+		return 0, nil
+	})
+	s.NoError(err)
 }

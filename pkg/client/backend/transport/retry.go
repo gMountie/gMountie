@@ -4,8 +4,10 @@ import (
 	"go.uber.org/zap"
 
 	"context"
+	"sync/atomic"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
@@ -21,6 +23,8 @@ import (
 const (
 	retryInitialDelay = 100 * time.Millisecond
 	retryMaxDelay     = 1 * time.Second
+	// retryStallWarnAfter: a retry still running after this long is logged.
+	retryStallWarnAfter = 10 * time.Second
 )
 
 // isRetryableGrpcError reports whether the given error came back from a gRPC
@@ -78,45 +82,84 @@ var _ retryClient = (grpcclient.Client)(nil)
 // retryOp runs fn under the transient-retry window. fuseCtx supplies caller
 // values; each attempt gets its own perAttempt deadline derived from a
 // background base and cancelled when the client lifetime ends (unmount/Close),
-// so a spurious FUSE_INTERRUPT can't abort the RPC but unmount can. Transient
+// so a spurious FUSE_INTERRUPT can't abort the RPC but unmount can. An
+// interactive op (isInteractive) that has run for interruptAfter does honour
+// the interrupt and fails with EINTR, so Ctrl-C works while the server is down;
+// it also shares its retry window with the ops before it (outage). Transient
 // errors (Unavailable/DeadlineExceeded) retry with backoff until the window
 // elapses; permanent errors return immediately. On a session-id change
 // (Create-fallback recovery), only classIdempotentRead keeps retrying — fd-ops
 // and path-mutations stop because their fd is dead / the new idempotency cache
 // is empty.
-// retryStallWarnAfter: a retry still running after this long is logged.
-const retryStallWarnAfter = 10 * time.Second
-
 func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opClass, perAttempt time.Duration, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	window := c.RetryWindow()
 	life := c.Lifetime()
 	startID := c.SessionID()
-	deadline := time.Now().Add(window)
+	start := time.Now()
+	deadline := start.Add(window)
 	backoff := retryInitialDelay
 	ambiguous := false // some attempt may have executed server-side
-	start := time.Now()
-	warned := false // the "still retrying" warning was logged
+	warned := false    // the "still retrying" warning was logged
 
-	for {
-		// Per-attempt ctx: carries fuseCtx values, own deadline, NOT cancelled
-		// by the FUSE op ctx (async-preemption fix preserved), but cancelled by
+	out := &outage{} // private unless the client shares one
+	if oc, ok := c.(interface{ outage() *outage }); ok {
+		out = oc.outage()
+	}
+
+	// base is the parent of every attempt. It is not cancelled by the FUSE op
+	// ctx itself (async-preemption fix preserved).
+	base, cancelBase := context.WithCancel(context.WithoutCancel(fuseCtx))
+	defer cancelBase()
+	var interrupted atomic.Bool
+	if isInteractive(op, class) {
+		deadline = out.deadline(start, window)
+		// Runs on its own goroutine, and only for an op that is this slow.
+		timer := time.AfterFunc(interruptAfter, func() {
+			select {
+			case <-fuseCtx.Done():
+				interrupted.Store(true)
+				cancelBase()
+			case <-base.Done():
+			}
+		})
+		defer timer.Stop()
+	}
+
+	for attempt := 0; ; attempt++ {
+		// Per-attempt ctx: carries fuseCtx values, own deadline, cancelled by
 		// the client lifetime.
-		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(fuseCtx), perAttempt)
+		timeout := perAttempt
+		if retrying := attempt > 0 || deadline.Before(start.Add(window)); retrying && window > 0 {
+			// Not the first try, or the server is known to be down: stay near
+			// the deadline. With a server that swallows packets a single
+			// attempt otherwise takes all of perAttempt.
+			timeout = min(perAttempt, max(time.Until(deadline), outageGrace))
+		}
+		attemptCtx, cancel := context.WithTimeout(base, timeout)
 		stop := context.AfterFunc(life, cancel)
 		res, err := fn(attemptCtx)
 		stop()
 		cancel()
 
 		if err == nil {
+			out.answered()
 			if warned {
 				log.Log.Info("server answering again; operation recovered",
 					zap.String("op", op), zap.Duration("after", time.Since(start).Round(time.Second)))
 			}
 			return res, nil
 		}
+		if interrupted.Load() {
+			return zero, errFromStatus(proto.FsError_FS_EINTR)
+		}
 		if !isRetryableGrpcError(err) {
 			return zero, err // permanent
+		}
+		if isAmbiguousGrpcError(err) {
+			out.failed(time.Now(), window)
+		} else {
+			out.answered() // "session not found" is an answer
 		}
 		ambiguous = ambiguous || isAmbiguousGrpcError(err)
 		if window <= 0 || life.Err() != nil {
@@ -157,6 +200,8 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		case <-time.After(sleep):
 		case <-life.Done():
 			return zero, err
+		case <-base.Done():
+			return zero, errFromStatus(proto.FsError_FS_EINTR)
 		}
 		if backoff < retryMaxDelay {
 			backoff *= 2

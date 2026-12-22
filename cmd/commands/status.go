@@ -68,8 +68,12 @@ func renderMountStates(out io.Writer, states []mountState) {
 			_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t%s: run gmountie unmount %s\t-\t-\n", st.Mountpoint, state, st.Mountpoint)
 			continue
 		}
+		health := mountStatusOf(st, now)
+		if health == mountStatusDegraded && st.Problem != "" {
+			health += " (" + st.Problem + ")"
+		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
-			st.Mountpoint, st.Volume, st.Server, st.PID, uptime(st.StartedAt), mountStatusOf(st, now),
+			st.Mountpoint, st.Volume, st.Server, st.PID, uptime(st.StartedAt), health,
 			onOff(st.Cache), writesSummary(st.WAL, now))
 		if st.LogPath != "" {
 			logs = append(logs, fmt.Sprintf("  %s: %s", st.Mountpoint, st.LogPath))

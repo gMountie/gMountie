@@ -1109,7 +1109,7 @@ func (s *FlushSuite) TestDrainToQuarantinedPathGoesToWire() {
 	}
 	var st proto.FsError
 	s.within("Drain", func() {
-		st = s.coord.Drain(context.Background(), "bad/f", []byte("x"), 0, "r1", wire)
+		st = s.coord.Drain(context.Background(), backend.NewLivePath("bad/f"), []byte("x"), 0, "r1", wire)
 	})
 	s.Equal(proto.FsError_FS_OK, st)
 	s.Equal([]byte("x"), wired)

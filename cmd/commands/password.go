@@ -24,6 +24,12 @@ func resolveConfiguredPassword(ctx context.Context, v *viper.Viper) (string, err
 	if cmd := strings.TrimSpace(v.GetString("auth.password_command")); cmd != "" {
 		out, err := exec.CommandContext(ctx, "sh", "-c", cmd).Output()
 		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				if msg := strings.TrimSpace(string(exit.Stderr)); msg != "" {
+					return "", fmt.Errorf("auth.password_command failed: %w: %s", err, msg)
+				}
+			}
 			return "", fmt.Errorf("auth.password_command failed: %w", err)
 		}
 		return strings.TrimRight(string(out), "\r\n"), nil

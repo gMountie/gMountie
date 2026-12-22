@@ -29,12 +29,13 @@ const (
 	// 1 MiB.
 	DefaultCacheChunkSizeBytes = 1 << 20
 	// DefaultCacheAttrTTL is the per-entry lifetime for positive
-	// attribute cache hits. Relaxed from 5s to 5min in Sub-spec D now
-	// that Subscribe push is the primary freshness signal.
-	DefaultCacheAttrTTL = 5 * time.Minute
+	// attribute cache hits. Changes made through gMountie are pushed at
+	// once; this bounds how long a change made directly on the server (by
+	// another program there) stays unseen.
+	DefaultCacheAttrTTL = 30 * time.Second
 	// DefaultCacheDirTTL is the per-entry lifetime for directory
-	// listing cache hits. Relaxed from 5s to 5min in Sub-spec D.
-	DefaultCacheDirTTL = 5 * time.Minute
+	// listing cache hits. See DefaultCacheAttrTTL.
+	DefaultCacheDirTTL = 30 * time.Second
 	// DefaultCacheNegativeTTL is the per-entry lifetime for negative
 	// attribute cache entries. Relaxed from 2s to 30s in Sub-spec D;
 	// Subscribe push invalidates on delete/rename so the TTL is the

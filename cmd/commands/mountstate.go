@@ -34,6 +34,8 @@ type mountState struct {
 	// predates heartbeating (treated as healthy/unknown). See mountStatus.
 	Healthy     bool      `json:"healthy,omitempty"`
 	HeartbeatAt time.Time `json:"heartbeat_at,omitempty"`
+	// Problem is why the mount is not healthy, e.g. "login refused".
+	Problem string `json:"problem,omitempty"`
 	// Cache reports whether the client cache is on; WAL is the write cache's
 	// state (nil when write caching is off). LogPath is where a --daemon
 	// mount logs ("" for a foreground mount: its terminal).

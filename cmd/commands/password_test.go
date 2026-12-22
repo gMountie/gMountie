@@ -79,9 +79,9 @@ func (s *CredentialsSuite) TestResolveConfiguredPassword_InlineFallback() {
 
 func (s *CredentialsSuite) TestResolveConfiguredPassword_CommandFails() {
 	v := viper.New()
-	v.Set("auth.password_command", "exit 3")
+	v.Set("auth.password_command", "echo vault is locked >&2; exit 3")
 	_, err := resolveConfiguredPassword(context.Background(), v)
-	s.Error(err)
+	s.ErrorContains(err, "vault is locked")
 }
 
 // TestEOFExplainsHowToProvideAPassword (#271): with no password configured

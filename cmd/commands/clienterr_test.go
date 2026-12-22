@@ -21,7 +21,14 @@ func (s *ClientErrSuite) TestUnreachable() {
 
 func (s *ClientErrSuite) TestAuthFailed() {
 	err := remediate(status.Error(codes.Unauthenticated, "bad creds"), "host:9449", "shared")
-	s.Contains(err.Error(), "authentication failed")
+	s.Contains(err.Error(), "login refused")
+	s.NotContains(err.Error(), "genpass", "a client user can't do anything with a hash")
+}
+
+func (s *ClientErrSuite) TestVolumeDenied() {
+	err := remediate(status.Error(codes.PermissionDenied, "denied"), "host:9449", "shared")
+	s.Contains(err.Error(), `no access to volume "shared"`)
+	s.Contains(err.Error(), "gmountie ls host:9449")
 }
 
 func (s *ClientErrSuite) TestVolumeNotFound() {

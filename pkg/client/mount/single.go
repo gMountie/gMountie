@@ -186,7 +186,10 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 		}
 	}()
 
-	params, rewriter := negotiateMountParams(m.client, m.fuse, m.rawIDs, volume)
+	params, rewriter, err := negotiateMountParams(m.client, m.fuse, m.rawIDs, volume)
+	if err != nil {
+		return err
+	}
 
 	backendOpts := []transport.BackendOption{
 		transport.WithPlusListings(m.cache.Enabled),
@@ -436,6 +439,9 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 	}
 	m.mounts.Store(volume, handle)
 	m.mountPaths.Store(volume, mountPath)
+	if rewriter != nil {
+		warnIfReadOnly(transportBackend, volume, m.client.MetaTimeout())
+	}
 	if coord != nil && m.coords != nil {
 		m.coords.Store(volume, coord)
 	}

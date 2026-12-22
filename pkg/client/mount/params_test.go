@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type MountParamsSuite struct {
@@ -32,7 +34,8 @@ func (s *MountParamsSuite) TestRawIDsSkipsWhoAmI() {
 		Return(&proto.VersionReply{FrameSizeBytes: 0}, nil).Once()
 	s.client.EXPECT().Version().Return(ver).Once()
 
-	params, rewriter := negotiateMountParams(s.client, &config.FUSEConfig{MaxWriteBytes: 1 << 20}, true, "vol")
+	params, rewriter, err := negotiateMountParams(s.client, &config.FUSEConfig{MaxWriteBytes: 1 << 20}, true, "vol")
+	s.Require().NoError(err)
 	s.Equal(1<<20, params.MaxWriteBytes)
 	s.False(params.DefaultPermissions)
 	s.Nil(rewriter)
@@ -55,10 +58,24 @@ func (s *MountParamsSuite) TestSquashModeReturnsRewriterAndDefaultPermissions() 
 	}
 	s.client.EXPECT().WhoAmI(mock.Anything, "vol").Return(identity, nil).Once()
 
-	params, rewriter := negotiateMountParams(s.client, &config.FUSEConfig{MaxWriteBytes: 1 << 20}, false, "vol")
+	params, rewriter, err := negotiateMountParams(s.client, &config.FUSEConfig{MaxWriteBytes: 1 << 20}, false, "vol")
+	s.Require().NoError(err)
 	s.Equal(1<<20, params.MaxWriteBytes)
 	s.True(params.DefaultPermissions)
 	s.NotNil(rewriter)
+}
+
+// TestRefusedIdentityFailsTheMount: a user the volume has no mapping for gets
+// told so, instead of a mount on which everything fails.
+func (s *MountParamsSuite) TestRefusedIdentityFailsTheMount() {
+	ver := protomocks.NewMockVersionServiceClient(s.T())
+	ver.EXPECT().Get(mock.Anything, mock.Anything).Return(&proto.VersionReply{}, nil).Once()
+	s.client.EXPECT().Version().Return(ver).Once()
+	s.client.EXPECT().WhoAmI(mock.Anything, "vol").
+		Return(nil, status.Error(codes.PermissionDenied, "whoami: no mapping for bob")).Once()
+
+	_, _, err := negotiateMountParams(s.client, &config.FUSEConfig{MaxWriteBytes: 1 << 20}, false, "vol")
+	s.ErrorContains(err, "no mapping for bob")
 }
 
 func TestMountParamsSuite(t *testing.T) {

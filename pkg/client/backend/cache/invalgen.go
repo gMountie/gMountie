@@ -25,12 +25,14 @@ const invalGenStripes = 4096
 type invalGen struct {
 	stripes [invalGenStripes]atomic.Uint64
 	prefix  atomic.Uint64 // bumped by subtree invalidations
+	total   atomic.Uint64 // bumped by every invalidation, whatever its path
 }
 
 // genToken is a snapshot of the state a fetch must still see when it inserts.
 type genToken struct {
 	stripe uint64
 	prefix uint64
+	total  uint64 // only for hard-linked files, see attrCache.linkedCurrent
 }
 
 func (g *invalGen) stripeOf(path string) *atomic.Uint64 {
@@ -45,7 +47,9 @@ func (g *invalGen) stripeIndex(path string) uint64 {
 
 // token captures path's current generation (call BEFORE the RPC).
 func (g *invalGen) token(path string) genToken {
-	return genToken{stripe: g.stripeOf(path).Load(), prefix: g.prefix.Load()}
+	// total first: an invalidation racing this must make the token stale.
+	total := g.total.Load()
+	return genToken{stripe: g.stripeOf(path).Load(), prefix: g.prefix.Load(), total: total}
 }
 
 // current reports whether no invalidation of path (or of any subtree) ran
@@ -55,23 +59,30 @@ func (g *invalGen) current(path string, tok genToken) bool {
 }
 
 // bump records an invalidation of path (call BEFORE removing the entry).
-func (g *invalGen) bump(path string) { g.stripeOf(path).Add(1) }
+func (g *invalGen) bump(path string) {
+	g.stripeOf(path).Add(1)
+	g.total.Add(1)
+}
 
 // bumpPrefix records a subtree invalidation: every in-flight fetch is
 // invalidated (conservative — subtree invalidations are rare).
-func (g *invalGen) bumpPrefix() { g.prefix.Add(1) }
+func (g *invalGen) bumpPrefix() {
+	g.prefix.Add(1)
+	g.total.Add(1)
+}
 
 // genSnapshot is a copy of the whole table, for fetches that return entries
 // for paths not known before the RPC (a directory listing's children).
 type genSnapshot struct {
 	stripes [invalGenStripes]uint64
 	prefix  uint64
+	total   uint64
 }
 
 // snapshot captures every stripe (call BEFORE the RPC). The prefix is read
 // first so a subtree invalidation racing the copy is still detected.
 func (g *invalGen) snapshot() *genSnapshot {
-	s := &genSnapshot{prefix: g.prefix.Load()}
+	s := &genSnapshot{total: g.total.Load(), prefix: g.prefix.Load()}
 	for i := range g.stripes {
 		s.stripes[i] = g.stripes[i].Load()
 	}
@@ -81,5 +92,5 @@ func (g *invalGen) snapshot() *genSnapshot {
 // tokenAt returns path's token as of snap; with put*If it rejects the insert if
 // path was invalidated at any point since the snapshot.
 func (s *genSnapshot) tokenAt(path string) genToken {
-	return genToken{stripe: s.stripes[xxh3.HashString(path)%invalGenStripes], prefix: s.prefix}
+	return genToken{stripe: s.stripes[xxh3.HashString(path)%invalGenStripes], prefix: s.prefix, total: s.total}
 }
