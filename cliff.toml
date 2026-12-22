@@ -1,13 +1,14 @@
-# git-cliff config: the release workflow builds each release's CHANGELOG.md
-# section (and its GitHub release notes) from the conventional-commit subjects
+# git-cliff config: the release workflow builds each release's notes (GitHub
+# release, chart's Artifact Hub changes) from the conventional-commit subjects
 # since the previous release. PRs are squash-merged, so a PR title IS its
 # changelog line: write it for users.
 #
 #   feat → Added, fix → Fixed, perf → Performance; a "!" or a
 #   "BREAKING CHANGE:" footer → Breaking. Every other type is left out.
 #
-# Preview the next section: git cliff --unreleased --tag vX.Y.Z
-# (add --ignore-tags=-alpha for a stable release: it spans the alpha cycle).
+# Preview the next release's notes: git cliff <previous tag>..HEAD --tag vX.Y.Z
+# (a stable release spans its alpha cycle: start at the previous STABLE tag and
+# add --ignore-tags=-alpha).
 
 [changelog]
 header = ""

@@ -2,7 +2,7 @@
 
 All notable changes to gMountie. gMountie does not maintain backwards compatibility — wire format, config keys, and on-disk layout are versioned but not migrated — and every break is listed under **Breaking**.
 
-From v0.35.0 on, the release workflow writes each section from the merged PR titles ([conventional commits](https://www.conventionalcommits.org), see `cliff.toml`); sections up to v0.35.0 were written by hand.
+**From v0.36.0-alpha.2 on, the changelog is the [GitHub releases page](https://github.com/gMountie/gMountie/releases)**, written from the merged PR titles. This file keeps the history up to v0.36.0-alpha.1.
 
 ## [v0.36.0-alpha.1] — 2026-12-08
 
