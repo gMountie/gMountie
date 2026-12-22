@@ -78,3 +78,23 @@ func (s *RenewConfigTestSuite) TestParseConfigWiresRenewBlock() {
 	s.Require().NotNil(cfg.Renew)
 	s.True(cfg.Renew.Enabled())
 }
+
+func (s *RenewConfigTestSuite) TestEndpointMustBeEncrypted() {
+	for endpoint, ok := range map[string]bool{
+		"https://certs.example.com/v1": true,
+		"http://127.0.0.1:8080":        true,
+		"http://localhost:8080":        true,
+		"http://certs.example.com/v1":  false,
+		"certs.example.com":            false,
+	} {
+		v := viper.New()
+		v.Set("endpoint", endpoint)
+		v.Set("token", "t")
+		_, err := NewRenewConfig(v)
+		if ok {
+			s.Require().NoError(err, endpoint)
+		} else {
+			s.Require().ErrorContains(err, "https", endpoint)
+		}
+	}
+}

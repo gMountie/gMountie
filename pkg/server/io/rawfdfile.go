@@ -11,6 +11,7 @@
 package io
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -128,15 +129,25 @@ func (r *RawFdFile) GetLk(_ uint64, lk *fuse.FileLock, _ uint32, out *fuse.FileL
 	return st
 }
 
-func (r *RawFdFile) SetLk(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
-	return r.setLock(owner, lk, flags, false)
+// SetLkw polls instead of using the kernel's blocking call: that one cannot be
+// interrupted, so every waiter whose client gave up or vanished would keep an OS
+// thread and the file until the lock is free, which may be never.
+func (r *RawFdFile) SetLkw(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
+	const maxWait = 100 * time.Millisecond
+	for wait := time.Millisecond; ; wait = min(2*wait, maxWait) {
+		st := r.SetLk(owner, lk, flags)
+		if st != syscall.EAGAIN && st != syscall.EACCES { // held by someone else (fcntl(2) allows both)
+			return st
+		}
+		select {
+		case <-ctx.Done():
+			return syscall.EINTR
+		case <-time.After(wait):
+		}
+	}
 }
 
-func (r *RawFdFile) SetLkw(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
-	return r.setLock(owner, lk, flags, true)
-}
-
-func (r *RawFdFile) setLock(_ uint64, lk *fuse.FileLock, flags uint32, blocking bool) syscall.Errno {
+func (r *RawFdFile) SetLk(_ uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
 	if flags&fuse.FUSE_LK_FLOCK != 0 {
 		var op int
 		switch lk.Typ {
@@ -149,18 +160,11 @@ func (r *RawFdFile) setLock(_ uint64, lk *fuse.FileLock, flags uint32, blocking 
 		default:
 			return fuse.EINVAL
 		}
-		if !blocking {
-			op |= syscall.LOCK_NB
-		}
-		return fuse.ToErrno(syscall.Flock(int(r.Raw.Fd()), op))
+		return fuse.ToErrno(syscall.Flock(int(r.Raw.Fd()), op|syscall.LOCK_NB))
 	}
 	flk := syscall.Flock_t{}
 	lk.ToFlockT(&flk)
-	op := unix.F_OFD_SETLK
-	if blocking {
-		op = unix.F_OFD_SETLKW
-	}
-	return fuse.ToErrno(syscall.FcntlFlock(r.Raw.Fd(), op, &flk))
+	return fuse.ToErrno(syscall.FcntlFlock(r.Raw.Fd(), unix.F_OFD_SETLK, &flk))
 }
 
 // SetAttr applies in on the open file (vfs.ApplySetAttr's order).

@@ -504,7 +504,7 @@ func (r *RpcFileServerImpl) SetLkw(ctx context.Context, request *proto.SetLkwReq
 	}
 	defer entry.ReleaseRef()
 	lock := &fuse.FileLock{Start: request.Lk.Start, End: request.Lk.End, Typ: fsconv.LockTypeFromProto(request.Lk.Typ), Pid: request.Lk.Pid}
-	return &proto.SetLkwReply{Status: fserr.FromErrno(entry.File.SetLkw(request.Owner, lock, request.Flags))}, nil
+	return &proto.SetLkwReply{Status: fserr.FromErrno(entry.File.SetLkw(ctx, request.Owner, lock, request.Flags))}, nil
 }
 
 // WriteAndFlush writes data at offset (if any) then flushes the fd, in one RPC.

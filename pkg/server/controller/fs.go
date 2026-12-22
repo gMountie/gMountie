@@ -2,10 +2,10 @@ package controller
 
 import (
 	"context"
-	"strings"
 	"syscall"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/common/fsconv"
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/delegation"
@@ -457,18 +457,6 @@ func wireSetAttrIn(valid, mode, uid, gid uint32, size uint64, atime, mtime *prot
 
 // ----- Extended attributes -----
 
-// xattrWriteAllowed reports whether attr may be WRITTEN through the wire
-// protocol. The server process may run privileged and setfsuid does not
-// drop capabilities, so a client must not be able to plant trusted.* or
-// security.* (e.g. security.capability — file capabilities) xattrs on
-// server-side files. Only namespaces a regular user could safely own are
-// writable: user.* and the POSIX ACL pair. Reads stay unfiltered.
-func xattrWriteAllowed(attr string) bool {
-	return strings.HasPrefix(attr, "user.") ||
-		attr == "system.posix_acl_access" ||
-		attr == "system.posix_acl_default"
-}
-
 func (r *RpcServerImpl) GetXAttr(ctx context.Context, request *proto.GetXAttrRequest) (*proto.GetXAttrReply, error) {
 	fs, _, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
 	if err != nil {
@@ -486,7 +474,7 @@ func (r *RpcServerImpl) SetXAttr(ctx context.Context, request *proto.SetXAttrReq
 	if err != nil {
 		return nil, err
 	}
-	if !xattrWriteAllowed(request.Attribute) {
+	if !fsconv.XattrWritable(request.Attribute) {
 		return &proto.SetXAttrReply{Status: proto.FsError_FS_EPERM}, nil
 	}
 	fs, _, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
@@ -518,7 +506,7 @@ func (r *RpcServerImpl) RemoveXAttr(ctx context.Context, request *proto.RemoveXA
 	if err != nil {
 		return nil, err
 	}
-	if !xattrWriteAllowed(request.Attribute) {
+	if !fsconv.XattrWritable(request.Attribute) {
 		return &proto.RemoveXAttrReply{Status: proto.FsError_FS_EPERM}, nil
 	}
 	fs, _, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))

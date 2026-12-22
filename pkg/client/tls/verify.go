@@ -143,6 +143,8 @@ func BuildConfig(cfg Config) (*tls.Config, error) {
 			return tofu(rawCerts, chains)
 		}
 	case ModeInsecure:
+		log.Log.Warn("the server's certificate is NOT checked (server.tls.verify: insecure): "+
+			"anyone on the network path can read the password and the files", zap.String("server", cfg.Endpoint))
 		out.InsecureSkipVerify = true
 	default:
 		return nil, fmt.Errorf("unknown tls.verify mode %q", mode)

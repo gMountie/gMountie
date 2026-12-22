@@ -5,7 +5,7 @@ import "strings"
 // macOS extended attributes live in the com.apple.* namespace (quarantine,
 // FinderInfo, resource forks, Spotlight metadata, …). They cannot be stored on
 // the server verbatim for two reasons: the server's wire allowlist
-// (xattrWriteAllowed) only permits user.* and the POSIX-ACL pair, and the Linux
+// (fsconv.XattrWritable) only permits user.* and the POSIX-ACL pair, and the Linux
 // backing store itself rejects xattr names outside the user./trusted./
 // security./system. namespaces. A raw com.apple.* SetXAttr therefore fails with
 // EPERM — and macOS copyfile() (used by cp, ditto and Finder) treats ANY

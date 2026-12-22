@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
@@ -24,14 +25,14 @@ func newWalCmd() *cobra.Command {
 	var cachePath string
 	var clear bool
 	status := &cobra.Command{
-		Use:   "status <volume>",
+		Use:   "status [<server>/]<volume>",
 		Short: "List deferred writes the server refused (quarantined)",
 		Long: "With write caching (wal.enabled), writes are deferred and flushed in\n" +
 			"batches. If the server permanently refuses one (e.g. its directory was\n" +
 			"removed meanwhile, WHY=refused/depends), or another client took the\n" +
 			"volume over while this one was away (WHY=fenced), the writes are not\n" +
 			"discarded: they are QUARANTINED — kept, with their data, in\n" +
-			"<cache.path>/<volume>/" + wal.QuarantineFile + " — and those paths are\n" +
+			"<cache.path>/<server>/<volume>/" + wal.QuarantineFile + " — and those\npaths are " +
 			"written synchronously from then on. This lists them; --clear removes the\n" +
 			"quarantine (remount the volume to lift the synchronous mode).",
 		Args: cobra.ExactArgs(1),
@@ -40,7 +41,10 @@ func newWalCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			path := filepath.Join(root, args[0], wal.QuarantineFile)
+			path, err := findQuarantine(root, args[0])
+			if err != nil {
+				return err
+			}
 			entries, err := wal.ReadQuarantine(path)
 			if err != nil {
 				return err
@@ -65,6 +69,28 @@ func newWalCmd() *cobra.Command {
 
 func init() {
 	rootCmd.AddCommand(newWalCmd())
+}
+
+// findQuarantine locates the quarantine of volume, given as "volume" or, when
+// several servers have one of that name, "server/volume". It returns "" when there
+// is none.
+func findQuarantine(root, volume string) (string, error) {
+	dir := volume
+	if !strings.Contains(volume, "/") {
+		dir = filepath.Join("*", volume)
+	}
+	found, err := filepath.Glob(filepath.Join(root, dir, wal.QuarantineFile))
+	if err != nil || len(found) == 0 {
+		return "", err
+	}
+	if len(found) > 1 {
+		names := make([]string, len(found))
+		for i, path := range found {
+			names[i], _ = filepath.Rel(root, filepath.Dir(path))
+		}
+		return "", fmt.Errorf("several servers have a volume %q, name one: %s", volume, strings.Join(names, ", "))
+	}
+	return found[0], nil
 }
 
 // resolveCachePath: --cache-path, else cache.path of the profile/config file,

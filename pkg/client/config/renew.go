@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"time"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -43,11 +45,30 @@ func NewRenewConfig(v *viper.Viper) (*RenewConfig, error) {
 		if cfg.Token == "" && cfg.TokenFile == "" {
 			return nil, fmt.Errorf("renew: endpoint is set but no token or token_file")
 		}
+		if err := checkRenewEndpoint(cfg.Endpoint); err != nil {
+			return nil, err
+		}
 		if cfg.Before <= 0 {
 			return nil, fmt.Errorf("renew: before must be positive, got %s", cfg.Before)
 		}
 	}
 	return cfg, nil
+}
+
+// checkRenewEndpoint refuses to send the bearer token in the clear.
+func checkRenewEndpoint(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("renew: endpoint: %w", err)
+	}
+	if u.Scheme == "https" && u.Host != "" {
+		return nil
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback())) {
+		return nil
+	}
+	return fmt.Errorf("renew: endpoint %q must be an https:// URL (the token would travel unencrypted)", endpoint)
 }
 
 // Enabled reports whether the refresher is configured. Nil-safe.

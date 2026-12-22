@@ -1346,6 +1346,17 @@ func (s *LayerSuite) TestReadlinkOfDeferredSymlink() {
 	s.Equal(proto.FsError_FS_ENOENT, st)
 }
 
+// TestPrivilegedXattrIsNotDeferred: the server refuses such names, so the write
+// cache must not acknowledge them and fail the whole batch later.
+func (s *LayerSuite) TestPrivilegedXattrIsNotDeferred() {
+	s.writeInner("f", []byte("x"))
+	s.grant("")
+	before := s.coord.Stats().PendingOps
+	s.layer.SetXAttr(s.ctx, "f", "security.capability", []byte("x"), 0)
+	s.layer.RemoveXAttr(s.ctx, "f", "security.capability")
+	s.Equal(before, s.coord.Stats().PendingOps)
+}
+
 // TestListXAttrAndAccessOfDeferredFile: listxattr and access on a file that
 // exists only in the overlay answer from it; a pending xattr change of a
 // server file is merged over the server's list.

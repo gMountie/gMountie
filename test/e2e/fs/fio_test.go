@@ -83,8 +83,7 @@ func (s *FioTestSuite) TestFS() {
 			// programmatically, so JSON's only role was filling the CI
 			// log. Now we capture stdout silently and surface it only
 			// when the test fails.
-			cmd := exec.CommandContext(ctx, "fio", path)
-			cmd.Dir = s.volume.GetMountPath()
+			cmd := utils.CommandIn(ctx, s.volume.GetMountPath(), "fio", path)
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()

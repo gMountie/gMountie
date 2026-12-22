@@ -11,6 +11,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/service"
 	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
+	"go.gmountie.dev/gmountie/pkg/common/fsconv"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
 	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
@@ -1003,8 +1004,8 @@ func TestXattrWriteAllowed(t *testing.T) {
 		"system.posix_acl_default ": false, // trailing whitespace
 	}
 	for attr, want := range cases {
-		if got := xattrWriteAllowed(attr); got != want {
-			t.Errorf("xattrWriteAllowed(%q) = %v, want %v", attr, got, want)
+		if got := fsconv.XattrWritable(attr); got != want {
+			t.Errorf("fsconv.XattrWritable(%q) = %v, want %v", attr, got, want)
 		}
 	}
 }
