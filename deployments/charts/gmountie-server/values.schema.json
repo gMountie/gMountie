@@ -116,6 +116,7 @@
         "enabled": { "type": "boolean" },
         "retain": { "type": "boolean" },
         "subPath": { "type": "string" },
+        "mountPath": { "type": "string" },
         "existingClaim": { "type": "string" },
         "accessMode": { "type": "string" },
         "size": { "type": "string" },

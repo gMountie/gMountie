@@ -1,6 +1,6 @@
 # Default values for gmountie-server.
-# Override what you need; defaults aim at a typical single-node cluster
-# with local-path persistence.
+# Override what you need; defaults aim at a small cluster with a default
+# StorageClass.
 
 replicaCount: 1
 
@@ -237,12 +237,18 @@ ingress:
   enabled: false
   className: nginx
   annotations:
-    # nginx-ingress needs explicit gRPC backend mode.
-    nginx.ingress.kubernetes.io/backend-protocol: GRPC
+    # The server speaks gRPC over TLS (GRPCS), and a file upload is one long
+    # request: without the size setting nginx refuses writes over 1 MiB, and
+    # without the timeouts it cuts the client's connection.
+    nginx.ingress.kubernetes.io/backend-protocol: GRPCS
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     # cert-manager.io/cluster-issuer: letsencrypt-prod
   host: gmountie.example.com
+  # Required: gRPC through an nginx ingress works over TLS only.
   tls:
-    enabled: false
+    enabled: true
     secretName: ""
 
 # Gateway API exposure (the modern alternative to the nginx `ingress` block).
@@ -379,11 +385,12 @@ statePersistence:
   annotations: {}
 
 persistence:
-  # When true, a PVC of `size` is created with `storageClass` and
-  # mounted at the FIRST entry in config.volumes[].path. Sufficient
-  # for the single-volume default; multi-volume topologies need
-  # extra `volumes:` + `volumeMounts:` overrides.
+  # When true, a PVC of `size` is created and mounted at `mountPath`.
   enabled: true
+  # Where the PVC is mounted. Empty: the first volume's path. To keep several
+  # volumes on one PVC, set the folder above them (e.g. /data for /data/docs and
+  # /data/photos); the missing volume folders are created.
+  mountPath: ""
   # When true, annotate the PVC with helm.sh/resource-policy: keep so a
   # `helm uninstall` (or HelmRelease delete) leaves the volume and its data
   # behind instead of deleting it. On by default: an uninstall must not
@@ -392,10 +399,8 @@ persistence:
   retain: true
   accessMode: ReadWriteOnce
   size: 10Gi
-  # local-path matches the simple per-node provisioner most test
-  # clusters carry (rancher/local-path-provisioner). Override per
-  # cluster (e.g. rook-ceph-block, rbd-standard-ssd).
-  storageClass: local-path
+  # "" → the cluster's default class; "-" → explicitly no class.
+  storageClass: ""
   annotations: {}
   # Serve an existing PVC (e.g. a library shared with other workloads) at the
   # first volume's path instead of creating one. size/storageClass/accessMode/

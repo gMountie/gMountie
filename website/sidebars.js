@@ -43,6 +43,7 @@ const sidebars = {
         'recipes/systemd',
         'recipes/docker',
         'recipes/caddy-reverse-proxy',
+        'recipes/upgrade-and-backup',
       ],
     },
     'troubleshooting',

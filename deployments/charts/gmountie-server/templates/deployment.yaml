@@ -95,7 +95,10 @@ spec:
             - >-
               { cat /etc/gmountie/base/config.yaml; echo;
               cat /etc/gmountie/auth/auth.yaml; }
-              > /run/gmountie/config.yaml &&
+              > /run/gmountie/config.yaml;
+              {{- if and .Values.persistence.enabled .Values.persistence.mountPath }}
+              mkdir -p{{ range .Values.config.volumes }}{{ if hasPrefix (printf "%s/" (trimSuffix "/" $.Values.persistence.mountPath)) .path }} {{ .path | squote }}{{ end }}{{ end }} {{ .Values.persistence.mountPath | squote }};
+              {{- end }}
               exec /opt/gmountie/gmountie serve --config /run/gmountie/config.yaml
           ports:
             - name: grpc
@@ -163,10 +166,7 @@ spec:
               mountPath: /var/lib/gmountie
             {{- if .Values.persistence.enabled }}
             - name: data
-              # Mount the PVC at the FIRST volume's configured path.
-              # Multi-volume setups should turn persistence.enabled off
-              # and wire .Values.volumes / .Values.volumeMounts directly.
-              mountPath: {{ (index .Values.config.volumes 0).path }}
+              mountPath: {{ .Values.persistence.mountPath | default (index .Values.config.volumes 0).path }}
               {{- with .Values.persistence.subPath }}
               # Serve a subdir so the filesystem-root lost+found stays out of
               # the mounted volume (kubelet auto-creates the subdir).

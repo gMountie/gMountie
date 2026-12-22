@@ -127,12 +127,34 @@ func WithConfinementMetrics(volume string, m ConfinementMetrics) ConfinedOption 
 	}
 }
 
+// openat2 is a var so tests can stand in for a kernel or sandbox without it.
+var openat2 = unix.Openat2
+
+// probeOpenat2 checks that openat2(2) works. Without it every operation on the
+// volume fails, while the server itself looks healthy.
+func probeOpenat2(rootFd int) error {
+	fd, err := openat2(rootFd, ".", &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: resolveHow})
+	switch {
+	case err == nil:
+		return unix.Close(fd)
+	case errors.Is(err, unix.ENOSYS), errors.Is(err, unix.EPERM):
+		return fmt.Errorf("the openat2 system call is not available: it needs Linux 5.6 or newer, "+
+			"and a sandbox can block it (systemd's RestrictSUIDSGID=, an old container runtime): %w", err)
+	default:
+		return fmt.Errorf("openat2: %w", err)
+	}
+}
+
 // NewConfinedLoopbackFileSystem opens path as the volume root. It must be a
 // directory; ENOTDIR/ENOENT bubble up to the caller.
 func NewConfinedLoopbackFileSystem(rootPath string, opts ...ConfinedOption) (*ConfinedLoopbackFileSystem, error) {
 	fd, err := unix.Open(rootPath, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open volume root %q: %w", rootPath, err)
+	}
+	if err := probeOpenat2(fd); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("volume root %q: %w", rootPath, err)
 	}
 	c := &ConfinedLoopbackFileSystem{
 		rootFd:   fd,

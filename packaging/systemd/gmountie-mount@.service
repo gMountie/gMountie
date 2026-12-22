@@ -1,14 +1,21 @@
 [Unit]
-Description=gMountie mount of volume %i
+Description=gMountie mount of %i
+Documentation=https://docs.gmountie.dev
 After=network-online.target
 Wants=network-online.target
+# Keep trying for as long as the server is unreachable.
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+# Only the user that mounts can read the files: set the user who needs them.
+User=alice
+# SERVER, VOLUME, MOUNTPOINT and the password. systemd reads it as root.
 EnvironmentFile=/etc/gmountie/%i.env
-# %i is the volume name; SERVER and MOUNTPOINT come from the env file.
-ExecStart=/usr/local/bin/gmountie mount ${SERVER}/%i ${MOUNTPOINT}
+# Clear a mount that a crash left behind.
+ExecStartPre=-/usr/bin/fusermount3 -uqz ${MOUNTPOINT}
+ExecStart=/usr/local/bin/gmountie mount ${SERVER}/${VOLUME} ${MOUNTPOINT}
 Restart=on-failure
+RestartSec=10s
 
 [Install]
 WantedBy=multi-user.target

@@ -1,7 +1,7 @@
 ---
 title: Run the server as a systemd unit
 sidebar_label: systemd unit
-description: Long-lived gMountie server on a Linux host, managed by systemd. Restart-on-crash, journald logging, runs as an unprivileged user.
+description: Long-lived gMountie server on a Linux host, managed by systemd. Restart-on-crash, journald logging, runs as an unprivileged user. Also mounts a volume at boot on a client.
 ---
 
 # Run the server as a systemd unit
@@ -14,23 +14,24 @@ description: Long-lived gMountie server on a Linux host, managed by systemd. Res
 - The `gmountie` binary on the host (`/usr/local/bin/gmountie` in this recipe).
 - A directory you want to share (`/srv/shared` in this recipe).
 
-## 1. Create a dedicated user
+## 1. Create a user for the server
 
-Run the server as an unprivileged account so a process compromise doesn't get root:
+The server does everything as the user it runs as. For a new share, give it an account of its own:
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin gmountie
-sudo install -d -o gmountie -g gmountie /etc/gmountie
+sudo install -d -m 750 -g gmountie /etc/gmountie
 sudo install -d -o gmountie -g gmountie /srv/shared
 ```
 
-## 2. Drop in the config
+**Sharing a folder that already has files?** Then run the server as the user who owns them, for example `alice`: skip the `useradd`, use `alice` instead of `gmountie` in the commands on this page, and set `User=alice` and `Group=alice` in the unit. New files then belong to `alice` too, and local programs keep working. To give each client user their own identity on the server instead, see [Identity & ownership](../concepts/identity.mdx).
+
+## 2. Write the config
 
 ```yaml title="/etc/gmountie/server.yaml"
 server:
   address: 0.0.0.0
   port: 9449
-  metrics: true
 auth:
   type: basic
   users:
@@ -40,18 +41,12 @@ auth:
 volumes:
   - name: shared
     path: /srv/shared
-    mapping:
-      mode: squash
-      uid: 1000
-      gid: 1000
 ```
 
 ```bash
 sudo chown root:gmountie /etc/gmountie/server.yaml
-sudo chmod 640 /etc/gmountie/server.yaml
+sudo chmod 640 /etc/gmountie/server.yaml   # it holds password hashes
 ```
-
-Permissions matter — `640` keeps the password hash out of any process's read scope except the `gmountie` user.
 
 ## 3. The unit file
 
@@ -63,32 +58,45 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+# The owner of the shared files: everything clients do happens as this user.
 User=gmountie
 Group=gmountie
 ExecStart=/usr/local/bin/gmountie serve -c /etc/gmountie/server.yaml
+# Re-reads users, passwords, volumes and certificates without a restart.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s
+# The server finishes running requests for up to 30s when it stops.
+TimeoutStopSec=45s
 
-# Sandboxing — least privilege.
-NoNewPrivileges=true
+# /var/lib/gmountie: the TLS certificate that clients pin, and session state.
+StateDirectory=gmountie
+StateDirectoryMode=0700
+Environment=XDG_STATE_HOME=/var/lib
+
+# Sandboxing. The file system is read-only except for the shared folders: list
+# every volume's path here.
 ProtectSystem=strict
 ReadWritePaths=/srv/shared
-PrivateTmp=true
+# Remove this line to share a folder under /home.
 ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictRealtime=true
+# Do not add RestrictSUIDSGID=: it blocks openat2(2), which the server uses to
+# keep clients inside the shared folder. Every file operation would then fail.
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`ReadWritePaths=/srv/shared` is the **only** path the unit can write to — adjust if you serve multiple volumes from different paths.
+When you add a volume with another path, add the path to `ReadWritePaths=` too. A folder that is missing there is read-only for the server.
 
 ## 4. Enable and start
 
@@ -98,30 +106,29 @@ sudo systemctl enable --now gmountie
 sudo systemctl status gmountie
 ```
 
-If the status is `active (running)`, you're done. Mount from a client per the [Quickstart](../quickstart.mdx).
+If the status is `active (running)`, mount it from a client as in the [Quickstart](../quickstart.mdx).
+
+After a change to users, passwords or volumes, `sudo systemctl reload gmountie` applies it without a restart. `gmountie user add` and `gmountie user passwd` edit the file for you ([Server CLI](../server/cli.md)).
 
 ## Logs
 
-`journalctl` reads everything `gmountie serve` writes to stderr:
-
 ```bash
-sudo journalctl -u gmountie -f          # tail
+sudo journalctl -u gmountie -f          # follow
 sudo journalctl -u gmountie --since '15 min ago'
-sudo journalctl -u gmountie -p err      # only error-level entries
 ```
 
-gMountie emits JSON logs in non-TTY environments by default — easy to feed into Loki / Vector / Elasticsearch if you have one.
+The log lines are JSON when they don't go to a terminal.
 
 ## Health and metrics
 
-The ops HTTP server exposes Prometheus metrics and the health endpoints; it binds `server.ops.addr` (default `127.0.0.1:9090`):
+The server answers on `127.0.0.1:9090`, on the server machine only:
 
 ```bash
-curl http://127.0.0.1:9090/healthz       # 200 = ready
+curl http://127.0.0.1:9090/readyz        # 200 = ready
 curl http://127.0.0.1:9090/metrics       # Prometheus text format
 ```
 
-Scrape `:9090` from your monitoring stack; alert on `up == 0` and on the per-RPC error-rate metrics. You can change the address via `server.ops.addr` in the config.
+See [ops endpoints](../server/config.md#ops-endpoints) to scrape it from another machine.
 
 ## Upgrading
 
@@ -130,58 +137,59 @@ sudo install -m 755 ./gmountie /usr/local/bin/gmountie   # replace the binary
 sudo systemctl restart gmountie
 ```
 
-In-flight RPCs run to completion thanks to graceful shutdown (`SIGTERM` is wired); the restart should be invisible to mounted clients past the keepalive window.
+Mounted clients wait and reconnect. Read [Upgrade, back up, uninstall](./upgrade-and-backup.md) first: client and server should run the same version.
 
-## Mount a volume as a systemd unit
+## Mount a volume at boot
 
-For a client host that should keep a volume mounted across reboots, a template
-unit ships in `packaging/systemd/gmountie-mount@.service`. It is the robust
-production alternative to `gmountie mount --daemon` (which the foreground process
-manages itself); systemd handles restart-on-failure and ordering after the
-network. The unit is parameterised by volume name (`%i`):
+On a client, this unit keeps a volume mounted across reboots, and keeps trying while the server is unreachable. It ships as `packaging/systemd/gmountie-mount@.service`:
 
-```ini
-# /etc/systemd/system/gmountie-mount@.service
+```ini title="/etc/systemd/system/gmountie-mount@.service"
 [Unit]
-Description=gMountie mount of volume %i
+Description=gMountie mount of %i
+Documentation=https://docs.gmountie.dev
 After=network-online.target
 Wants=network-online.target
+# Keep trying for as long as the server is unreachable.
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+# Only the user that mounts can read the files: set the user who needs them.
+User=alice
+# SERVER, VOLUME, MOUNTPOINT and the password. systemd reads it as root.
 EnvironmentFile=/etc/gmountie/%i.env
-# %i is the volume name; SERVER and MOUNTPOINT come from the env file.
-ExecStart=/usr/local/bin/gmountie mount ${SERVER}/%i ${MOUNTPOINT}
+# Clear a mount that a crash left behind.
+ExecStartPre=-/usr/bin/fusermount3 -uqz ${MOUNTPOINT}
+ExecStart=/usr/local/bin/gmountie mount ${SERVER}/${VOLUME} ${MOUNTPOINT}
 Restart=on-failure
+RestartSec=10s
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Each instance reads `/etc/gmountie/<volume>.env` (template in
-`packaging/systemd/gmountie.env.example`):
+Set `User=` to the person who needs the files: **a mount is readable only by the user who made it**, not even by root. Each mount has its own settings file:
 
-```bash
-# /etc/gmountie/shared.env
+```bash title="/etc/gmountie/shared.env"
+# Settings for one mount: gmountie-mount@NAME.service reads /etc/gmountie/NAME.env.
+# It holds the password, so keep it readable by root only:
+#
+#   sudo install -m 600 gmountie.env.example /etc/gmountie/shared.env
 SERVER=admin@host.example:9449
+VOLUME=shared
 MOUNTPOINT=/mnt/shared
 GMOUNTIE_AUTH_PASSWORD=replace-me
 ```
 
-Then enable the instance for the `shared` volume:
-
 ```bash
-sudo systemctl enable --now gmountie-mount@shared.service
+sudo install -d -o alice /mnt/shared                        # the mount point belongs to that user
+sudo systemctl daemon-reload
+sudo systemctl enable --now gmountie-mount@shared.service   # reads /etc/gmountie/shared.env
 ```
 
-The mount runs non-interactively, so the password must come from a non-prompt
-source — `GMOUNTIE_AUTH_PASSWORD` (above), or, to keep the secret out of the env
-file, an `auth.password_command` / `auth.password_file` in a client config or
-profile (see **[Client configuration](../client/config.md)**). Lock the env file
-down (`chmod 600`) if it carries a plaintext password.
+The first connection trusts the server's certificate and remembers it. To keep the password out of the settings file, use `auth.password_command` or `auth.password_file` in that user's [client configuration](../client/config.md).
 
 ## See also
 
 - [Server CLI](../server/cli.md) · [Server configuration](../server/config.md)
-- [Recipes — Docker & Compose](./docker.md) for the containerised path
-- [Recipes — TLS via Caddy](./caddy-reverse-proxy.md) to put a reverse proxy in front
+- [Docker & Compose](./docker.md) for a container instead
+- [Reverse proxy](./caddy-reverse-proxy.md) to put Caddy, nginx or Traefik in front

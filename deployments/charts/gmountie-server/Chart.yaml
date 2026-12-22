@@ -47,4 +47,4 @@ annotations:
     - name: Source
       url: https://github.com/gMountie/gMountie
     - name: Changelog
-      url: https://github.com/gMountie/gMountie/blob/master/CHANGELOG.md
+      url: https://github.com/gMountie/gMountie/releases

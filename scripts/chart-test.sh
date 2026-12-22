@@ -37,6 +37,19 @@ out=$(render -f "$C/ci/identity-shared-claim-gateway-values.yaml" --set config.s
 has "$out" 'min_version: "?1.3' "an explicit min_version wins"
 has "$out" 'fsGroup: 2000' "an explicit fsGroup wins"
 
+hasnt "$out" 'mkdir' "no mountPath: nothing is created"
+out=$(render)
+hasnt "$out" 'storageClassName' "default: the cluster's default StorageClass"
+has "$out" 'mountPath: /data$' "default: the PVC sits at the first volume's path"
+
+out=$(render -f "$C/ci/two-volumes-ingress-values.yaml")
+has "$out" "mkdir -p '/data/docs' '/data/photos' '/data';" "mountPath: volume folders are created"
+[ "$(grep -cE 'mountPath: /data($|/)' <<<"$out")" = 1 ] || fail "mountPath: one PVC mount"
+has "$out" 'backend-protocol: GRPCS' "ingress: TLS to the server"
+has "$out" 'proxy-body-size: "0"' "ingress: no upload limit"
+has "$out" 'secretName: "gmountie-ingress-tls"' "ingress: certificate"
+! render -f "$C/ci/two-volumes-ingress-values.yaml" --set ingress.tls.enabled=false >/dev/null 2>&1 || fail "ingress without TLS must not render"
+
 # Artifact Hub stamping (release.yml): the stamped chart must still lint and
 # carry the newest CHANGELOG section as structured changes.
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

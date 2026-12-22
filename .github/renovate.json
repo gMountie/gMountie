@@ -115,7 +115,7 @@
       "allowedVersions": "<3.0.0"
     },
     {
-      "description": "Alpine base (server image, compose init container): digest and patch bumps merge themselves",
+      "description": "Alpine base of the server image: digest and patch bumps merge themselves",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["alpine"],
       "groupName": "alpine"

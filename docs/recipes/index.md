@@ -13,10 +13,11 @@ Concrete walkthroughs. Each one starts with what you'll end up with, lists what 
 
 - **[Run the server as a systemd unit](./systemd.md)** — managed by the host, restarts on crash, logs go to the journal. The recommended path for a long-lived server on a Linux host.
 - **[Run the server in Docker or Compose](./docker.md)** — using the published `ghcr.io/gmountie/gmountie-server` image, single command or full `docker-compose.yaml`.
+- **[Upgrade, back up, uninstall](./upgrade-and-backup.md)** — what to do before a new version, and what to save.
 
 ## Networking
 
-- **[TLS via Caddy reverse proxy](./caddy-reverse-proxy.md)** — gMountie serves native TLS by default (auto-generated self-signed cert + client-side TOFU pinning). Put Caddy in front when you'd rather present an automatic Let's Encrypt cert that clients trust without pinning.
+- **[Behind a reverse proxy](./caddy-reverse-proxy.md)** — Caddy, nginx or Traefik in front, for a Let's Encrypt certificate or to share port 443.
 
 ## Need one that's not here?
 
