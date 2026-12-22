@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -22,6 +23,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -73,9 +75,14 @@ func (s *ServerTLSConfigSuite) TestTLSMinVersionInvalid() {
 }
 
 func (s *ServerTLSConfigSuite) TestTLSClientCAFile() {
-	cfg, err := LoadConfigFromString(minimalServerYAML(`  tls:
+	doc := minimalServerYAML(`  tls:
     client_ca_file: /etc/ssl/ca.crt
-`))
+`)
+	_, err := LoadConfigFromString(doc)
+	s.Require().ErrorContains(err, "client_ca_file", "ignored under basic auth: say so")
+
+	i := strings.Index(doc, "auth:")
+	cfg, err := LoadConfigFromString(doc[:i] + "auth:\n  type: mtls\n  users: [{username: a, volumes: ['*']}]\n" + doc[strings.Index(doc, "volumes:\n"):])
 	s.Require().NoError(err)
 	s.Assert().Equal("/etc/ssl/ca.crt", cfg.Server.TLS.ClientCAFile)
 }

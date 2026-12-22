@@ -73,7 +73,8 @@ func (s *EffectiveConfigSuite) TestMarshalEffective_UsesMapstructureKeys() {
 func (s *EffectiveConfigSuite) TestEffective_RedactsSecretsButKeepsPublic() {
 	out, err := marshalEffective(s.sample())
 	s.Require().NoError(err)
-	redacted := redactConfigYAML(out)
+	redacted, err := redactConfigYAML(out)
+	s.Require().NoError(err)
 
 	s.NotContains(redacted, "SECRETKEY")
 	s.Contains(redacted, "REDACTED")
@@ -195,7 +196,8 @@ func (s *EffectiveConfigSuite) TestRenderEffectiveConfig_ServerRedactsUserPasswo
 		"  type: basic\n" +
 		"  users:\n" +
 		"    - username: admin\n" +
-		"      password_hash: $argon2id$v=19$SECRETHASHSALT$SECRETHASHDIGEST\n" +
+		"      password_hash: $argon2id$v=19$m=65536,t=3,p=4$SECRETHASHSALTAA$SECRETHASHDIGESTSECRETHASHDIGEST\n" +
+		"      volumes: [shared]\n" +
 		"volumes:\n" +
 		"  - name: shared\n" +
 		"    path: " + dir + "\n"

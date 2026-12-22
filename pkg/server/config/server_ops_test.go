@@ -94,6 +94,7 @@ auth:
   users:
     - username: admin
       password_hash: "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAA$47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+      volumes: ["*"]
 volumes:
   - name: test
     path: /tmp

@@ -229,7 +229,7 @@ type ServerConfig struct {
 	// Address is the address that the server will listen on
 	Address string `validate:"required,ip"`
 	// Port is the port that the server will listen on
-	Port uint `validate:"required"`
+	Port uint `validate:"required,lte=65535"`
 	// TLS controls how the server presents TLS to connecting clients.
 	TLS TLSConfig `mapstructure:"tls"`
 	// Ops controls the operational HTTP endpoint (/metrics, /healthz,

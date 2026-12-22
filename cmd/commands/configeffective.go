@@ -9,7 +9,6 @@ import (
 	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 
-	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
@@ -126,22 +125,20 @@ func marshalEffective(cfg any) (string, error) {
 // returns the effective config as redacted YAML. `which` is "server" or
 // "client"/"" (the same selector as config show's --for).
 func renderEffectiveConfig(path, which string) (string, error) {
-	v := viper.New()
-	v.SetConfigFile(path)
-	if err := v.ReadInConfig(); err != nil {
-		return "", fmt.Errorf("read config %s: %w", path, err)
-	}
-
 	var cfg any
 	var err error
 	switch which {
 	case "server":
-		cfg, err = serverconfig.ParseConfig(v)
+		cfg, err = serverconfig.ReloadFromFile(path)
 	case "client", "":
 		// The CLI treats a missing auth.type as basic (mount/ls); resolve it
 		// the same way here, or a working client.yaml fails to display.
 		// (Set the whole map: a nested Set("auth.type") shadows the file's
 		// other auth keys in v.Sub("auth").)
+		v, rerr := readClientFile(path)
+		if rerr != nil {
+			return "", rerr
+		}
 		if v.GetString("auth.type") == "" {
 			auth := v.GetStringMap("auth")
 			auth["type"] = "basic"
@@ -161,5 +158,5 @@ func renderEffectiveConfig(path, which string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return redactConfigYAML(yamlStr), nil
+	return redactConfigYAML(yamlStr)
 }

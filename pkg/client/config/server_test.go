@@ -51,7 +51,7 @@ auth:
 func (s *ServerConfigTestSuite) TestParse_HostnameServerAddress() {
 	conf := `
 server:
-  address: gmountie.home.buluba.net
+  address: files.example.com
   port: 443
 auth:
   type: basic
@@ -60,7 +60,7 @@ auth:
 `
 	result, err := LoadConfigFromString(conf)
 	s.Require().NoError(err)
-	s.Assert().Equal("gmountie.home.buluba.net", result.Server.Address)
+	s.Assert().Equal("files.example.com", result.Server.Address)
 }
 
 // Test validation cases

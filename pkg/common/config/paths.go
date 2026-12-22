@@ -58,10 +58,18 @@ func EnsureConfigDir() error {
 	return os.MkdirAll(configDir, 0755)
 }
 
-// WriteDefaultConfig writes the default config to the default location
+// WriteDefaultConfig writes the default config to the default location. It fails
+// when a file is already there: that is somebody's config, never to be replaced.
 func WriteDefaultConfig(configName, content string) error {
-	configPath := GetDefaultConfigPath(configName)
-	return os.WriteFile(configPath, []byte(content), 0600)
+	f, err := os.OpenFile(GetDefaultConfigPath(configName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // ProfilesDirName is the subdirectory under the config dir holding named

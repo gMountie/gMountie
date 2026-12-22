@@ -1,10 +1,86 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"slices"
+	"strings"
+
+	"go.gmountie.dev/gmountie/pkg/common/config"
+	"go.gmountie.dev/gmountie/pkg/common/passhash"
 
 	"github.com/pkg/errors"
 )
+
+// AllVolumes in a user's `volumes` list grants every volume.
+const AllVolumes = "*"
+
+// checkConsistency reports settings that parse but cannot mean what they say:
+// names that refer to nothing, duplicates, credentials nobody can use. Each used
+// to start a server that let in too many people, or nobody.
+func (c *Config) checkConsistency() error {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+
+	names := make([]string, 0, len(c.Volumes))
+	for i, v := range c.Volumes {
+		if err := config.ValidateVolumeName(v.Name); err != nil {
+			add("volumes[%d]: %v", i, err)
+		}
+		if slices.Contains(names, v.Name) {
+			add("volumes[%d]: the name %q is used twice", i, v.Name)
+		}
+		names = append(names, v.Name)
+	}
+	if len(names) == 0 {
+		add("volumes: at least one volume is needed")
+	}
+
+	if auth, ok := c.Auth.(*BasicAuthConfig); ok {
+		basic := auth.Type == config.AuthConfigTypeBasic
+		if basic && len(auth.Users) == 0 {
+			add("auth.users: at least one user is needed, or nobody can log in")
+		}
+		if basic && c.Server.TLS.ClientCAFile != "" {
+			add("server.tls.client_ca_file: client certificates are only checked with auth.type: mtls")
+		}
+		seen := map[string]bool{}
+		for i, u := range auth.Users {
+			who := fmt.Sprintf("auth.users[%d] (%q)", i, u.Username)
+			if seen[u.Username] {
+				add("%s: the username is used twice", who)
+			}
+			seen[u.Username] = true
+			if basic {
+				if err := passhash.Check(u.PasswordHash); err != nil {
+					add("%s: password_hash is not valid (%v); run 'gmountie genpass' and paste the output", who, err)
+				}
+			}
+			if u.Volumes == nil && !auth.DefaultAllowed() {
+				add("%s: has no `volumes` list. Name the volumes this user may use, or [\"*\"] for all of them", who)
+			}
+			for _, name := range u.Volumes {
+				if name != AllVolumes && !slices.Contains(names, name) {
+					add("%s: there is no volume named %q (volumes: %s)", who, name, strings.Join(names, ", "))
+				}
+			}
+		}
+	}
+
+	for _, tls := range []struct{ section, cert, key string }{
+		{"server.tls", c.Server.TLS.CertFile, c.Server.TLS.KeyFile},
+		{"server.ops.tls", c.Server.Ops.TLS.CertFile, c.Server.Ops.TLS.KeyFile},
+	} {
+		if (tls.cert == "") != (tls.key == "") {
+			add("%s: cert_file and key_file must be set together", tls.section)
+		}
+	}
+
+	if len(problems) == 0 {
+		return nil
+	}
+	return errors.Errorf("config error:\n  - %s", strings.Join(problems, "\n  - "))
+}
 
 // ValidateVolumePaths checks that every configured volume path exists and is a
 // directory. Called at startup so misconfiguration fails fast with a clear

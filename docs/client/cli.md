@@ -35,6 +35,8 @@ gmountie mount admin@your-server.example/shared ~/mnt/shared
 gmountie mount ~/mnt/shared -s your-server.example:9449 -n shared -u admin
 ```
 
+The address may also be an IPv6 literal in brackets (`admin@[2001:db8::1]:9449/shared`). A username may contain `@`, such as an e-mail address. A password in the address is refused, because it would end up in your shell history.
+
 ## Command Flags
 
 | Flag            | Short | Default        | Description                                                                            |
@@ -49,7 +51,7 @@ gmountie mount ~/mnt/shared -s your-server.example:9449 -n shared -u admin
 | `--daemon`      |       | false          | Mount in the background; detaches after mount is ready. Logs go to `$XDG_STATE_HOME/gmountie/mount-daemon.log`. |
 | `--raw-ids`     |       | false          | Expose the server's raw uid/gid on file metadata instead of mapping to the local user. |
 | `--verbose`     | `-v`  | false          | Enable verbose (debug-level) logging.                                                   |
-| `--config`      | `-c`  |                | Path to client.yaml. CLI flags override fields in this file.                            |
+| `--config`      | `-c`  | `~/.config/gmountie/client.yaml`, if it exists | Path to client.yaml. CLI flags override fields in this file.                            |
 | `--set`         |       |                | Override any config value: `--set key=value` (repeatable), e.g. `--set cache.enabled=false --set fuse.attr_timeout=5s`. Highest precedence (beats the file and env). Keys are struct-validated; see [Configuration § Overriding values](./config.md#overriding-values---set-and-environment-variables). |
 
 ### Password resolution

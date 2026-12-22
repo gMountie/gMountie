@@ -61,7 +61,21 @@ func authWithUsers(defaultAllow *bool, users ...config.BasicAuthConfigUser) *con
 
 func boolPtr(b bool) *bool { return &b }
 
-// ── Tests: default_allow nil (→ true) ───────────────────────────────────────
+// ── Tests: explicit lists, "*" and default_allow ─────────────────────────────
+
+// TestUnsetDefaultAllowDenies: a user without a list, and an mtls principal not
+// listed at all, get nothing unless default_allow is turned on.
+func (s *ACLSuite) TestUnsetDefaultAllowDenies() {
+	svc := buildService(s.T(), authWithUsers(nil, config.BasicAuthConfigUser{Username: "carol"}))
+	s.Require().Error(svc.PrincipalCanAccess(ctxFor("carol"), "photos"))
+	s.Require().Error(svc.PrincipalCanAccess(ctxFor("unlisted"), "photos"))
+}
+
+func (s *ACLSuite) TestStarGrantsEveryVolume() {
+	svc := buildService(s.T(), authWithUsers(nil, config.BasicAuthConfigUser{Username: "root", Volumes: []string{"*"}}))
+	s.NoError(svc.PrincipalCanAccess(ctxFor("root"), "photos"))
+	s.NoError(svc.PrincipalCanAccess(ctxFor("root"), "team"))
+}
 
 func (s *ACLSuite) TestDefaultAllow_AliceCanAccessPhotos() {
 	alice := config.BasicAuthConfigUser{Username: "alice", PasswordHash: "$argon2id$v=19$m=65536,t=3,p=4$placeholder$placeholder", Volumes: []string{"photos", "team"}}
@@ -92,15 +106,15 @@ func (s *ACLSuite) TestDefaultAllow_BobCannotAccessPhotos() {
 }
 
 func (s *ACLSuite) TestDefaultAllow_CarolCanAccessPhotos() {
-	// carol has no volumes key → nil → default_allow=true → allowed
+	// carol has no volumes key → default_allow=true → allowed
 	carol := config.BasicAuthConfigUser{Username: "carol", PasswordHash: "$argon2id$v=19$m=65536,t=3,p=4$placeholder$placeholder"}
-	svc := buildService(s.T(), authWithUsers(nil, carol))
+	svc := buildService(s.T(), authWithUsers(boolPtr(true), carol))
 	s.Require().NoError(svc.PrincipalCanAccess(ctxFor("carol"), "photos"))
 }
 
 func (s *ACLSuite) TestDefaultAllow_CarolCanAccessTeam() {
 	carol := config.BasicAuthConfigUser{Username: "carol", PasswordHash: "$argon2id$v=19$m=65536,t=3,p=4$placeholder$placeholder"}
-	svc := buildService(s.T(), authWithUsers(nil, carol))
+	svc := buildService(s.T(), authWithUsers(boolPtr(true), carol))
 	s.Require().NoError(svc.PrincipalCanAccess(ctxFor("carol"), "team"))
 }
 

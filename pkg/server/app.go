@@ -374,6 +374,11 @@ func Start(ctx context.Context, cfg *config.Config) error {
 		grpcOpts...,
 	)
 
+	// An embedder's config may leave the address empty; net/http would read that
+	// as every interface.
+	if cfg.Server.Ops.Addr == "" {
+		cfg.Server.Ops.Addr = config.DefaultOpsAddr
+	}
 	// Validate ops config before binding any socket.
 	if err := validateOpsConfig(cfg.Server.Ops); err != nil {
 		return errors.Wrap(err, "ops config")
@@ -630,9 +635,10 @@ func isLoopback(bind string) bool {
 	if err != nil {
 		host = bind
 	}
-	if host == "" || host == "localhost" {
+	if host == "localhost" {
 		return true
 	}
+	// An empty host (":9090") listens on every interface.
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }

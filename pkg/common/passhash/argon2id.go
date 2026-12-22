@@ -64,36 +64,63 @@ func hashWith(password string, memory, time uint32, threads uint8) (string, erro
 		enc.EncodeToString(salt), enc.EncodeToString(sum)), nil
 }
 
-// Verify reports whether password matches the PHC-encoded hash. Returns
-// (true, nil) on match, (false, nil) on mismatch, (false, err) on a hash
-// that can't be parsed. Constant-time on the final hash compare.
-func Verify(phc, password string) (bool, error) {
+type phcHash struct {
+	salt, sum []byte
+	mem, time uint32
+	threads   uint8
+}
+
+func parse(phc string) (phcHash, error) {
 	if !strings.HasPrefix(phc, phcPrefix) {
-		return false, fmt.Errorf("%w: not an argon2id hash", errMalformedHash)
+		return phcHash{}, fmt.Errorf("%w: not an argon2id hash", errMalformedHash)
 	}
 	// Format: $argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>
 	parts := strings.Split(phc, "$")
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
-		return false, fmt.Errorf("%w: unexpected segment count", errMalformedHash)
+		return phcHash{}, fmt.Errorf("%w: unexpected segment count", errMalformedHash)
 	}
 	if parts[2] != phcVersionTag {
-		return false, fmt.Errorf("%w: unsupported version %q", errMalformedHash, parts[2])
+		return phcHash{}, fmt.Errorf("%w: unsupported version %q", errMalformedHash, parts[2])
 	}
 	mem, time, threads, err := parseParams(parts[3])
 	if err != nil {
-		return false, err
+		return phcHash{}, err
 	}
 	enc := base64.RawStdEncoding
 	salt, err := enc.DecodeString(parts[4])
 	if err != nil {
-		return false, fmt.Errorf("%w: decode salt: %w", errMalformedHash, err)
+		return phcHash{}, fmt.Errorf("%w: decode salt: %w", errMalformedHash, err)
 	}
 	want, err := enc.DecodeString(parts[5])
 	if err != nil {
-		return false, fmt.Errorf("%w: decode hash: %w", errMalformedHash, err)
+		return phcHash{}, fmt.Errorf("%w: decode hash: %w", errMalformedHash, err)
 	}
-	got := argon2.IDKey([]byte(password), salt, time, mem, threads, uint32(len(want)))
-	return subtle.ConstantTimeCompare(got, want) == 1, nil
+	return phcHash{salt: salt, sum: want, mem: mem, time: time, threads: threads}, nil
+}
+
+// Verify reports whether password matches the PHC-encoded hash. Returns
+// (true, nil) on match, (false, nil) on mismatch, (false, err) on a hash
+// that can't be parsed. Constant-time on the final hash compare.
+func Verify(phc, password string) (bool, error) {
+	h, err := parse(phc)
+	if err != nil {
+		return false, err
+	}
+	got := argon2.IDKey([]byte(password), h.salt, h.time, h.mem, h.threads, uint32(len(h.sum)))
+	return subtle.ConstantTimeCompare(got, h.sum) == 1, nil
+}
+
+// Check returns an error when phc is not a hash Verify can use, such as a
+// placeholder left in a config file. It does no hashing.
+func Check(phc string) error {
+	h, err := parse(phc)
+	if err != nil {
+		return err
+	}
+	if len(h.salt) < 8 || len(h.sum) < 16 || h.time < 1 || h.threads < 1 {
+		return fmt.Errorf("%w: incomplete", errMalformedHash)
+	}
+	return nil
 }
 
 // IsHashed is a cheap prefix check: true when s looks like a $argon2id$ PHC

@@ -38,6 +38,8 @@ auth:
     - username: admin
       # Replace with the output of: gmountie genpass
       password_hash: %s
+      # The volumes this user may use, by name; "*" means all of them.
+      volumes: ["*"]
 
 volumes:
   # Add or edit volumes here. Each exposes a server directory under a name.
@@ -82,6 +84,7 @@ var serveCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Start the gMountie server",
 	Long:  `Start the gMountie server using the specified configuration file.`,
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var (
 			cfgString string
@@ -89,7 +92,8 @@ var serveCmd = &cobra.Command{
 			firstRun  *firstRunInfo
 		)
 
-		if configFile == "" {
+		explicitConfig := configFile != ""
+		if !explicitConfig {
 			configFile = config.GetDefaultConfigPath(config.DefaultServerConfigFileName)
 		}
 
@@ -98,6 +102,10 @@ var serveCmd = &cobra.Command{
 		if err != nil {
 			if !os.IsNotExist(err) {
 				return err
+			}
+			if explicitConfig {
+				return fmt.Errorf("config file %s does not exist (run `gmountie serve` without --config to generate one at %s)",
+					configFile, config.GetDefaultConfigPath(config.DefaultServerConfigFileName))
 			}
 
 			// Config doesn't exist — generate a usable first-run config.

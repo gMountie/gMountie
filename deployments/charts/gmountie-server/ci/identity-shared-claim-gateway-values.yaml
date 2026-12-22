@@ -11,7 +11,8 @@ config:
     type: basic
     users:
       - username: x
-        password_hash: "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaA"
+        password_hash: "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$5u/nk9QnWzMnHQ7LHnzNBwZmJvH2tXG7dBbJGT7C7Ho"
+        volumes: [music]
   volumes:
     - name: music
       path: /music
@@ -22,8 +23,8 @@ statePersistence:
   storageClass: rbd-standard
 gateway:
   enabled: true
-  parentRef: {name: home-buluba-net, namespace: gateway-system, sectionName: https}
-  hostnames: [gmountie-music.home.buluba.net]
+  parentRef: {name: public-gateway, namespace: gateway-system, sectionName: https}
+  hostnames: [gmountie.example.com]
   envoy: {backendTrafficPolicy: {enabled: true}}
   certificate:
     enabled: true

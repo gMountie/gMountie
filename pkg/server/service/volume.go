@@ -43,7 +43,7 @@ func buildACLSnapshot(cfg *config.Config) *aclSnapshot {
 	if cfg.Auth != nil {
 		if bac, ok := cfg.Auth.(*config.BasicAuthConfig); ok {
 			snap.enabled = true
-			snap.defaultAllow = bac.DefaultAllowOrTrue()
+			snap.defaultAllow = bac.DefaultAllowed()
 			for _, u := range bac.Users {
 				if u.Volumes != nil {
 					set := make(map[string]struct{}, len(u.Volumes))
@@ -307,6 +307,9 @@ func (s *VolumeServiceImpl) PrincipalCanAccess(ctx context.Context, volume strin
 	}
 	if set, hasList := snap.byPrincipal[p]; hasList {
 		if _, allowed := set[volume]; allowed {
+			return nil
+		}
+		if _, all := set[config.AllVolumes]; all {
 			return nil
 		}
 		s.denyAuthz(volume, "acl_denied", p)

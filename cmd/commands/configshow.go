@@ -9,6 +9,7 @@ import (
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -16,85 +17,59 @@ var (
 	configShowEffective bool
 )
 
-// secretKeyLine matches a YAML assignment for a sensitive key, capturing its
-// prefix (indent plus an optional "- " sequence-item marker), key name, and
-// whatever follows the colon. `key_pem` is the inline mTLS private key;
-// `password`/`password_hash` are basic-auth secrets; `token` is the inline
-// bearer token for the cert-refresher renew block. Public material
-// (`ca_pem`, `cert_pem`) and file-path references (`token_file`,
-// `password_file`) are intentionally left visible. Listed longest-first so
-// `password_hash` wins over `password`. `token` is matched as a bare key
-// (followed immediately by `\s*:`), so `token_file:` does not match — the
-// `_file` suffix prevents the `\s*:` from aligning. The optional "- " matters
-// because a secret that is the first key of a list item (e.g. server
-// auth.users[].password_hash) renders as `- password_hash: ...`.
-var secretKeyLine = regexp.MustCompile(`^(\s*(?:- )?)(password_hash|password|key_pem|token)\s*:\s*(.*)$`)
+// secretKeys are the settings whose value is a secret. Public material (ca_pem,
+// cert_pem) and references (token_file, password_file, password_command) stay
+// visible.
+var secretKeys = map[string]bool{"password_hash": true, "password": true, "key_pem": true, "token": true}
 
-// blockScalarIndicator matches a YAML block-scalar header (`|`, `>`, with an
-// optional chomping/indentation modifier and an optional trailing comment),
-// meaning the value lives on the indented lines that follow rather than on the
-// key line itself. The trailing-comment case (`key_pem: | # note`) must match
-// or the indented secret body would be mistaken for an inline value and leak.
-var blockScalarIndicator = regexp.MustCompile(`^[|>][+-]?\d*(\s+#.*)?$`)
+// commentedSecret matches a secret setting that was commented out, with the rest
+// of the comment when its value is a block.
+var commentedSecret = regexp.MustCompile(`(?is)\b(password_hash|password|key_pem|token)(["']?[ \t]*:[ \t]*)([|>].*|[^\n]+)`)
 
-// redactConfigYAML replaces sensitive values with REDACTED, leaving structure
-// and non-secret values intact. It handles both inline scalars and block
-// scalars (`key_pem: |` followed by indented PEM lines), collapsing a redacted
-// block to a single inline REDACTED so no secret bytes survive.
-func redactConfigYAML(in string) string {
-	lines := strings.Split(in, "\n")
-	out := make([]string, 0, len(lines))
-	for i := 0; i < len(lines); i++ {
-		m := secretKeyLine.FindStringSubmatch(lines[i])
-		if m == nil {
-			out = append(out, lines[i])
-			continue
-		}
-		indent, key, value := m[1], m[2], strings.TrimSpace(m[3])
-		if isEmptyScalar(value) || (value == "" && !hasIndentedBody(lines, i, len(indent))) {
-			// Nothing secret to hide: say it is unset rather than implying a
-			// value exists ("REDACTED" for an empty password misled users).
-			out = append(out, indent+key+": <unset>")
-			continue
-		}
-		out = append(out, indent+key+": REDACTED")
-		if value == "" || blockScalarIndicator.MatchString(value) {
-			// Block scalar (or dangling key): drop the indented body that
-			// carries the secret. The body is the run of following non-blank
-			// lines indented deeper than the key; a blank line or a dedent
-			// ends it (PEM bodies contain no blank lines).
-			for i+1 < len(lines) {
-				next := lines[i+1]
-				if strings.TrimSpace(next) == "" || leadingSpaces(next) <= len(indent) {
-					break
-				}
-				i++
+// redactConfigYAML replaces secret values with REDACTED (or <unset> when there is
+// nothing to hide). It works on the parsed document, so no way of writing the
+// value (inline, quoted, a block, a `{...}` map) can slip through.
+func redactConfigYAML(in string) (string, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(in), &doc); err != nil {
+		return "", fmt.Errorf("not valid YAML, so its secrets cannot be hidden: %w", err)
+	}
+	if len(doc.Content) == 0 {
+		return "", nil
+	}
+	redactNode(&doc)
+	var out strings.Builder
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
+func redactNode(n *yaml.Node) {
+	for _, c := range []*string{&n.HeadComment, &n.LineComment, &n.FootComment} {
+		*c = commentedSecret.ReplaceAllString(*c, "${1}${2}REDACTED")
+	}
+	for i, child := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 1 && secretKeys[strings.ToLower(n.Content[i-1].Value)] {
+			text := "REDACTED"
+			if child.Kind == yaml.ScalarNode && (child.Value == "" || child.Tag == "!!null") {
+				text = "<unset>"
 			}
+			if child.Kind == yaml.AliasNode {
+				redactValue(child.Alias) // its anchor is printed elsewhere
+			}
+			*child = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: text}
+			continue
 		}
+		redactNode(child)
 	}
-	return strings.Join(out, "\n")
 }
 
-// isEmptyScalar reports whether a YAML inline value is an explicit empty
-// string or null.
-func isEmptyScalar(v string) bool {
-	switch v {
-	case `""`, `''`, "~", "null":
-		return true
-	}
-	return false
-}
-
-// hasIndentedBody reports whether the key at lines[i] is followed by lines
-// indented deeper than indent (a block or nested value).
-func hasIndentedBody(lines []string, i, indent int) bool {
-	return i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != "" && leadingSpaces(lines[i+1]) > indent
-}
-
-// leadingSpaces returns the number of leading space characters. YAML forbids
-// tabs for indentation, so counting spaces is sufficient.
-func leadingSpaces(s string) int {
-	return len(s) - len(strings.TrimLeft(s, " "))
+func redactValue(n *yaml.Node) {
+	anchor := n.Anchor
+	*n = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "REDACTED", Anchor: anchor}
 }
 
 var configCmd = &cobra.Command{
@@ -165,6 +140,10 @@ func runConfigShow(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("read config %s: %w", path, err)
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "# %s\n%s\n", path, redactConfigYAML(string(data)))
+	redacted, err := redactConfigYAML(string(data))
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "# %s\n%s\n", path, redacted)
 	return nil
 }

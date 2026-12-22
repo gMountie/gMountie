@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -67,6 +69,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -103,6 +106,7 @@ auth:
   users:
   - username: test
     password_hash: ` + testPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -176,6 +180,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -258,6 +263,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -281,6 +287,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -305,6 +312,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -326,6 +334,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -347,6 +356,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -368,6 +378,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -387,6 +398,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -407,6 +419,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -426,6 +439,7 @@ auth:
   users:
   - username: admin
     password_hash: ` + testAdminPHC + `
+    volumes: ["*"]
 volumes:
   - name: test
     path: /tmp
@@ -459,4 +473,49 @@ func (s *ConfigTestSuite) TestNewServerConfigNilReturnsConstantDefaults() {
 
 func TestConfigTestSuite(t *testing.T) {
 	suite.Run(t, new(ConfigTestSuite))
+}
+
+// TestMistakesAreErrors: each of these used to start a server that did
+// something else than the file says, some of them with more access.
+func (s *ConfigTestSuite) TestMistakesAreErrors() {
+	const good = `
+server:
+  port: 9449
+auth:
+  type: basic
+  users:
+    - username: a
+      password_hash: ` + testAdminPHC + `
+      volumes: [test]
+volumes:
+  - name: test
+    path: /tmp
+    mapping: {mode: static, users: {John.Doe: {uid: 1000, gid: 1000}}}
+`
+	cfg, err := LoadConfigFromString(good)
+	s.Require().NoError(err)
+	s.Contains(cfg.Volumes[0].Mapping.Users, "John.Doe", "names keep their case and dots")
+
+	for _, tc := range []struct{ old, new, want string }{
+		{"      volumes: [test]", "      volume: [test]", `auth.users[0].volume is not a known setting; did you mean "volumes"?`},
+		{"      volumes: [test]", "", "has no `volumes` list"},
+		{"      volumes: [test]", "      volumes: [tset]", `there is no volume named "tset"`},
+		{"      volumes: [test]", "      volumes: test", "auth.users[0].volumes must be a list"},
+		{"  type: basic", "  type: basic\n  default_alow: true", `did you mean "default_allow"?`},
+		{"password_hash: " + testAdminPHC, "password: x", "genpass"},
+		{testAdminPHC, "$argon2id$REPLACE_ME", "password_hash is not valid"},
+		{"uid: 1000", "uidd: 1000", `did you mean "uid"?`},
+		{"  port: 9449", "  port: abc", "server.port must be a whole number"},
+		{"  port: 9449", "  port: 70000", "server.port must be <= 65535"},
+		{"  port: 9449", "  session: {grace_period: 60}", "duration with a unit"},
+		{"  port: 9449", "  tls: {cert_file: /c}", "cert_file and key_file must be set together"},
+		{"  - name: test\n", "  - name: a/b\n", "invalid volume name"},
+		{"volumes:\n  - name", "volumes:\n  - {name: test, path: /x}\n  - name", "used twice"},
+		{"volumes:\n  - name", "volumes:\n  -\n  - name", "volumes[0] is an empty list entry"},
+		{"    path: /tmp", "    path: /tmp\n    readonly: true", "volumes[0].readonly is not a known setting"},
+	} {
+		s.Require().Contains(good, tc.old)
+		_, err := LoadConfigFromString(strings.Replace(good, tc.old, tc.new, 1))
+		s.ErrorContains(err, tc.want, tc.new)
+	}
 }

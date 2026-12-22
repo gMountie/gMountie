@@ -41,6 +41,7 @@ auth:
   users:
     - username: admin
       password_hash: $argon2id$v=19$m=19456,t=2,p=1$...   # output of: gmountie genpass
+      volumes: ["*"]   # all volumes; or name them: [shared]
 volumes:
   - name: shared
     path: /srv/shared

@@ -35,7 +35,8 @@ auth:
   type: basic
   users:
     - username: admin
-      password: change-me-before-deploy
+      password_hash: $argon2id$v=19$m=19456,t=2,p=1$...   # output of: gmountie genpass
+      volumes: ["*"]   # all volumes; or name them: [shared]
 volumes:
   - name: shared
     path: /srv/shared
@@ -50,7 +51,7 @@ sudo chown root:gmountie /etc/gmountie/server.yaml
 sudo chmod 640 /etc/gmountie/server.yaml
 ```
 
-Permissions matter — `640` keeps the password out of any process's read scope except the `gmountie` user.
+Permissions matter — `640` keeps the password hash out of any process's read scope except the `gmountie` user.
 
 ## 3. The unit file
 

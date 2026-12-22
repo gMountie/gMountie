@@ -274,10 +274,12 @@ config](../server/config.md#volume-scoped-client-certs) for the SAN format table
 
 Restricts which volumes a principal may list, mount, or call.
 
-- `auth.users[].volumes: [<name>…]` — explicit grant. Empty/unset = the
-  default policy; explicit `[]` = no access.
-- `auth.default_allow` (default `true` = compat). Set `false` for
-  fail-closed: a principal with no explicit list gets nothing.
+- `auth.users[].volumes: [<name>…]` — explicit grant. `["*"]` = every volume,
+  `[]` = none. Omitting it is a config error unless `default_allow: true`.
+- `auth.default_allow` (default `false`) — whether a principal with no
+  explicit list gets every volume. Fail-closed by default.
+- Unknown settings are load errors, so a misspelt `volumes` key can never
+  turn into a grant.
 - **Single enforcement point:** `VolumeService.PrincipalCanAccess(ctx,
   volume) error` (returns `PermissionDenied`), folded into the top of
   `BindIdentity` so every FS op is covered, plus `List(ctx)` filtering
@@ -326,9 +328,9 @@ revocation reaps only the revoked ones).
 
 **Operational footgun — revoke-by-deletion under `default_allow: true`.**
 Deleting a principal from `users[]` is **not** revocation when `default_allow`
-is `true` (the compat default): the principal falls through to "allowed", so the
+is `true` (it is `false` by default): the principal falls through to "allowed", so the
 reaper keeps the session and the cert still authenticates. To actually revoke a
-**user**, set their `volumes: []`, or run `default_allow: false`. To revoke a
+**user**, set their `volumes: []`, or leave `default_allow` off. To revoke a
 **device**, add its serial to `revoked_serials` (always effective regardless of
 `default_allow`). The reload handler logs a warning when `default_allow: true`
 so an operator isn't misled.
