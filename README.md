@@ -15,7 +15,7 @@
 
 ---
 
-**gMountie makes a remote directory behave like a local folder — built for the internet, not the LAN.** A `gmountie serve` process exposes folders as named **volumes**; a `gmountie mount` client mounts one over [FUSE](https://www.kernel.org/doc/html/latest/filesystems/fuse.html) and proxies every filesystem call to the server over [gRPC](https://grpc.io). No VPN, no sync, no copying everything to disk first.
+**gMountie makes a remote directory behave like a local folder — built for the internet, not the LAN.** A `gmountie serve` process exposes folders as named **volumes**; a `gmountie mount` client mounts one over [FUSE](https://docs.kernel.org/filesystems/fuse/fuse.html) and proxies every filesystem call to the server over [gRPC](https://grpc.io). No VPN, no sync, no copying everything to disk first.
 
 <div align="center">
   <img src="assets/demo.svg" alt="gmountie mount admin@fileserver:9449/photos ~/photos, then ls and du over the mounted volume" width="760"/>
@@ -40,12 +40,12 @@
 Accessing files on a server across the internet usually means a VPN plus NFS/SMB (brittle once real latency shows up), or a sync tool that copies everything first. gMountie goes for the NFS *feel* — a real, live mounted filesystem — but designed for the internet from day one:
 
 - **🚫 No VPN.** It's just a TLS gRPC connection. Expose the port or put it behind a reverse proxy, and mount from anywhere.
-- **🔌 It survives the network.** Sessions and idempotent RPCs mean a dropped connection, an ISP IP change, or a server restart won't kill your mount or your open files — they reconnect and resume.
-- **⚡ Reads get cheap after the first one.** A persistent client cache — in memory *and* on disk, kept fresh by server push — means re-reading a file doesn't cross the wire again.
-- **📦 One small binary.** The same `gMountie` is both the server and the client.
+- **🔌 It survives short outages.** When the connection drops, your address changes or the server restarts, programs wait for up to a minute and then continue, with their files still open.
+- **⚡ Reads get cheap after the first one.** The client keeps what it read in memory *and* on disk, and the server tells it about changes other clients make.
+- **📦 One small binary.** The same `gmountie` is both the server and the client.
 
-> [!NOTE]
-> gMountie is **alpha**. The **server is Linux-only**; the **client mounts on Linux and macOS**. Transport is TLS (auto-generated cert on first run) with basic-auth or mTLS and per-user volume ACLs — a great fit for mounting your own servers over the public internet. OIDC/JWT auth is on the [roadmap](docs/roadmap.md).
+> [!WARNING]
+> gMountie is **alpha**. Keep backups of the files you share, and run the same version on client and server: a new version may change both. The server runs on **Linux**, the client on **Linux and macOS**. Traffic is encrypted with TLS and every request needs a login. What it does not do, and does not protect you from: **[Limits & FAQ](docs/limitations.md)**.
 
 ## <a id="how-it-fits"></a>How it fits 🧭
 
@@ -53,16 +53,15 @@ Accessing files on a server across the internet usually means a VPN plus NFS/SMB
 
 Where gMountie sits next to the usual ways of mounting remote storage:
 
-| | **gMountie** | NFS over VPN | sshfs | rclone / s3fs |
-|---|:---:|:---:|:---:|:---:|
-| **Setup** | one binary, two commands | VPN + NFS server + auth | sshd + sshfs | bucket + creds + tool |
-| **Works without a VPN** | ✅ TLS gRPC port | ❌ needs the tunnel | ✅ over SSH | ✅ |
-| **Survives network blips** | ✅ sessions + idempotent retries | ⚠️ mount stalls / hard-locks | ❌ SSH drops | ❌ per-request |
-| **Client cache** | ✅ memory + disk, push-invalidated | ❌ | ❌ | ⚠️ varies |
-| **WAN read throughput** | ✅ streaming + readahead | ❌ RTT-amplified metadata | ❌ slow on high RTT | ⚠️ per-object HTTP |
-| **POSIX correctness** | ✅ atomic rename, mtime, mmap | ✅ (NFSv4) | ⚠️ partial | ❌ eventual |
+| | **gMountie** | NFS | sshfs | rclone mount |
+|---|---|---|---|---|
+| **Over the internet** | directly, over TLS | in a VPN, or NFS over TLS | directly, over SSH | directly, to cloud storage |
+| **Connection drops** | waits, then continues with files open | waits | ends, or `-o reconnect` | retries |
+| **Client cache** | memory + disk | memory, disk with `fsc` | memory, short | memory, disk as an option |
+| **Locks between clients** | yes | yes | no | no |
+| **Maturity** | alpha | decades | long established | mature |
 
-<sub>Full matrix, including Tailscale Drive, and "when each makes sense" → **[docs: comparison](docs/comparison.md)**.</sub>
+<sub>Full matrix, with Tailscale Drive and S3 mounts, and "when each makes sense" → **[docs: comparison](docs/comparison.md)**.</sub>
 
 ## <a id="quick-start"></a>Quick start 🚀
 
@@ -70,18 +69,27 @@ Where gMountie sits next to the usual ways of mounting remote storage:
 
 > The **server** (Linux only) just exposes folders. The **client** mounts via FUSE: install `fuse3` (`/dev/fuse`) on Linux, or [**macFUSE**](https://macfuse.io) on macOS.
 
-### 1. Get `gMountie`
+### 1. Install
+
+On the server and on the client:
 
 ```bash
-# Build from source (Go 1.2x) — gives you both the server and the client
-git clone https://github.com/gMountie/gMountie && cd gMountie
-go build -o gmountie ./cmd
+curl -fsSL https://get.gmountie.dev | sh
 ```
 
-<details>
-<summary>Prefer not to build?</summary>
+The script picks the newest stable release for your system and checks its checksum. You can [read it first](website/static/install.sh).
 
-Grab a `gMountie_*_linux_*.tar.gz` (or `gMountie_*_darwin_*.tar.gz` for the macOS client) from the [releases page](https://github.com/gMountie/gMountie/releases), or run the server from the container image `ghcr.io/gmountie/gmountie-server`.
+<details>
+<summary>Other ways to install</summary>
+
+- Download an archive from the [releases page](https://github.com/gMountie/gMountie/releases).
+- Run the server as a container: `ghcr.io/gmountie/gmountie-server` ([guide](docs/recipes/docker.md)).
+- Build it with Go 1.27 or newer:
+
+  ```bash
+  git clone https://github.com/gMountie/gMountie && cd gMountie
+  go build -o gmountie ./cmd
+  ```
 
 </details>
 
@@ -126,7 +134,7 @@ gmountie mount admin@your-server.example:9449/shared ~/mnt/shared
 ls ~/mnt/shared
 ```
 
-The password resolves from `--password`, then the config file, then `$GMOUNTIE_AUTH_PASSWORD`, then an interactive no-echo prompt.
+Without a prompt, set `$GMOUNTIE_AUTH_PASSWORD` or a `password_command` in the [client config](docs/client/config.md).
 
 <details>
 <summary>List volumes first, mount in the background, or use the flag form</summary>
@@ -175,7 +183,7 @@ Dig deeper: **[Architecture & Protocol](docs/design/architecture.md)** · **[Cac
 <details>
 <summary><b>Resilient</b></summary>
 
-- **Sessions + idempotent RPCs**: retries and reconnects are safe and invisible; file handles opened before a blip stay valid after it (within the session grace period)
+- **Sessions + idempotent RPCs**: retries and reconnects are safe, and files opened before a short outage stay open
 - **Push-based invalidation** (a server `Subscribe` stream) keeps clients coherent — close-to-open consistency across multiple clients
 
 </details>
@@ -193,7 +201,8 @@ Dig deeper: **[Architecture & Protocol](docs/design/architecture.md)** · **[Cac
 
 Full docs live at **[docs.gmountie.dev](https://docs.gmountie.dev)**. Highlights:
 
-- [Quick Start](docs/quickstart.mdx) · [Compared to NFS / sshfs / rclone](docs/comparison.md)
+- [Quick Start](docs/quickstart.mdx) · [Limits & FAQ](docs/limitations.md) · [Recipes: systemd, Docker, reverse proxy](docs/recipes/index.md)
+- [Compared to NFS / sshfs / rclone](docs/comparison.md)
 - [Architecture & Protocol](docs/design/architecture.md) · [Caching & Consistency](docs/design/caching-and-consistency.md) · [Performance](docs/design/performance.md)
 - Configuration & CLI — [server](docs/server/config.md) · [client](docs/client/config.md) · [Roadmap](docs/roadmap.md)
 

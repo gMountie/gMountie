@@ -117,6 +117,12 @@ resolve_version() {
     printf '%s' "$_tag"
     return 0
   fi
+  # wget can't report the redirect: ask the API, which also skips prereleases.
+  if _json=$(http_body "$API/repos/$REPO/releases/latest" 2>/dev/null) \
+     && _tag=$(tag_from_releases_json "$_json"); then
+    printf '%s' "$_tag"
+    return 0
+  fi
   _json=$(http_body "$API/repos/$REPO/releases")
   if _tag=$(tag_from_releases_json "$_json"); then
     printf '%s' "$_tag"
@@ -196,7 +202,12 @@ main() {
     sudo:*)
       target=${dir#sudo:}
       printf 'install: using sudo to write %s/%s\n' "$target" "$BIN_NAME" >&2
-      sudo install -m 0755 "$tmp/$BIN_NAME" "$target/$BIN_NAME" || die "install failed"
+      if ! sudo install -m 0755 "$tmp/$BIN_NAME" "$target/$BIN_NAME"; then
+        target=$HOME/.local/bin
+        printf 'install: sudo did not work; installing to %s instead\n' "$target" >&2
+        mkdir -p "$target"
+        install -m 0755 "$tmp/$BIN_NAME" "$target/$BIN_NAME" || die "install failed"
+      fi
       ;;
     *)
       mkdir -p "$dir"

@@ -19,18 +19,22 @@ description: Serve a folder from one machine and mount it on another in about 90
 
 ## 1 · Install
 
-Build from source (Go 1.26+):
+On both machines:
+
+```bash
+curl -fsSL https://get.gmountie.dev | sh
+```
+
+The script installs the newest stable release and checks its checksum. You can also download an archive from the [releases page](https://github.com/gMountie/gMountie/releases), use the [container image](./recipes/docker.md) for the server, or build it with Go 1.27 or newer:
 
 ```bash
 git clone https://github.com/gMountie/gMountie && cd gMountie
 go build -o gmountie ./cmd
 ```
 
-Or grab the release archive for your platform from the [releases page](https://github.com/gMountie/gMountie/releases) — `gMountie_*_linux_*.tar.gz` for Linux, `gMountie_*_darwin_*.tar.gz` for the macOS client. The binary is `gmountie` (lowercase); on Linux it's both the server and the client, and on macOS it's the client (the `serve` subcommand is Linux-only).
-
 ## 2 · Start the server
 
-**Zero-config first run:** just run `gmountie serve` with no arguments. On first start it auto-generates `~/.config/gmountie/server.yaml`, creates a `shared` volume at `$XDG_DATA_HOME/gmountie/shared`, generates a random admin password, and prints it **once** to the console. The hash is stored in the config — you never need to write it down.
+**Zero-config first run:** just run `gmountie serve` with no arguments. On first start it auto-generates `~/.config/gmountie/server.yaml`, creates a `shared` volume at `$XDG_DATA_HOME/gmountie/shared`, generates a random admin password, and prints it **once**. Save it: the config keeps only a hash. If you lose it, `gmountie user passwd admin` sets a new one.
 
 ```bash
 gmountie serve
@@ -63,9 +67,11 @@ gmountie serve -c server.yaml
 
 The server listens on `:9449` and exposes `/srv/shared` as the volume `shared`. It also auto-generates a TLS cert on first run — the fingerprint is logged at startup.
 
-:::tip[Rotating the password]
-Run `gmountie genpass`, copy the printed `$argon2id$…` string, and paste it into `auth.users[0].password_hash` in your config. The server rejects any value that doesn't start with `$argon2id$` — no plaintext passwords are ever stored.
+:::tip[Users and passwords]
+`gmountie user add <name>` and `gmountie user passwd <name>` edit the config for you, and `gmountie reload` applies it to the running server. See the [server CLI](./server/cli.md).
 :::
+
+To keep the server running after you log out, use the [systemd](./recipes/systemd.md) or [Docker](./recipes/docker.md) recipe.
 
 ## 3 · Mount the volume from a client
 
@@ -90,10 +96,11 @@ To see what volumes a server exposes before mounting:
 gmountie ls admin@your-server.example:9449
 ```
 
-Press `Ctrl-C` in the `gmountie mount` terminal to unmount cleanly, or run `umount ~/mnt/shared` from another shell. To mount in the background, add `--daemon` — the process detaches once the mount is ready and logs go to `$XDG_STATE_HOME/gmountie/mount-daemon.log`.
+Press `Ctrl-C` in the `gmountie mount` terminal to unmount cleanly, or run `umount ~/mnt/shared` from another shell. To mount in the background, add `--daemon` — the process detaches once the mount is ready and logs go to `~/.local/state/gmountie/logs/`.
 
 ## What's next
 
+- **[Limits & FAQ](./limitations.md)** — read this before you trust it with important files.
 - **[CLI cheatsheet](./cli-cheatsheet.md)** — every flag, every common command, on one page.
 - **[Server config](./server/config.md)** · **[Client config](./client/config.md)** — every option with defaults and valid ranges.
 - **[Wire protocol](./concepts/wire-protocol.mdx)** — what's crossing the network.

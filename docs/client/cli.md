@@ -48,7 +48,7 @@ The address may also be an IPv6 literal in brackets (`admin@[2001:db8::1]:9449/s
 | `--password`    | `-p`  | _(optional)_   | Password for basic auth (visible in shell history; prefer the prompt or `$GMOUNTIE_AUTH_PASSWORD`). |
 | `--credentials` |       |                | Path to a single-blob mount credential (cert/key/CA/endpoint); `$GMOUNTIE_CREDENTIALS` is used when unset. |
 | `--profile`     | `-P`  |                | Named profile under `~/.config/gmountie/profiles/`. Mutually exclusive with `--config`. |
-| `--daemon`      |       | false          | Mount in the background; detaches after mount is ready. Logs go to `$XDG_STATE_HOME/gmountie/mount-daemon.log`. |
+| `--daemon`      |       | false          | Mount in the background; detaches after mount is ready. Logs go to `~/.local/state/gmountie/logs/`, one file per mount point. |
 | `--raw-ids`     |       | false          | Expose the server's raw uid/gid on file metadata instead of mapping to the local user. |
 | `--verbose`     | `-v`  | false          | Enable verbose (debug-level) logging.                                                   |
 | `--config`      | `-c`  | `~/.config/gmountie/client.yaml`, if it exists | Path to client.yaml. CLI flags override fields in this file.                            |

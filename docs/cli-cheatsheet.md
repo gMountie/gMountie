@@ -64,7 +64,7 @@ CLI flags override the corresponding fields in the client config. With `-c`, any
 | `--username`        | `-u`  | _(required for basic)_ | Username for basic auth.                                                 |
 | `--password`        | `-p`  | _(optional)_     | Password for basic auth (visible in shell history; prefer the prompt or `$GMOUNTIE_AUTH_PASSWORD`). |
 | `--credentials`     |       | _(none)_         | Path to a single-blob mount credential (cert/key/CA/endpoint) for mTLS; `$GMOUNTIE_CREDENTIALS` is used when unset. Shared by `mount` and `ls`. |
-| `--daemon`          |       | `false`          | Detach after mount is ready. Logs go to `$XDG_STATE_HOME/gmountie/mount-daemon.log`. |
+| `--daemon`          |       | `false`          | Detach after mount is ready. Logs go to `~/.local/state/gmountie/logs/`, one file per mount point. |
 | `--raw-ids`         |       | `false`          | Expose the server's raw uid/gid on file metadata, instead of mapping to the local user. Useful for backups and admin tooling. |
 | `--profile`         | `-P`  | _(none)_         | Mount a saved profile from `~/.config/gmountie/profiles/`. Mutually exclusive with `--config`. |
 | `--set`             |       | _(none)_         | Override any config value, repeatable: `--set cache.enabled=false --set fuse.attr_timeout=5s`. Highest precedence. |
