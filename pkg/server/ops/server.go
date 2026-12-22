@@ -12,7 +12,6 @@ import (
 
 	pkgerrors "github.com/pkg/errors"
 	"go.gmountie.dev/gmountie/pkg/server/config"
-	"go.gmountie.dev/gmountie/pkg/server/service"
 	servertls "go.gmountie.dev/gmountie/pkg/server/tls"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
@@ -35,7 +34,7 @@ type Server struct {
 // handlers on; off by default because pprof leaks goroutine names and
 // can stall the runtime under large captures. auth gates all endpoints
 // with HTTP Basic auth when non-nil; pass nil for the auth.type: none
-// path. The underlying *http.Server is built synchronously here so Stop
+// path. A nil reload leaves the reload endpoint out. The underlying *http.Server is built synchronously here so Stop
 // always has a non-nil target regardless of goroutine scheduling between
 // Start and Stop.
 func NewServer(
@@ -43,19 +42,15 @@ func NewServer(
 	readiness ReadinessChecker,
 	enablePprof bool,
 	auth *BasicAuth,
-	reloadCfg *config.Config,
-	vs service.VolumeService,
-	as service.AuthService,
-	sm service.SessionManager,
-	rs *service.RevocationStore,
+	reload *Reloader,
 ) *Server {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 	mux.Handle("/healthz", LivenessHandler())
 	mux.Handle("/readyz", ReadinessHandler(readiness))
 	mux.Handle("/version", VersionHandler())
-	if reloadCfg != nil && vs != nil && as != nil && sm != nil && rs != nil {
-		mux.Handle("/ops/acl/reload", ReloadHandler(reloadCfg, vs, as, sm, rs))
+	if reload != nil {
+		mux.Handle("/ops/acl/reload", ReloadHandler(reload))
 	}
 	if enablePprof {
 		// net/http/pprof registers on DefaultServeMux on import; we use a

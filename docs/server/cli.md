@@ -22,6 +22,7 @@ gmountie serve [flags]
 |-----------|-------|--------------------------------|----------------------------|
 | --config  | -c    | ~/.config/gmountie/server.yaml | Path to configuration file |
 | --verbose | -v    | false                          | Enable verbose logging     |
+| --check   |       | false                          | Check the config file and exit without starting the server |
 
 ## Configuration File
 
@@ -34,7 +35,7 @@ A path given with `-c` must exist; the server never creates or overwrites it. If
    - one user `admin` with a **randomly generated password**, printed once to the console and stored as an argon2id hash
 3. Print the generated admin password **once** — save it, it will not be shown again
 
-To rotate the password later, run `gmountie genpass`, copy the printed hash, and update `auth.users[0].password_hash` in the config.
+To change the password later, run `gmountie user passwd admin`, then `gmountie reload`.
 
 An illustrative default config looks like:
 
@@ -47,7 +48,7 @@ auth:
   type: basic
   users:
     - username: admin
-      password_hash: $argon2id$v=19$m=19456,t=2,p=1$...  # randomly generated; rotate with: gmountie genpass
+      password_hash: $argon2id$v=19$m=19456,t=2,p=1$...  # randomly generated; change with: gmountie user passwd admin
       volumes: ["*"]   # all volumes; or name them: [shared]
 volumes:
   - name: shared
@@ -71,10 +72,33 @@ volumes:
    gmountie serve -v
    ```
 
+## Managing users
+
+```bash
+gmountie user add alice --volumes shared,photos   # asks for a password; '*' grants every volume
+gmountie user passwd alice
+gmountie user remove alice
+gmountie user list
+```
+
+These edit the server config file and leave its comments and layout alone. Pass `-c` when the file is not in the default place. To write the hash yourself, `gmountie genpass` prints one.
+
+## Applying changes without a restart
+
+```bash
+gmountie reload
+```
+
+The running server re-reads its config and applies the `auth` section: users, passwords, volume grants and revoked certificates. Anyone who was removed, lost their last volume or got a new password is disconnected at once; everyone else keeps working. Changes to other sections need a restart, and the command names them. A file with a mistake is refused and changes nothing.
+
+`gmountie reload` talks to the [ops endpoint](./config.md) on this machine. When that endpoint has its own credentials, send the server a SIGHUP instead (`systemctl reload gmountie`), which does the same and logs the result.
+
+A user who lost one of several volumes stays connected, and files they already have open on it stay readable until closed.
+
 ## Security Considerations
 
 1. The server ships with TLS enabled by default — a self-signed cert is auto-generated on first run. Run `gmountie fingerprint` on the server to get the fingerprint for TOFU pinning on the client.
-2. Server credentials use argon2id hashing — the config field is `password_hash`, not `password`. Use `gmountie genpass` to generate valid hashes.
+2. Server credentials use argon2id hashing — the config field is `password_hash`, not `password`. `gmountie user` and `gmountie genpass` write valid ones.
 3. The first-run default binds to `0.0.0.0`. This is intentional: the random generated password and auto-TLS make the zero-config default safe to expose. To restrict to a specific interface, set `server.address` in the config.
 
 ## See Also

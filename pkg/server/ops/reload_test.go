@@ -97,7 +97,7 @@ func (s *ReloadSuite) TestReloadEchoesLoadedSerials() {
 	path := s.writeConfig(dir, reloadCfgRevoked) // blocks serial "dead"
 	vs, as, sm, rs, cfg := s.deps(path)
 
-	h := ReloadHandler(cfg, vs, as, sm, rs)
+	h := ReloadHandler(NewReloader(cfg, vs, as, sm, rs))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ops/acl/reload", nil))
 
@@ -126,7 +126,7 @@ func (s *ReloadSuite) TestReloadAppliesAndReaps() {
 	// Operator rewrites the file to revoke alice's volume + block the serial.
 	s.Require().NoError(os.WriteFile(path, []byte(reloadCfgRevoked), 0o600))
 
-	h := ReloadHandler(cfg, vs, as, sm, rs)
+	h := ReloadHandler(NewReloader(cfg, vs, as, sm, rs))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ops/acl/reload", nil))
 
@@ -149,7 +149,7 @@ func (s *ReloadSuite) TestReloadReapsByACLRevocationKeepsRetained() {
 	// alice loses her volume; bob keeps his; no serial is blocked.
 	s.Require().NoError(os.WriteFile(path, []byte(reloadCfgAliceRevokedByACL), 0o600))
 
-	h := ReloadHandler(cfg, vs, as, sm, rs)
+	h := ReloadHandler(NewReloader(cfg, vs, as, sm, rs))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ops/acl/reload", nil))
 
@@ -184,13 +184,82 @@ func (s *ReloadSuite) TestReloadReapsRemovedBasicUser() {
 	s.Require().NoError(os.WriteFile(path, []byte(cfgFor("alice")), 0o600)) // bob deleted
 
 	rec := httptest.NewRecorder()
-	ReloadHandler(cfg, vs, as, sm, rs).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ops/acl/reload", nil))
+	ReloadHandler(NewReloader(cfg, vs, as, sm, rs)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ops/acl/reload", nil))
 	s.Equal(http.StatusOK, rec.Code)
 	s.Equal(1, reapedCount(s, rec))
 	_, err = sm.Get(bobID)
 	s.Require().Error(err, "deleted user's session must be reaped")
 	_, err = sm.Get(aliceID)
 	s.NoError(err)
+}
+
+// TestReloadReapsOnPasswordChange: a changed password also ends the sessions
+// opened with the old one; other users keep theirs.
+func (s *ReloadSuite) TestReloadReapsOnPasswordChange() {
+	hash := func(pw string) string {
+		h, err := passhash.HashFast(pw)
+		s.Require().NoError(err)
+		return h
+	}
+	bob := hash("bob")
+	cfgFor := func(alice string) string {
+		return fmt.Sprintf("auth:\n  type: basic\n  users:\n"+
+			"    - {username: alice, password_hash: %q, volumes: [photos]}\n"+
+			"    - {username: bob, password_hash: %q, volumes: [photos]}\n"+
+			"volumes:\n  - name: photos\n    path: /tmp\n", alice, bob)
+	}
+	path := s.writeConfig(s.T().TempDir(), cfgFor(hash("leaked")))
+	vs, as, sm, rs, cfg := s.deps(path)
+	reloader := NewReloader(cfg, vs, as, sm, rs)
+	aliceID, _ := sm.Create("alice", "")
+	bobID, _ := sm.Create("bob", "")
+
+	s.Require().NoError(os.WriteFile(path, []byte(cfgFor(hash("new"))), 0o600))
+	res, err := reloader.Reload()
+	s.Require().NoError(err)
+	s.Equal(1, res.Reaped)
+	_, err = sm.Get(aliceID)
+	s.Require().Error(err)
+	_, err = sm.Get(bobID)
+	s.Require().NoError(err)
+
+	// A second reload compares with the new password, not the first one.
+	_, err = sm.Create("alice", "")
+	s.Require().NoError(err)
+	res, err = reloader.Reload()
+	s.Require().NoError(err)
+	s.Zero(res.Reaped)
+}
+
+// TestReloadReportsWhatNeedsARestart: only auth is applied live, so changes to
+// other sections are named instead of being silently ignored.
+func (s *ReloadSuite) TestReloadReportsWhatNeedsARestart() {
+	path := s.writeConfig(s.T().TempDir(), reloadCfgGranted)
+	vs, as, sm, rs, cfg := s.deps(path)
+	reloader := NewReloader(cfg, vs, as, sm, rs)
+	res, err := reloader.Reload()
+	s.Require().NoError(err)
+	s.Empty(res.RestartRequired)
+
+	s.Require().NoError(os.WriteFile(path, []byte(reloadCfgGranted+"  - name: more\n    path: /tmp\nserver:\n  port: 9555\n"), 0o600))
+	res, err = reloader.Reload()
+	s.Require().NoError(err)
+	s.Equal([]string{"server", "volumes"}, res.RestartRequired)
+}
+
+func (s *ReloadSuite) TestReloadRefusesAnotherAuthType() {
+	path := s.writeConfig(s.T().TempDir(), reloadCfgGranted)
+	vs, as, sm, rs, cfg := s.deps(path)
+	reloader := NewReloader(cfg, vs, as, sm, rs)
+	id, _ := sm.Create("alice", "")
+	hash, err := passhash.HashFast("pw")
+	s.Require().NoError(err)
+	s.Require().NoError(os.WriteFile(path, []byte(fmt.Sprintf(
+		"auth:\n  type: basic\n  users:\n    - {username: bob, password_hash: %q, volumes: [photos]}\nvolumes:\n  - name: photos\n    path: /tmp\n", hash)), 0o600))
+	_, err = reloader.Reload()
+	s.Require().ErrorContains(err, "needs a restart")
+	_, err = sm.Get(id)
+	s.Require().NoError(err)
 }
 
 func (s *ReloadSuite) TestReloadBadConfigKeepsState() {
@@ -206,7 +275,7 @@ func (s *ReloadSuite) TestReloadBadConfigKeepsState() {
 	// Corrupt the file: invalid auth type fails validation.
 	s.Require().NoError(os.WriteFile(path, []byte("auth:\n  type: bogus\n"), 0o600))
 
-	h := ReloadHandler(cfg, vs, as, sm, rs)
+	h := ReloadHandler(NewReloader(cfg, vs, as, sm, rs))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ops/acl/reload", nil))
 
@@ -220,7 +289,7 @@ func (s *ReloadSuite) TestReloadRejectsGET() {
 	dir := s.T().TempDir()
 	path := s.writeConfig(dir, reloadCfgGranted)
 	vs, as, sm, rs, cfg := s.deps(path)
-	h := ReloadHandler(cfg, vs, as, sm, rs)
+	h := ReloadHandler(NewReloader(cfg, vs, as, sm, rs))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ops/acl/reload", nil))
 	s.Equal(http.StatusMethodNotAllowed, rec.Code)

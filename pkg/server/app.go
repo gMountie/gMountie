@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/pkg/errors"
 	prometheus "github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
+	"golang.org/x/term"
 	"google.golang.org/grpc/credentials"
 
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
@@ -244,7 +246,7 @@ func allVolumePaths(cfg *config.Config) []string {
 // configured. ApplyTLS is part of construction here so a future change cannot
 // drop it and silently serve the mutating /ops/acl/reload endpoint as plaintext
 // — a missing/invalid keypair fails the build (and thus startup) instead.
-func newOpsServer(cfg *config.Config, appCtx *AppContext, health ops.ServingChecker) (*ops.Server, error) {
+func newOpsServer(cfg *config.Config, appCtx *AppContext, health ops.ServingChecker, reload *ops.Reloader) (*ops.Server, error) {
 	readiness := ops.MultiPathReadinessChecker{
 		Paths:     allVolumePaths(cfg),
 		Health:    health,
@@ -255,11 +257,7 @@ func newOpsServer(cfg *config.Config, appCtx *AppContext, health ops.ServingChec
 		readiness,
 		cfg.Server.Pprof,
 		ops.NewBasicAuth(cfg.Server.Ops.Auth.Users),
-		cfg,
-		appCtx.VolumeService,
-		appCtx.AuthService,
-		appCtx.SessionManager,
-		appCtx.Revocation,
+		reload,
 	)
 	if err := srv.ApplyTLS(cfg.Server.Ops.TLS); err != nil {
 		return nil, errors.Wrap(err, "configure ops TLS")
@@ -386,7 +384,9 @@ func Start(ctx context.Context, cfg *config.Config) error {
 
 	// Build the ops HTTP server (/metrics, /healthz, /readyz, /version,
 	// /ops/acl/reload) with operator mTLS applied when configured.
-	opsServer, err := newOpsServer(cfg, appCtx, s.HealthService)
+	reload := ops.NewReloader(cfg, appCtx.VolumeService, appCtx.AuthService, appCtx.SessionManager, appCtx.Revocation)
+	defer reloadOnHangup(reload)()
+	opsServer, err := newOpsServer(cfg, appCtx, s.HealthService, reload)
 	if err != nil {
 		return errors.Wrap(err, "build ops server")
 	}
@@ -476,6 +476,32 @@ func Start(ctx context.Context, cfg *config.Config) error {
 			stopHTTP("metrics", metricsServer)
 			return errors.New("shutdown deadline exceeded")
 		}
+	}
+}
+
+// reloadOnHangup reloads the config on every SIGHUP, as service managers expect
+// (systemctl reload), until the returned func is called. In a terminal SIGHUP
+// means the terminal was closed, so there it still ends the server.
+func reloadOnHangup(reload *ops.Reloader) (stop func()) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		return func() {}
+	}
+	hangup := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(hangup, syscall.SIGHUP)
+	go func() {
+		for {
+			select {
+			case <-hangup:
+				_, _ = reload.Reload() // logs the outcome
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(hangup)
+		close(done)
 	}
 }
 
