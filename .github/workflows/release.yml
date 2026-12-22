@@ -210,8 +210,16 @@ jobs:
           --version "$version" --app-version "$tag" \
           --destination /tmp
 
-        helm push "/tmp/gmountie-server-${version}.tgz" \
-          oci://ghcr.io/gmountie/charts 2>&1 | tee /tmp/helm-push.log
+        # ghcr sometimes can't find a manifest right after its upload, and the
+        # push then fails before the version tag exists. Pushing again is safe.
+        # pipefail: without it tee hides the failure (v0.36.0's chart had no tag).
+        set -o pipefail
+        for attempt in 1 2 3 4 5; do
+          helm push "/tmp/gmountie-server-${version}.tgz" \
+            oci://ghcr.io/gmountie/charts 2>&1 | tee /tmp/helm-push.log && break
+          [ "$attempt" -lt 5 ] || { echo "could not push the chart" >&2; exit 1; }
+          sleep $((attempt * 10))
+        done
         digest=$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/helm-push.log | head -1)
         [ -n "$digest" ] || { echo "no digest in helm push output" >&2; exit 1; }
         echo "CHART_REF=ghcr.io/gmountie/charts/gmountie-server@$digest" >> "$GITHUB_ENV"
