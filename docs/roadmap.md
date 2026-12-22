@@ -176,7 +176,7 @@ See [Caching & Consistency](design/caching-and-consistency.md) for the design, c
 1. **CI hardening (most of it).**
    - ~~Add `-race`~~ **Done** — `task test:race` + a dedicated CI job.
    - ~~`govulncheck` and `Trivy`~~ **Done** — govulncheck job in CI; scheduled Trivy scan of the published image.
-   - Dependabot for `go.mod` and GitHub Actions — **Done**. Still open: enable the `npm` ecosystem for `website/` (the docs site; the old `ui/frontend/` is gone).
+   - Dependency updates — **Done**: Renovate (`.github/renovate.json`) covers Go modules and the toolchain, GitHub Actions, the Alpine base, the docs site's npm packages, and the tools pinned in the Taskfile and workflows. Dependabot's alerts stay on.
    - ~~golangci-lint pin mismatch~~ **Done / obsolete** — lint runs a single pinned version via `task lint` (`go run …golangci-lint@v2.x`, config `.golangci.yaml`).
 2. **E2E coverage for failure modes** — **Done** (PR #59): auth rejection, server killed mid-read/mid-write, reconnect with open fds, ≥ 4 GiB files (env-gated), concurrent clients; cache hit/miss/persistence suites landed with Phase 4.
 3. **Readiness gate** — **Done**: the e2e harness waits on the gRPC health probe instead of sleeping.
@@ -187,7 +187,6 @@ See [Caching & Consistency](design/caching-and-consistency.md) for the design, c
 **Still open:**
 
 - Real coverage threshold in `vladopajic/go-test-coverage` (badge-only today) — start at the current measured value, ratchet up.
-- Dependabot `npm` ecosystem for `website/`.
 - Replace `github.com/pkg/errors` incrementally.
 - **Proto package rename.** Move `api/proto/*.proto` to `package gmountie.v1;` and `pkg/proto/v1/` for naming clarity. (No wire-compatibility obligation — see Appendix C.)
 - An "internet deployment" guide (TLS setup, NAT / firewall, expected latencies, cache sizing recommendations).

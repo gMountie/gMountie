@@ -7,8 +7,8 @@ surprises.
 
 ## Container image
 
-- **Pinned base.** `FROM alpine:3.20` pinned by its multi-arch (amd64+arm64)
-  digest, for reproducible builds. Bumped manually until Dependabot owns it.
+- **Pinned base.** The Alpine base is pinned by its multi-arch (amd64+arm64)
+  digest, for reproducible builds. Renovate bumps it.
 - **Non-root.** An unprivileged `gmountie` user (uid 1000) runs the binary.
   uid 1000 is deliberately the same across the image, the Helm
   `securityContext.runAsUser`, and the compose `user:` mapping, so data-dir

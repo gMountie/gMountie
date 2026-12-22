@@ -152,6 +152,7 @@ jobs:
       if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
       uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
       with:
+        # renovate: datasource=github-releases depName=orhun/git-cliff
         version: v2.14.2
         config: cliff.toml
         args: >-

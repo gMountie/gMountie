@@ -140,7 +140,7 @@ Scrape `:9090/metrics` from your Prometheus / VictoriaMetrics / equivalent.
 ## Image facts to know
 
 - **Server-only.** The image runs `gmountie serve`. There's no `gmountie mount` inside the container — FUSE mounting is a client-side concern that needs the host's `/dev/fuse`, and you almost never want to mount *into* a server container.
-- **Pinned base.** The Alpine base is pinned by digest; bumps are manual until dependabot is wired.
+- **Pinned base.** The Alpine base is pinned by digest; Renovate bumps it.
 - **Non-root.** uid 1000. If you bind-mount a host directory, `chown 1000:1000` it (or set `--user`).
 - **TLS.** The server serves native TLS by default (auto-generated self-signed cert; the client trusts it on first use by default and pins its fingerprint). To present a CA-trusted cert instead, terminate TLS in front with [Caddy](./caddy-reverse-proxy.md) or a similar reverse proxy.
 
