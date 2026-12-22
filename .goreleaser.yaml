@@ -88,7 +88,6 @@ archives:
     files:
       - LICENSE
       - README.md
-      - CHANGELOG.md
       - src: examples/**/*
         dst: examples
         info:

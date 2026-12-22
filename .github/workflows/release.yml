@@ -49,14 +49,12 @@ jobs:
           echo "snapshot build — skipping CI gate"
           exit 0
         fi
-        sha="${{ github.sha }}"
-        # The previous release's "chore(release)" commit only touches
-        # CHANGELOG.md and, pushed with GITHUB_TOKEN, starts no CI run:
-        # gate on its parent instead.
-        if [ "$(git diff --name-only "$sha^" "$sha")" = "CHANGELOG.md" ]; then
-          sha="$(git rev-parse "$sha^")"
-          echo "HEAD only updates CHANGELOG.md; gating on its parent"
+        # A PR's head commit has CI runs too, but only master is released.
+        if [ "${{ github.ref }}" != "refs/heads/master" ]; then
+          echo "::error::releases are cut from master, not ${{ github.ref }}"
+          exit 1
         fi
+        sha="${{ github.sha }}"
         echo "looking for a successful CI run for $sha"
         # Exact server-side lookup by head_sha on the CI workflow's runs —
         # unlike `gh run list --limit N`, this cannot miss the run when
@@ -106,38 +104,11 @@ jobs:
       # flags). v1 is what @latest resolved to here.
       run: go install github.com/caarlos0/svu@v1.12.0
 
-    - name: Version (Production)
-      if: ${{  github.event.inputs.type == 'production' }}
-      # Ends the alpha cycle: vX.Y.Z-alpha.N releases as vX.Y.Z. svu only reads
-      # commits since the newest tag, so `svu next` here could disagree with
-      # the version the cycle's alphas carried. With no cycle open (newest tag
-      # is stable), svu picks the version.
+    - name: Version
+      if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
       run: |
-        latest="$(git describe --tags --abbrev=0 --match 'v*')"
-        if [[ "$latest" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)-alpha\.[0-9]+$ ]]; then
-          next="${BASH_REMATCH[1]}"
-        else
-          next="$(svu next)"
-        fi
-        echo "latest tag $latest -> $next"
-        echo "TAG=$next" >> "$GITHUB_ENV"
-
-    - name: Version (Alpha)
-      if: ${{  github.event.inputs.type == 'alpha' }}
-      # Alphas are prereleases of the NEXT stable version: while the newest
-      # tag is already vX.Y.Z-alpha.N, the next alpha is alpha.N+1 whatever
-      # the commits since. svu picks the version only when a cycle starts
-      # (newest tag is stable). Without this, every alpha carrying a feat:
-      # or breaking commit started a new minor that never shipped.
-      run: |
-        latest="$(git describe --tags --abbrev=0 --match 'v*')"
-        if [[ "$latest" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)-alpha\.([0-9]+)$ ]]; then
-          next="${BASH_REMATCH[1]}-alpha.$((BASH_REMATCH[2] + 1))"
-        else
-          next="$(svu prerelease --pre-release alpha)"
-        fi
-        echo "latest tag $latest -> $next"
-        echo "TAG=$next" >> "$GITHUB_ENV"
+        out="$(scripts/release-version.sh "${{ github.event.inputs.type }}")"
+        echo "$out" >> "$GITHUB_ENV"
 
     - name: Set release type
       if: ${{  github.event.inputs.type == 'snapshot' }}
@@ -145,10 +116,13 @@ jobs:
       # signing already no-ops since snapshots aren't pushed).
       run: echo "flags=--snapshot --skip=sign" >> "$GITHUB_ENV"
 
-    # This release's CHANGELOG.md section, from the conventional-commit
+    # This release's changelog section, from the conventional-commit
     # subjects since the previous release (cliff.toml). A stable release spans
-    # its whole alpha cycle, so the alpha tags are ignored for it.
-    - name: Generate changelog section
+    # its whole alpha cycle, so the alpha tags are ignored for it. The range is
+    # explicit because --unreleased starts at the newest tag even when that tag
+    # is ignored: a stable release would only list what changed since its last
+    # alpha.
+    - name: Generate release notes
       if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
       uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
       with:
@@ -156,18 +130,18 @@ jobs:
         version: v2.14.2
         config: cliff.toml
         args: >-
-          --unreleased --tag ${{ env.TAG }}
+          ${{ env.SINCE }}..HEAD --tag ${{ env.TAG }}
           ${{ github.event.inputs.type == 'production' && '--ignore-tags=-alpha' || '' }}
       env:
         OUTPUT: /tmp/changelog-section.md
 
-    # Commit the section to CHANGELOG.md, tag that commit, and push both in
-    # one atomic push (a moved master fails the push and nothing is
-    # published: re-run). The tag must reach the remote BEFORE GoReleaser:
+    # Tag the commit CI tested; nothing is pushed to master. The tag is
+    # annotated so that `git describe` (which svu uses) prefers the later of
+    # two tags on one commit, and it must reach the remote BEFORE GoReleaser:
     # when GoReleaser publishes a release for a tag the remote doesn't have,
     # GitHub creates the tag at the default branch's CURRENT head (seen on
     # v0.29.0-alpha.0).
-    - name: Commit changelog, tag and push
+    - name: Tag and push
       id: push_tags
       if: ${{  github.event.inputs.type == 'alpha' || github.event.inputs.type == 'production' }}
       run: |
@@ -175,17 +149,10 @@ jobs:
         section="$(sed '/./,$!d' /tmp/changelog-section.md)"
         printf '%s\n' "$section" > /tmp/changelog-section.md
         tail -n +2 /tmp/changelog-section.md | sed '/./,$!d' > /tmp/release-notes.md
-        # Insert above the newest release section (below the file's intro).
-        awk 'FNR==NR { sec = sec $0 "\n"; next }
-             !done && /^## \[/ { printf "%s\n", sec; done = 1 }
-             { print }
-             END { if (!done) printf "\n%s", sec }' /tmp/changelog-section.md CHANGELOG.md > /tmp/CHANGELOG.md
-        mv /tmp/CHANGELOG.md CHANGELOG.md
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git commit -m "chore(release): $TAG" -- CHANGELOG.md
-        git tag "$TAG"
-        git push --atomic origin HEAD:master "refs/tags/$TAG"
+        git tag -a "$TAG" -m "$TAG"
+        git push origin "refs/tags/$TAG"
         echo "tag=$TAG" >> "$GITHUB_OUTPUT"
         echo "notes=--release-notes=/tmp/release-notes.md" >> "$GITHUB_ENV"
 
@@ -194,6 +161,8 @@ jobs:
       with:
         args: release --clean ${{ env.flags }} ${{ env.notes }}
       env:
+        # The commit may carry an alpha tag and the stable one.
+        GORELEASER_CURRENT_TAG: ${{ env.TAG }}
         GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
 
     # No image SBOM attestation: `cosign attest --type spdx --predicate` mangles
@@ -222,7 +191,7 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         set -e
-        tag=$(git describe --tags --abbrev=0)
+        tag="$TAG"
         # OCI semver tags must not have a leading v. Strip it for the
         # chart version + app version (the chart's own semver tag and
         # the version label baked into rendered manifests).
@@ -233,8 +202,9 @@ jobs:
           --username "$GITHUB_ACTOR" --password-stdin
 
         # Artifact Hub per-version annotations (prerelease flag, image,
-        # this tag's CHANGELOG section, just generated); the checkout is throwaway.
-        scripts/chart-release-metadata.sh "$tag"
+        # this release's changelog section); the checkout is throwaway.
+        scripts/chart-release-metadata.sh "$tag" \
+          deployments/charts/gmountie-server /tmp/changelog-section.md
 
         helm package deployments/charts/gmountie-server \
           --version "$version" --app-version "$tag" \

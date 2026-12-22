@@ -69,11 +69,13 @@ gated on green CI).
   production release with no open cycle tags `svu next`.
 - **Changelog.** The Release workflow generates the release's section with
   git-cliff (`cliff.toml`) from the conventional-commit subjects since the
-  previous release (for a stable release, the previous stable one), commits it
-  to `CHANGELOG.md` as `chore(release): <tag>`, tags that commit, and pushes
-  both atomically. The same section is the GitHub release notes and the
-  chart's Artifact Hub changes. The CI gate accepts a HEAD that only updates
-  `CHANGELOG.md` by checking its parent (a `GITHUB_TOKEN` push starts no CI).
+  previous release (for a stable release, the previous stable one). It becomes
+  the GitHub release notes and the chart's Artifact Hub changes; `CHANGELOG.md`
+  only keeps the history up to v0.36.0-alpha.1.
+- **Tagging.** The release tag goes on the master commit CI tested, and nothing
+  is pushed to master, so its branch rules need no exception for releases. An
+  alpha and the stable release it becomes may share a commit
+  (`scripts/release-version.sh` handles that).
 
 - **macOS artifacts build next to Linux.** The client is cgo-free on both
   platforms (go-fuse), so goreleaser cross-compiles darwin (amd64, arm64) on the
