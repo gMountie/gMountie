@@ -10,7 +10,7 @@ vars:
   # a _SHA256 line right after a version as one it can look up.
   PROTOC_SHA256: 3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
   # renovate: datasource=github-releases depName=protocolbuffers/protobuf extractVersion=^v(?<version>.+)$
-  PROTOC_VERSION: '29.3'
+  PROTOC_VERSION: '37.1'
   PROTOC_DIR: '{{.ROOT_DIR}}/.tools/protoc-{{.PROTOC_VERSION}}'
 
 tasks:
