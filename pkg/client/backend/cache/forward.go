@@ -12,14 +12,6 @@ import (
 	"go.gmountie.dev/gmountie/pkg/proto"
 )
 
-func (b *cachedBackend) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError {
-	return b.Inner.Flush(ctx, fh)
-}
-
-func (b *cachedBackend) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) proto.FsError {
-	return b.Inner.Fsync(ctx, fh, flags)
-}
-
 func (b *cachedBackend) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
 	return b.Inner.FsyncPath(ctx, path, datasync)
 }

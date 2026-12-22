@@ -11,6 +11,7 @@
 package io
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -61,12 +62,37 @@ func (r *RawFdFile) Read(buf []byte, off int64) (fuse.ReadResult, syscall.Errno)
 // with O_APPEND — and the server keeps O_APPEND so appends from several
 // clients land at the real end of file (#265): on an O_APPEND fd Linux's
 // pwrite ignores off and appends atomically.
+//
+// It writes ALL of data or returns an error. A full disk or quota makes pwrite
+// store only what fits and report success with a short count; the client has
+// usually acknowledged these bytes to the application already, so a short
+// count nobody can act on is lost data. Writing the rest gets the real errno.
 func (r *RawFdFile) Write(data []byte, off int64) (uint32, syscall.Errno) {
-	n, err := unix.Pwrite(int(r.Raw.Fd()), data, off)
-	if err != nil {
-		return uint32(max(n, 0)), fuse.ToErrno(err)
+	n, err := writeFull(func(b []byte, at int64) (int, error) {
+		return unix.Pwrite(int(r.Raw.Fd()), b, at)
+	}, data, off)
+	return uint32(n), fuse.ToErrno(err)
+}
+
+// writeFull calls pwrite until data is written or pwrite fails.
+func writeFull(pwrite func([]byte, int64) (int, error), data []byte, off int64) (int, error) {
+	done := 0
+	for {
+		n, err := pwrite(data[done:], off+int64(done))
+		if n > 0 {
+			done += n
+		}
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case err != nil:
+			return done, err
+		case done >= len(data):
+			return done, nil
+		case n <= 0:
+			return done, unix.EIO // no progress and no reason: never spin
+		}
 	}
-	return uint32(n), fuse.OK
 }
 
 func (r *RawFdFile) Release() {

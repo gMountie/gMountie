@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
@@ -66,6 +67,64 @@ func (s *WriterDrainSuite) TestReadOnAnotherFdDrainsBufferedWriteFirst() {
 	// The drain flushed the writer (fused WriteAndFlush), so its close-time
 	// Flush is free: no second RPC (Once above enforces it).
 	s.Equal(proto.FsError_FS_OK, s.backend.Flush(context.Background(), writer))
+}
+
+// expectFusedFlush records "write" and answers one WriteAndFlush with written
+// bytes stored (-1: all of them).
+func (s *WriterDrainSuite) expectFusedFlush(order *[]string, written int) {
+	s.fileClient.EXPECT().WriteAndFlush(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, r *proto.WriteAndFlushRequest, _ ...grpc.CallOption) (*proto.WriteAndFlushReply, error) {
+			*order = append(*order, "write")
+			n := uint32(len(r.Data))
+			if written >= 0 {
+				n = uint32(written)
+			}
+			return &proto.WriteAndFlushReply{Status: proto.FsError_FS_OK, Written: n}, nil
+		}).Once()
+}
+
+// TestStatDrainsBufferedWriteFirst: a stat that overtakes buffered bytes gets,
+// and the cache keeps, a size without them; a copy off the mount then reads a
+// truncated file and mv deletes the original.
+func (s *WriterDrainSuite) TestStatDrainsBufferedWriteFirst() {
+	writer := s.newWriter()
+	_, st := s.backend.Write(context.Background(), writer, 0, []byte("new"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	var order []string
+	s.expectFusedFlush(&order, -1)
+	s.fsClient.EXPECT().GetAttr(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(context.Context, *proto.GetAttrRequest, ...grpc.CallOption) (*proto.GetAttrReply, error) {
+			order = append(order, "stat")
+			return &proto.GetAttrReply{Attributes: &proto.Attr{Size: 3}, Status: proto.FsError_FS_OK}, nil
+		}).Once()
+	a, st := s.backend.Stat(context.Background(), "/test/path")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal(uint64(3), a.Size)
+	s.Equal([]string{"write", "stat"}, order)
+}
+
+// TestDirDrainCoversOnlyItsFiles: a listing carries the sizes of the files
+// directly inside the directory, so exactly those are drained.
+func (s *WriterDrainSuite) TestDirDrainCoversOnlyItsFiles() {
+	writer := s.newWriter()
+	_, st := s.backend.Write(context.Background(), writer, 0, []byte("new"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.backend.drainDirWriters(context.Background(), "/other") // a strict mock fails if it drains
+	var order []string
+	s.expectFusedFlush(&order, -1)
+	s.backend.drainDirWriters(context.Background(), backend.ParentPath("/test/path"))
+	s.Equal([]string{"write"}, order)
+}
+
+// TestShortWriteFailsTheFlush: the application was told the bytes were written,
+// so a reply that covers only part of them must fail its flush/close.
+func (s *WriterDrainSuite) TestShortWriteFailsTheFlush() {
+	writer := s.newWriter()
+	_, st := s.backend.Write(context.Background(), writer, 0, []byte("12345"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	var order []string
+	s.expectFusedFlush(&order, 2)
+	s.Equal(proto.FsError_FS_EIO, s.backend.Flush(context.Background(), writer))
 }
 
 func (s *WriterDrainSuite) TestReleasedWriterIsNotDrained() {

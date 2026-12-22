@@ -48,6 +48,24 @@ func (s *AttrCacheTestSuite) TestNegativeHit() {
 	s.Assert().Nil(a)
 }
 
+// TestWriteDiscardsStatInFlight: a stat sampled before a local write must not
+// be cached after it, whether or not an entry existed to bump.
+func (s *AttrCacheTestSuite) TestWriteDiscardsStatInFlight() {
+	tok := s.c.token("f")
+	s.c.bumpSize("f", 10, 10, 0)
+	s.c.putPositiveIf("f", &backend.Attr{Size: 0}, 0, tok)
+	_, _, ok := s.c.get("f")
+	s.False(ok, "no entry to bump: the older size must still be rejected")
+
+	s.c.putPositive("f", &backend.Attr{Size: 10})
+	tok = s.c.token("f")
+	s.c.bumpSize("f", 20, 10, 0)
+	s.c.putPositiveIf("f", &backend.Attr{Size: 10}, 0, tok)
+	a, _, _ := s.c.get("f")
+	s.Require().NotNil(a)
+	s.Equal(uint64(20), a.Size)
+}
+
 func (s *AttrCacheTestSuite) TestPositiveExpiry() {
 	s.c.putPositive("/x", &backend.Attr{Ino: 1})
 	s.advance(6 * time.Second) // > AttrTTL (5s)

@@ -120,6 +120,35 @@ func (s *RawFdFileSuite) TestFlockLocks() {
 	s.Equal(syscall.EINVAL, b.SetLk(1, &fuse.FileLock{Typ: 99}, fuse.FUSE_LK_FLOCK))
 }
 
+// TestWriteFullNeverReportsAShortWrite: pwrite on a full disk stores what fits
+// and reports success. The rest must be written, or the errno returned.
+func (s *RawFdFileSuite) TestWriteFullNeverReportsAShortWrite() {
+	var stored []byte
+	capacity := 5
+	pwrite := func(b []byte, off int64) (int, error) {
+		s.Equal(int64(10+len(stored)), off)
+		room := capacity - len(stored)
+		if room == 0 {
+			return -1, unix.ENOSPC
+		}
+		n := min(len(b), room, 2)
+		stored = append(stored, b[:n]...)
+		return n, nil
+	}
+	n, err := writeFull(pwrite, []byte("12345"), 10)
+	s.Require().NoError(err)
+	s.Equal(5, n)
+	s.Equal("12345", string(stored))
+
+	stored = nil
+	n, err = writeFull(pwrite, []byte("12345678"), 10)
+	s.Require().ErrorIs(err, unix.ENOSPC)
+	s.Equal(5, n)
+
+	_, err = writeFull(func([]byte, int64) (int, error) { return 0, nil }, []byte("x"), 0)
+	s.ErrorIs(err, unix.EIO, "no progress must not spin")
+}
+
 func (s *RawFdFileSuite) TestOpsAfterReleaseAreEBADF() {
 	r := s.open()
 	r.Release()

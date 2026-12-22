@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -166,5 +167,31 @@ func NotifyDeferredRename(b FileSystemBackend, oldPath, newPath string) {
 func NotifyDeferredUnlink(b FileSystemBackend, path string) {
 	if l, ok := b.(DeferredNamespaceListener); ok {
 		l.DeferredUnlink(path)
+	}
+}
+
+// WriteDrainer is implemented by layers below the write cache. Small writes are
+// acknowledged while still in a per-handle buffer in the transport; the write
+// cache asks for them to be pushed out before it answers from its overlay,
+// which otherwise does not know those bytes yet. A layer that implements it
+// forwards the call to the layer below.
+type WriteDrainer interface {
+	// DrainWrites pushes out the buffered writes of path.
+	DrainWrites(ctx context.Context, path string)
+	// DrainDirWrites pushes out the buffered writes of the files in dir.
+	DrainDirWrites(ctx context.Context, dir string)
+}
+
+// DrainWrites asks b (if it buffers writes) to push out path's.
+func DrainWrites(ctx context.Context, b FileSystemBackend, path string) {
+	if d, ok := b.(WriteDrainer); ok {
+		d.DrainWrites(ctx, path)
+	}
+}
+
+// DrainDirWrites asks b (if it buffers writes) to push out those of dir's files.
+func DrainDirWrites(ctx context.Context, b FileSystemBackend, dir string) {
+	if d, ok := b.(WriteDrainer); ok {
+		d.DrainDirWrites(ctx, dir)
 	}
 }

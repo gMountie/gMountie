@@ -467,16 +467,31 @@ func (b *BackendClient) rekeyWriters() {
 // exactly like a failed coalesced batch flush.
 func (b *BackendClient) drainPathWriters(ctx context.Context, path string) {
 	b.writersMu.Lock()
-	set := b.writers[path]
-	if len(set) == 0 {
-		b.writersMu.Unlock()
-		return
-	}
-	handles := make([]*walHandle, 0, len(set))
-	for wh := range set {
+	var handles []*walHandle
+	for wh := range b.writers[path] {
 		handles = append(handles, wh)
 	}
 	b.writersMu.Unlock()
+	b.drainWriters(ctx, handles)
+}
+
+// drainDirWriters is drainPathWriters for every file directly inside dir.
+func (b *BackendClient) drainDirWriters(ctx context.Context, dir string) {
+	b.writersMu.Lock()
+	var handles []*walHandle
+	for p, set := range b.writers {
+		if p == "" || backend.ParentPath(p) != dir {
+			continue
+		}
+		for wh := range set {
+			handles = append(handles, wh)
+		}
+	}
+	b.writersMu.Unlock()
+	b.drainWriters(ctx, handles)
+}
+
+func (b *BackendClient) drainWriters(ctx context.Context, handles []*walHandle) {
 	// The buffered bytes belong to OTHER handles (possibly other processes)
 	// and were already acked to them; flush empties the coalescer before its
 	// RPC, so a cancellation of THIS caller's op (a FUSE interrupt of an

@@ -96,6 +96,25 @@ func (s *WritebackErrorSuite) TestWritePastCapacityDeliversENOSPC() {
 	)
 }
 
+// TestSmallWritesPastCapacityFailTheClose: writes below the coalescing
+// threshold are acknowledged at once and stored later. The disk fills in the
+// middle of a batch, so the server's pwrite stores only what fits and reports
+// success: the close must fail, or `mv` onto the mount deletes the source of a
+// truncated copy.
+func (s *WritebackErrorSuite) TestSmallWritesPastCapacityFailTheClose() {
+	s.Require().NoError(os.RemoveAll(filepath.Join(s.tmpfsDir, "big.bin")))
+	fill := filepath.Join(s.tmpfsDir, "fill")
+	s.Require().NoError(os.WriteFile(fill, make([]byte, 2<<20-100<<10), 0o644))
+	defer os.Remove(fill)
+
+	f, err := os.Create(filepath.Join(s.mnt, "small.bin"))
+	s.Require().NoError(err)
+	_, writeErr := f.Write(bytes.Repeat([]byte("z"), 300_000))
+	closeErr := f.Close()
+	s.True(errors.Is(writeErr, syscall.ENOSPC) || errors.Is(closeErr, syscall.ENOSPC),
+		"expected ENOSPC at write or close; got write=%v close=%v", writeErr, closeErr)
+}
+
 func TestWritebackErrorSuite(t *testing.T) {
 	suite.Run(t, new(WritebackErrorSuite))
 }
