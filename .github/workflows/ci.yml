@@ -237,6 +237,8 @@ jobs:
           done
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./cmd/... ./pkg/client/mount/ ./pkg/client/fuse/...
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -c -o /dev/null ./pkg/client/mount/
+      - name: Server image and compose stack start as documented
+        run: ./scripts/image-test.sh
 
   chart:
     # Lint the Helm chart and check what each ci/*-values.yaml renders

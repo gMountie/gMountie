@@ -22,10 +22,11 @@ spec:
                 name: {{ include "gmountie-server.fullname" . }}
                 port:
                   number: {{ .Values.service.port }}
-  {{- if .Values.ingress.tls.enabled }}
+  {{- if not .Values.ingress.tls.enabled }}
+  {{- fail "ingress.tls.enabled=false: gRPC through an ingress needs TLS. Set ingress.tls.enabled=true and ingress.tls.secretName, or expose the server with service.type=LoadBalancer" }}
+  {{- end }}
   tls:
     - hosts:
         - {{ .Values.ingress.host | quote }}
-      secretName: {{ required "ingress.tls.secretName is required when tls.enabled" .Values.ingress.tls.secretName | quote }}
-  {{- end }}
+      secretName: {{ required "ingress.tls.secretName is required: the Secret with the certificate for ingress.host" .Values.ingress.tls.secretName | quote }}
 {{- end }}

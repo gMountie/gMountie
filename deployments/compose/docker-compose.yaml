@@ -4,14 +4,9 @@ name: gmountie
 
 services:
   server:
-    # No default tag: `latest` only moves on stable releases, so with alpha
-    # prereleases it silently points at an old build. Pin a published tag via
-    # GMOUNTIE_IMAGE_TAG in .env (see .env.example); compose refuses to start
-    # without it.
-    image: ghcr.io/gmountie/gmountie-server:${GMOUNTIE_IMAGE_TAG:?set GMOUNTIE_IMAGE_TAG in .env (see .env.example)}
-    build:
-      context: ../../
-      dockerfile: Dockerfile
+    # `latest` is the newest stable release. Pin a version in .env to control
+    # when you upgrade.
+    image: ghcr.io/gmountie/gmountie-server:${GMOUNTIE_IMAGE_TAG:-latest}
     # Run as the unprivileged uid baked into the image (matches the
     # Dockerfile USER and the chart's runAsUser).
     user: "1000:1000"
@@ -35,17 +30,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-    environment:
-      XDG_STATE_HOME: /state
     restart: unless-stopped
-    command:
-      - --config
-      - /config.yaml
-    depends_on:
-      # Wait for the one-shot chown to finish before the server starts, so the
-      # non-root process finds a writable data dir.
-      init-permissions:
-        condition: service_completed_successfully
     volumes:
       - data-volume:/data
       - state-volume:/state
@@ -57,30 +42,15 @@ services:
     # so publishing it would forward to a port that never answers. Check
     # health from inside instead:
     #   docker compose exec server wget -qO- http://127.0.0.1:9090/healthz
+    #
+    # Loopback by default, because config.yaml ships a demo login. Set your own
+    # password there first, then GRPC_BIND=0.0.0.0 in .env to accept other hosts.
     ports:
-      - "${GRPC_PORT:-9449}:9449"
+      - "${GRPC_BIND:-127.0.0.1}:${GRPC_PORT:-9449}:9449"
 
-  # One-shot: give the data + state volumes to uid/gid 1000 (least privilege)
-  # instead of the old `chmod 777` sidecar. Runs as root, chowns, exits.
-  init-permissions:
-    image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-    command: chown 1000:1000 /data /state
-    # Runs as root to chown the root-owned volume, then exits. Keep only the
-    # one capability it needs (CHOWN) and forbid privilege escalation; the
-    # root fs is read-only since the only thing it mutates is the mounted
-    # /data volume.
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-    security_opt:
-      - "no-new-privileges:true"
-    read_only: true
-    volumes:
-      - data-volume:/data
-      - state-volume:/state
-    restart: "no"
-
+# Fresh named volumes take over the ownership of the image's /data and /state
+# (uid 1000). A bind mount instead of data-volume keeps the host's: see
+# https://docs.gmountie.dev/recipes/docker
 volumes:
   data-volume:
   state-volume:

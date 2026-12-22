@@ -28,7 +28,7 @@ image tag — without an explicit tag the pod lands in ImagePullBackOff:
 
 ```sh
 helm install gmountie deployments/charts/gmountie-server \
-  --set image.tag=v0.13.0
+  --set image.tag=<release>   # e.g. the newest from the releases page
 ```
 
 ## Credentials
@@ -51,7 +51,9 @@ Three options (use one):
 
 - **Service type** — `service.type: LoadBalancer` (or `NodePort`) for a
   raw L4 endpoint.
-- **Ingress** — `ingress.enabled` for an nginx-style gRPC ingress.
+- **Ingress** — `ingress.enabled` for an nginx ingress. It needs a certificate
+  (`ingress.tls.secretName`); the default annotations speak TLS to the server
+  and lift nginx's 1 MiB upload limit.
 - **Gateway API** — `gateway.enabled` attaches the ClusterIP Service to an
   existing Gateway via a **GRPCRoute** plus a **BackendTLSPolicy** that
   re-encrypts to the server's own TLS cert (gMountie refuses cleartext on a
@@ -106,6 +108,17 @@ gateway:
 
 `./scripts/chart-test.sh` (CI job `chart`) renders the `ci/*-values.yaml`
 sets and checks these properties.
+
+## Several volumes on one PVC
+
+```yaml
+config:
+  volumes:
+    - { name: docs, path: /data/docs }
+    - { name: photos, path: /data/photos }
+persistence:
+  mountPath: /data   # the PVC; the volume folders in it are created
+```
 
 ## Hardening
 

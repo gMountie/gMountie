@@ -62,6 +62,29 @@ func (s *DocsSuite) TestConfigExamplesAreValid() {
 	s.Greater(checked, 20, "the examples were found")
 }
 
+// The recipes show files that ship in the repository: the copies must not drift.
+func (s *DocsSuite) TestRecipesShowTheShippedFiles() {
+	root := filepath.Join("..", "..")
+	read := func(p string) string {
+		b, err := os.ReadFile(filepath.Join(root, p))
+		s.Require().NoError(err)
+		return string(b)
+	}
+	systemd := read("docs/recipes/systemd.md")
+	for _, f := range []string{"gmountie.service", "gmountie-mount@.service", "gmountie.env.example"} {
+		s.Contains(systemd, read("packaging/systemd/"+f), f)
+	}
+
+	var shown, shipped any
+	for _, m := range yamlFence.FindAllStringSubmatch(read("docs/recipes/docker.md"), -1) {
+		if strings.Contains(m[1], "services:") {
+			s.Require().NoError(yaml.Unmarshal([]byte(m[1]), &shown))
+		}
+	}
+	s.Require().NoError(yaml.Unmarshal([]byte(read("deployments/compose/docker-compose.yaml")), &shipped))
+	s.Equal(shipped, shown, "docker-compose.yaml")
+}
+
 // checkExample checks doc when it is a gMountie config, whole or partial.
 func (s *DocsSuite) checkExample(path, doc string) bool {
 	var top map[string]any

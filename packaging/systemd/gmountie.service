@@ -1,0 +1,43 @@
+[Unit]
+Description=gMountie server
+Documentation=https://docs.gmountie.dev
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The owner of the shared files: everything clients do happens as this user.
+User=gmountie
+Group=gmountie
+ExecStart=/usr/local/bin/gmountie serve -c /etc/gmountie/server.yaml
+# Re-reads users, passwords, volumes and certificates without a restart.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+# The server finishes running requests for up to 30s when it stops.
+TimeoutStopSec=45s
+
+# /var/lib/gmountie: the TLS certificate that clients pin, and session state.
+StateDirectory=gmountie
+StateDirectoryMode=0700
+Environment=XDG_STATE_HOME=/var/lib
+
+# Sandboxing. The file system is read-only except for the shared folders: list
+# every volume's path here.
+ProtectSystem=strict
+ReadWritePaths=/srv/shared
+# Remove this line to share a folder under /home.
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+# Do not add RestrictSUIDSGID=: it blocks openat2(2), which the server uses to
+# keep clients inside the shared folder. Every file operation would then fail.
+
+[Install]
+WantedBy=multi-user.target

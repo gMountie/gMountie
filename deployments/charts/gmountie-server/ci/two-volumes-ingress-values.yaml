@@ -1,0 +1,18 @@
+# Two volumes on one PVC, exposed through an nginx ingress.
+config:
+  auth:
+    type: basic
+    users:
+      - username: alice
+        password_hash: '$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$5u/nk9QnWzMnHQ7LHnzNBwZmJvH2tXG7dBbJGT7C7Ho'
+        volumes: ["*"]
+  volumes:
+    - { name: docs, path: /data/docs }
+    - { name: photos, path: /data/photos }
+persistence:
+  mountPath: /data
+ingress:
+  enabled: true
+  host: files.example.com
+  tls:
+    secretName: gmountie-ingress-tls

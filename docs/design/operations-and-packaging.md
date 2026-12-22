@@ -44,15 +44,15 @@ surprises.
 
 ## docker-compose example (`deployments/compose`)
 
-- **Least-privilege data dir.** A one-shot init container `chown 1000:1000
-  /data` (replacing an old `chmod 777` sidecar); the server then runs as
-  `user: "1000:1000"`.
-- **Credentials are file-based, not env.** gMountie has **no env-var override
-  for `auth.users`** — only `auth.type` is env-bound; the user list is
-  unmarshalled from the `auth` config subtree. So compose cannot inject
-  credentials via `.env`. `config.yaml` ships a `CHANGE_ME_BEFORE_DEPLOY`
-  placeholder under a loud "demo only" warning; `.env.example` covers only the
-  knobs Compose *can* interpolate (image tag, host port mappings).
+- **No init container.** The image creates `/data` and `/state` owned by uid
+  1000, and a fresh named volume takes over that ownership, so the server runs
+  as `user: "1000:1000"` with every capability dropped from the first start.
+- **Safe with the shipped login.** Users can only be set in `config.yaml` (there
+  is no env override for `auth.users`), and it ships `demo`/`demo`. The port
+  therefore binds loopback until `GRPC_BIND` is set in `.env`.
+- **Tested in CI.** `scripts/image-test.sh` builds the image and starts this
+  stack; `DocsSuite` keeps the copy in the Docker recipe identical, and does the
+  same for the systemd units.
 
 ## Release & supply chain
 

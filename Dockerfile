@@ -1,5 +1,5 @@
 # Pinned to a digest for reproducible builds. alpine:3.25 multi-arch index
-# (linux/amd64 + linux/arm64). Dependabot's docker ecosystem bumps it.
+# (linux/amd64 + linux/arm64). Renovate bumps it.
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS server
 
 ARG TARGETPLATFORM
@@ -16,7 +16,11 @@ ARG TARGETPLATFORM
 # only it and busybox's HTTPS client (ssl_client) link: OpenSSL and zlib were
 # nearly all of the image's scanner findings. apk-tools removes itself last;
 # the CA bundle is added explicitly so it isn't dropped as apk's orphan.
+#
+# /data and /state exist and belong to that user, so a fresh named volume
+# mounted there is writable without any chown.
 RUN adduser -D -u 1000 gmountie \
+ && install -d -o 1000 -g 1000 /data /state \
  && apk upgrade --no-cache \
  && apk add --no-cache ca-certificates-bundle \
  && apk del --no-cache --purge ssl_client \
@@ -24,6 +28,10 @@ RUN adduser -D -u 1000 gmountie \
  && rm -rf /etc/apk /lib/apk /var/cache/apk /usr/share/apk
 
 COPY $TARGETPLATFORM/gmountie /opt/gmountie/gmountie
+
+# The server keeps its TLS certificate (which clients pin) and session state
+# here: mount a volume.
+ENV XDG_STATE_HOME=/state PATH=/opt/gmountie:$PATH
 
 USER gmountie
 
@@ -34,4 +42,6 @@ USER gmountie
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD wget -q -O- http://127.0.0.1:9090/healthz || exit 1
 
-ENTRYPOINT ["/opt/gmountie/gmountie", "serve"]
+# `docker run IMAGE genpass` works too.
+ENTRYPOINT ["/opt/gmountie/gmountie"]
+CMD ["serve", "--config", "/config.yaml"]
