@@ -1,0 +1,91 @@
+//go:build linux
+
+package commands
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	serverConfig "go.gmountie.dev/gmountie/pkg/server/config"
+	"go.gmountie.dev/gmountie/pkg/server/ops"
+
+	"github.com/spf13/cobra"
+)
+
+const reloadTimeout = 10 * time.Second
+
+var reloadCmd = &cobra.Command{
+	Use:   "reload",
+	Short: "Apply changed users and access rules to the running server",
+	Long: `Tell the server running on this machine to re-read its config file.
+
+Users, passwords, volume grants and revoked certificates take effect at once,
+without interrupting other clients. Whoever lost access or got a new password is
+disconnected. Other changes need a restart; the command lists them.
+
+A config file with a mistake is refused and changes nothing.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		cfg, err := serverConfig.ReloadFromFile(serverConfigPath())
+		if err != nil {
+			return err
+		}
+		return requestReload(cmd, cfg.Server.Ops)
+	},
+}
+
+func init() {
+	rootCmd.AddCommand(reloadCmd)
+}
+
+func requestReload(cmd *cobra.Command, opsCfg serverConfig.OpsConfig) error {
+	if (opsCfg.Auth.Type != "" && opsCfg.Auth.Type != serverConfig.DefaultOpsAuthType) || opsCfg.TLS.CertFile != "" {
+		return errors.New("the ops endpoint (server.ops) needs credentials, which this command does not have; " +
+			"send the server a SIGHUP instead, e.g. `systemctl reload gmountie`")
+	}
+	addr := opsCfg.Addr
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+			addr = net.JoinHostPort("127.0.0.1", port)
+		}
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), reloadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/ops/acl/reload", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("no server answered on %s (server.ops.addr); is it running on this machine? %w", addr, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("another program answered on %s (server.ops.addr), so the server could not use that port; "+
+			"send the server a SIGHUP instead, e.g. `systemctl reload gmountie`", addr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the server answered: %s", strings.TrimSpace(string(body)))
+	}
+	var res ops.ReloadResponse
+	if err := json.Unmarshal(body, &res); err != nil {
+		return fmt.Errorf("unexpected answer from %s: %w", addr, err)
+	}
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintf(out, "Reloaded. Sessions ended: %d\n", res.Reaped)
+	if len(res.RestartRequired) > 0 {
+		_, _ = fmt.Fprintf(out, "Restart the server to apply the changes to: %s\n", strings.Join(res.RestartRequired, ", "))
+	}
+	return nil
+}

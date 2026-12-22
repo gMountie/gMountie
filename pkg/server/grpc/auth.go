@@ -2,9 +2,10 @@ package grpc
 
 import (
 	"context"
+	"errors"
+	"net"
 	"path"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/common"
@@ -24,7 +25,8 @@ import (
 )
 
 // authWarnInterval throttles the per-denial Warn to at most one line per reason
-// per interval. The revoked branch fires PER-RPC on an established connection,
+// and client address per interval, so one noisy client can't hide another's
+// failed logins. The revoked branch fires PER-RPC on an established connection,
 // so a revoked client (or a credential-spammer) would otherwise drive an
 // unbounded log stream — an attacker-triggerable log-volume amplification. The
 // AuthFailures counter stays exact (incremented every denial); only the human
@@ -55,23 +57,39 @@ type AuthInterceptor struct {
 	// metrics is an optional sink for the auth-failure counter. Nil-guarded so
 	// tests and metrics-disabled servers are unaffected (OB-H1).
 	metrics *metrics.Metrics
-	// warnLast throttles the denial Warn per reason: reason -> *atomic.Int64
-	// holding the last log time (unix-nanos). The counter is never throttled.
-	warnLast sync.Map
+	// warnLast throttles the denial Warn: reason+address -> last log time. The
+	// counter is never throttled.
+	warnMu   sync.Mutex
+	warnLast map[string]time.Time
 }
 
-// shouldWarn reports whether a denial Warn for reason is due now, and if so
-// records the time. At most one log per reason per authWarnInterval. Lock-free
-// on the hot (recently-logged) path; a CAS guards the once-per-interval window.
-func (i *AuthInterceptor) shouldWarn(reason string) bool {
-	now := time.Now().UnixNano()
-	v, _ := i.warnLast.LoadOrStore(reason, new(atomic.Int64))
-	last, _ := v.(*atomic.Int64)
-	prev := last.Load()
-	if now-prev < int64(authWarnInterval) && prev != 0 {
+// maxWarnSources bounds the throttle's memory; past it the table starts over.
+const maxWarnSources = 1024
+
+// maxLoggedUsername bounds a name that anybody can choose freely.
+const maxLoggedUsername = 64
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}
+
+// shouldWarn reports whether a denial Warn for reason and host is due now, and
+// if so records the time.
+func (i *AuthInterceptor) shouldWarn(reason, host string) bool {
+	key, now := reason+"|"+host, time.Now()
+	i.warnMu.Lock()
+	defer i.warnMu.Unlock()
+	if last, ok := i.warnLast[key]; ok && now.Sub(last) < authWarnInterval {
 		return false
 	}
-	return last.CompareAndSwap(prev, now)
+	if len(i.warnLast) >= maxWarnSources {
+		clear(i.warnLast)
+	}
+	i.warnLast[key] = now
+	return true
 }
 
 // NewAuthInterceptor creates a new AuthInterceptor.
@@ -82,7 +100,7 @@ func (i *AuthInterceptor) shouldWarn(reason string) bool {
 // Passing nil disables the per-RPC check (safe for non-mTLS servers).
 // m is an optional metrics sink for the auth-failure counter; nil is safe.
 func NewAuthInterceptor(authService service.AuthService, sessions service.SessionManager, revocation *service.RevocationStore, m *metrics.Metrics) *AuthInterceptor {
-	return &AuthInterceptor{authService: authService, sessions: sessions, revocation: revocation, metrics: m}
+	return &AuthInterceptor{authService: authService, sessions: sessions, revocation: revocation, metrics: m, warnLast: map[string]time.Time{}}
 }
 
 // denied records an auth denial: it ALWAYS bumps the auth-failure counter
@@ -95,15 +113,25 @@ func (i *AuthInterceptor) denied(ctx context.Context, fullMethod, reason string,
 	if i.metrics != nil {
 		i.metrics.AuthFailureInc(method, reason)
 	}
-	if !i.shouldWarn(reason) {
+	var addr string
+	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+		addr = p.Addr.String()
+	}
+	host, _, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		host = addr
+	}
+	if !i.shouldWarn(reason, host) {
 		return
 	}
 	fields := []zap.Field{
 		zap.String("method", method),
 		zap.String("reason", reason),
+		zap.String("peer", addr),
 	}
-	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
-		fields = append(fields, zap.String("peer", p.Addr.String()))
+	var login *service.LoginError
+	if errors.As(err, &login) && login.Username != "" {
+		fields = append(fields, zap.String("username", truncate(login.Username, maxLoggedUsername)))
 	}
 	if err != nil {
 		fields = append(fields, zap.Error(err))
@@ -164,7 +192,12 @@ func (i *AuthInterceptor) authorize(ctx context.Context, fullMethod string) (con
 	// Step 3: full auth path (argon2 or mTLS cert check).
 	user, err := i.authService.Authorize(ctx, fullMethod)
 	if err != nil {
-		i.denied(ctx, fullMethod, "authorize_error", err)
+		reason := "authorize_error"
+		var login *service.LoginError
+		if errors.As(err, &login) {
+			reason = login.Reason
+		}
+		i.denied(ctx, fullMethod, reason, err)
 		return nil, err
 	}
 	if user == nil {

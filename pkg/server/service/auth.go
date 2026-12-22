@@ -27,6 +27,21 @@ type UserDetails struct {
 	Username string
 }
 
+// LoginError is a refused login. The client only sees the status; Reason and
+// Username are for the server's own log and metrics.
+type LoginError struct {
+	Reason   string
+	Username string
+	status   *status.Status
+}
+
+func refuseLogin(reason, username string, code codes.Code, msg string) *LoginError {
+	return &LoginError{Reason: reason, Username: username, status: status.New(code, msg)}
+}
+
+func (e *LoginError) Error() string              { return e.status.Err().Error() }
+func (e *LoginError) GRPCStatus() *status.Status { return e.status }
+
 // AuthService is a service for authentication
 type AuthService interface {
 	// Authorize authenticates the caller. A non-nil *UserDetails and nil error
@@ -173,7 +188,7 @@ func (a *BasicAuthService) Authorize(ctx context.Context, _ string) (*UserDetail
 	user := md.Get(common.MetadataAuthBasicUsername)
 	password := md.Get(common.MetadataAuthBasicPassword)
 	if len(user) == 0 || len(password) == 0 {
-		return nil, status.Errorf(codes.Unauthenticated, "user or password is not provided")
+		return nil, refuseLogin("no_credentials", "", codes.Unauthenticated, "user or password is not provided")
 	}
 
 	users := *a.users.Load()
@@ -188,8 +203,15 @@ func (a *BasicAuthService) Authorize(ctx context.Context, _ string) (*UserDetail
 	if s, ok := status.FromError(err); ok && err != nil && s.Code() != codes.Unknown {
 		return nil, err // busy / cancelled: not a credential verdict
 	}
-	if !known || err != nil || !match {
-		return nil, status.Errorf(codes.Unauthenticated, "invalid user or password")
+	const denied = "invalid user or password" // the same for every reason
+	switch {
+	case !known:
+		return nil, refuseLogin("unknown_user", user[0], codes.Unauthenticated, denied)
+	case err != nil || !match:
+		return nil, refuseLogin("wrong_password", user[0], codes.Unauthenticated, denied)
+	case (*a.users.Load())[user[0]] != storedHash:
+		// A reload changed the password while this one was being checked.
+		return nil, refuseLogin("wrong_password", user[0], codes.Unauthenticated, denied)
 	}
 	return &UserDetails{Username: user[0]}, nil
 }

@@ -306,8 +306,12 @@ revocation reaps only the revoked ones).
   stands). Only auth state is hot-reloaded; volumes/FS are untouched. Reload
   needs a config **file**: a server started with no `-c` and no on-disk config
   (state from defaults/env only) has nothing to re-read and returns `400`.
+- **SIGHUP** does the same as the endpoint (`ops.Reloader` backs both), and
+  `gmountie reload` calls the endpoint. The answer lists the config sections
+  whose changes still need a restart. Changing `auth.type` is refused.
 - **Reap predicate (`SessionManager.ReapIf`):** reap a session **iff** its cert
-  serial is now blocked **OR** its principal can access no configured volume.
+  serial is now blocked, its basic-auth user was deleted or got a new password,
+  **OR** its principal can access no configured volume.
   An additive reload (grant a user, enrol a device) blocks no serial and removes
   no access → **reaps nothing**. Reaping `ReleaseAll`s the session's fds; an
   in-flight Read/Write then fails `EBADF` (~sub-second). The predicate is

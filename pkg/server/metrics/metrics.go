@@ -32,7 +32,7 @@ type Metrics struct {
 	// revocation-driven or shutdown reaps (OB-L1).
 	SessionsReaped *prometheus.CounterVec
 	// AuthFailures counts denied authentications, per method and reason
-	// (authorize_error, nil_user, revoked). The AuthInterceptor sits ahead of
+	// (no_credentials, unknown_user, wrong_password, authorize_error, nil_user, revoked). The AuthInterceptor sits ahead of
 	// the finish-call logger and the metrics interceptors, so without this a
 	// denial emits nothing at all (OB-H1).
 	AuthFailures *prometheus.CounterVec

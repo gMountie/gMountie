@@ -25,7 +25,7 @@ import (
 // firstRunConfigTemplate is the first-run server config. %s is the hashed
 // admin password; %q is the volume data directory. Binds 0.0.0.0 so the
 // server is reachable remotely out of the box (random password + auto TLS
-// keep that safe); replace the hash via 'gmountie genpass' to rotate.
+// keep that safe); change it with 'gmountie user passwd admin'.
 const firstRunConfigTemplate = `server:
   # 0.0.0.0 accepts remote connections. Set to 127.0.0.1 to restrict to localhost.
   address: 0.0.0.0
@@ -36,7 +36,7 @@ auth:
   type: basic
   users:
     - username: admin
-      # Replace with the output of: gmountie genpass
+      # Change it with: gmountie user passwd admin
       password_hash: %s
       # The volumes this user may use, by name; "*" means all of them.
       volumes: ["*"]
@@ -91,6 +91,10 @@ var serveCmd = &cobra.Command{
 			err       error
 			firstRun  *firstRunInfo
 		)
+
+		if serveCheck {
+			return checkServerConfig(cmd)
+		}
 
 		explicitConfig := configFile != ""
 		if !explicitConfig {
@@ -169,6 +173,31 @@ var serveCmd = &cobra.Command{
 	},
 }
 
+// serveCheck is the --check flag.
+var serveCheck bool
+
+// checkServerConfig reports whether the server would start with its config file.
+func checkServerConfig(cmd *cobra.Command) error {
+	path := serverConfigPath()
+	cfg, err := serverConfig.ReloadFromFile(path)
+	if err != nil {
+		return err
+	}
+	if err := cfg.ValidateVolumePaths(); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s is valid\n", path)
+	return nil
+}
+
+// serverConfigPath is the server config the command line names, or the default.
+func serverConfigPath() string {
+	if configFile != "" {
+		return configFile
+	}
+	return config.GetDefaultConfigPath(config.DefaultServerConfigFileName)
+}
+
 // firstRunInfo is what the first-run banner reports.
 type firstRunInfo struct {
 	dataDir  string
@@ -195,7 +224,7 @@ func printFirstRunBanner(w io.Writer, configFile string, port uint, fr *firstRun
 			"  │\n"+
 			"  │ Login:    admin\n"+
 			"  │ Password: %s\n"+
-			"  │ (shown only now — save it; rotate with `gmountie genpass`)\n"+
+			"  │ (shown only now — save it; change it with `gmountie user passwd admin`)\n"+
 			"  │\n"+
 			"  │ TLS fingerprint (clients pin it on first connect):\n"+
 			"  │   %s\n"+
@@ -235,5 +264,6 @@ var chownToSquashTarget = func(dir string) error {
 }
 
 func init() {
+	serveCmd.Flags().BoolVar(&serveCheck, "check", false, "check the config file and exit, without starting the server")
 	rootCmd.AddCommand(serveCmd)
 }

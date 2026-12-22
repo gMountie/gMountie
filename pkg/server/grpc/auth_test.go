@@ -406,9 +406,10 @@ func (s *AuthInterceptorTestSuite) TestRevokedCert_BumpsAuthFailures() {
 // log), while AuthFailures counts EVERY denial.
 func (s *AuthInterceptorTestSuite) TestDenialWarnIsThrottledButCounterIsNot() {
 	// shouldWarn: first call for a reason logs, the immediate next does not.
-	s.True(s.interceptor.shouldWarn("revoked"), "first denial of a reason must log")
-	s.False(s.interceptor.shouldWarn("revoked"), "a back-to-back denial of the same reason must be throttled")
-	s.True(s.interceptor.shouldWarn("nil_user"), "a different reason is throttled independently")
+	s.True(s.interceptor.shouldWarn("revoked", "192.0.2.1"), "first denial of a reason must log")
+	s.False(s.interceptor.shouldWarn("revoked", "192.0.2.1"), "a back-to-back denial of the same reason must be throttled")
+	s.True(s.interceptor.shouldWarn("nil_user", "192.0.2.1"), "a different reason is throttled independently")
+	s.True(s.interceptor.shouldWarn("revoked", "192.0.2.2"), "so is a different client")
 
 	// The counter is never throttled: many denials of the same reason all count.
 	before := testutil.ToFloat64(s.metrics.AuthFailures.WithLabelValues("Read", "authorize_error"))

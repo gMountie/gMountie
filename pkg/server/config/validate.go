@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math/big"
 	"os"
 	"slices"
 	"strings"
@@ -14,6 +15,13 @@ import (
 
 // AllVolumes in a user's `volumes` list grants every volume.
 const AllVolumes = "*"
+
+// ParseSerial reads a certificate serial in any common hex format ("abcd",
+// "AB:CD", "0xABCD").
+func ParseSerial(s string) (*big.Int, bool) {
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "0x")
+	return new(big.Int).SetString(strings.ReplaceAll(clean, ":", ""), 16)
+}
 
 // checkConsistency reports settings that parse but cannot mean what they say:
 // names that refer to nothing, duplicates, credentials nobody can use. Each used
@@ -43,6 +51,11 @@ func (c *Config) checkConsistency() error {
 		}
 		if basic && c.Server.TLS.ClientCAFile != "" {
 			add("server.tls.client_ca_file: client certificates are only checked with auth.type: mtls")
+		}
+		for i, serial := range auth.RevokedSerials {
+			if _, ok := ParseSerial(serial); !ok {
+				add("auth.revoked_serials[%d]: %q is not a hexadecimal certificate serial", i, serial)
+			}
 		}
 		seen := map[string]bool{}
 		for i, u := range auth.Users {

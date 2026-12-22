@@ -23,32 +23,34 @@ func init() {
 }
 
 func runGenpass(cmd *cobra.Command, _ []string) error {
-	stderr := cmd.ErrOrStderr()
-	stdout := cmd.OutOrStdout()
-	stdin := cmd.InOrStdin()
+	phc, err := readNewPasswordHash(cmd)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), phc)
+	return nil
+}
 
-	read := makePasswordReader(stdin, stderr)
-
+// readNewPasswordHash asks for a new password twice and returns its hash.
+func readNewPasswordHash(cmd *cobra.Command) (string, error) {
+	read := makePasswordReader(cmd.InOrStdin(), cmd.ErrOrStderr())
 	pw1, err := read("Password: ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if pw1 == "" {
-		return errors.New("password required")
+		return "", errors.New("password required")
 	}
-
 	pw2, err := read("Confirm:  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if pw1 != pw2 {
-		return errors.New("passwords do not match")
+		return "", errors.New("passwords do not match")
 	}
-
 	phc, err := passhash.Hash(pw1)
 	if err != nil {
-		return fmt.Errorf("hash password: %w", err)
+		return "", fmt.Errorf("hash password: %w", err)
 	}
-	_, _ = fmt.Fprintln(stdout, phc)
-	return nil
+	return phc, nil
 }

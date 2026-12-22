@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
+	"sync"
 
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 	"go.gmountie.dev/gmountie/pkg/server/config"
@@ -11,6 +13,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/service"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
+	"github.com/pkg/errors"
 	"go.uber.org/zap"
 )
 
@@ -21,43 +24,104 @@ import (
 type ReloadResponse struct {
 	Reaped         int      `json:"reaped"`
 	RevokedSerials []string `json:"revoked_serials"`
+	// RestartRequired names the config sections whose changes a reload cannot
+	// apply; the running server keeps its old values for them.
+	RestartRequired []string `json:"restart_required,omitempty"`
 }
 
-// ReloadHandler handles POST /ops/acl/reload. It re-reads the config file,
-// validates it, atomically swaps the ACL + basic-auth credential map +
-// cert-serial blocklist, then reaps sessions that the new state revokes. A
-// bad config returns 400 and changes nothing (fail-safe). Only auth state is
-// hot-reloaded.
-func ReloadHandler(cfg *config.Config, vs service.VolumeService, as service.AuthService, sm service.SessionManager, rs *service.RevocationStore) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+// Reloader re-reads the server's config file and applies its auth section to
+// the running server: users, passwords, volume grants and revoked certificates.
+// POST /ops/acl/reload and SIGHUP both use it.
+type Reloader struct {
+	mu sync.Mutex // one reload at a time
+
+	path string
+	// started is the file as it was at startup, to tell which changes outside
+	// auth still wait for a restart.
+	started *config.Config
+	// auth is what is in effect now.
+	auth commonconfig.AuthConfig
+
+	volumes  service.VolumeService
+	users    service.AuthService
+	sessions service.SessionManager
+	revoked  *service.RevocationStore
+}
+
+// NewReloader builds the Reloader of a server started with cfg.
+func NewReloader(cfg *config.Config, vs service.VolumeService, as service.AuthService, sm service.SessionManager, rs *service.RevocationStore) *Reloader {
+	r := &Reloader{path: cfg.ConfigPath, started: cfg, auth: cfg.Auth, volumes: vs, users: as, sessions: sm, revoked: rs}
+	// Command-line flags may have changed cfg since it was read.
+	if fromFile, err := config.ReloadFromFile(cfg.ConfigPath); err == nil {
+		r.started = fromFile
+	}
+	return r
+}
+
+// Reload applies the config file as it is now. A file that does not load, or
+// that switches the auth type, is an error and changes nothing.
+func (r *Reloader) Reload() (ReloadResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.path == "" {
+		return ReloadResponse{}, errors.New("no config file to reload (config came from defaults/env)")
+	}
+	next, err := config.ReloadFromFile(r.path)
+	if err != nil {
+		log.Log.Warn("config reload rejected, keeping the current settings", zap.Error(err))
+		return ReloadResponse{}, errors.Wrap(err, "reload rejected")
+	}
+	if was, now := r.auth.GetType(), next.Auth.GetType(); was != now {
+		err := errors.Errorf("reload rejected: changing auth.type from %s to %s needs a restart", was, now)
+		log.Log.Warn("config reload rejected, keeping the current settings", zap.Error(err))
+		return ReloadResponse{}, err
+	}
+
+	// Swap users, grants and blocklist together: a user deleted from the config
+	// must stop authenticating, not only lose volume grants.
+	r.volumes.ReloadAuth(next)
+	r.users.ReloadUsers(next.Auth)
+	r.revoked.Set(revokedSerials(next))
+	reaped := r.sessions.ReapIf(reapPredicate(r.auth, next, r.volumes, r.revoked))
+	r.auth = next.Auth
+
+	res := ReloadResponse{Reaped: reaped, RevokedSerials: r.revoked.Serials(), RestartRequired: r.restartRequired(next)}
+	log.Log.Info("config reloaded",
+		zap.Int("sessions_ended", reaped), zap.Strings("restart_required_for", res.RestartRequired))
+	return res, nil
+}
+
+func (r *Reloader) restartRequired(next *config.Config) []string {
+	var sections []string
+	for _, s := range []struct {
+		name     string
+		was, now any
+	}{
+		{"log", r.started.Log, next.Log},
+		{"server", r.started.Server, next.Server},
+		{"volumes", r.started.Volumes, next.Volumes},
+	} {
+		if !reflect.DeepEqual(s.was, s.now) {
+			sections = append(sections, s.name)
+		}
+	}
+	return sections
+}
+
+// ReloadHandler handles POST /ops/acl/reload.
+func ReloadHandler(r *Reloader) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if cfg.ConfigPath == "" {
-			http.Error(w, "no config file to reload (config came from defaults/env)", http.StatusBadRequest)
-			return
-		}
-		newCfg, err := config.ReloadFromFile(cfg.ConfigPath)
+		res, err := r.Reload()
 		if err != nil {
-			log.Log.Warn("acl reload rejected: bad config", zap.Error(err))
-			http.Error(w, "reload rejected: "+err.Error(), http.StatusBadRequest)
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-
-		// Swap auth state: ACL, credential map, and serial blocklist together —
-		// a user deleted from config must stop authenticating, not only lose
-		// volume grants.
-		vs.ReloadAuth(newCfg)
-		as.ReloadUsers(newCfg.Auth)
-		rs.Set(revokedSerials(newCfg))
-
-		// Reap sessions the new state revokes.
-		reaped := sm.ReapIf(reapPredicate(newCfg, vs, rs))
-		log.Log.Info("acl reloaded", zap.Int("reaped", reaped))
-
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(ReloadResponse{Reaped: reaped, RevokedSerials: rs.Serials()})
+		_ = json.NewEncoder(w).Encode(res)
 	})
 }
 
@@ -70,30 +134,37 @@ func revokedSerials(cfg *config.Config) []string {
 	return nil
 }
 
-// reapPredicate reaps a session iff its serial is now blocked, its principal is
-// a basic-auth user that no longer exists in the reloaded config, OR it can no
-// longer access any configured volume. An additive reload (no serial blocked,
-// no user or access removed) matches nothing.
-//
-// The removed-user check matters because sessions authorize by session id
-// after the first RPC: without it, deleting a user from users[] stopped NEW
-// logins but left the user's live sessions fully working — and under
-// default_allow=true the volume check below still passes for them.
-func reapPredicate(cfg *config.Config, vs service.VolumeService, rs *service.RevocationStore) func(principalName, serial string) bool {
-	var basicUsers map[string]struct{}
-	if bac, ok := cfg.Auth.(*config.BasicAuthConfig); ok && cfg.Auth.GetType() == commonconfig.AuthConfigTypeBasic {
-		basicUsers = make(map[string]struct{}, len(bac.Users))
-		for _, u := range bac.Users {
-			basicUsers[u.Username] = struct{}{}
-		}
+// basicHashes maps each basic-auth user to its password hash; nil for other
+// auth types.
+func basicHashes(auth commonconfig.AuthConfig) map[string]string {
+	bac, ok := auth.(*config.BasicAuthConfig)
+	if !ok || bac.GetType() != commonconfig.AuthConfigTypeBasic {
+		return nil
 	}
+	hashes := make(map[string]string, len(bac.Users))
+	for _, u := range bac.Users {
+		hashes[u.Username] = u.PasswordHash
+	}
+	return hashes
+}
+
+// reapPredicate ends a session iff its serial is now blocked, its basic-auth
+// user was deleted or got a new password, OR it can no longer access any
+// configured volume. An additive reload matches nothing.
+//
+// The user checks matter because sessions authorize by session id after the
+// first RPC: without them, deleting a user or changing a leaked password would
+// stop NEW logins but leave whoever is already connected fully working.
+func reapPredicate(was commonconfig.AuthConfig, cfg *config.Config, vs service.VolumeService, rs *service.RevocationStore) func(principalName, serial string) bool {
+	before, after := basicHashes(was), basicHashes(cfg.Auth)
 	return func(principalName, serial string) bool {
 		if rs.IsBlocked(serial) {
 			return true
 		}
-		if basicUsers != nil {
-			if _, ok := basicUsers[principalName]; !ok {
-				return true // user deleted from the config
+		if after != nil {
+			hash, ok := after[principalName]
+			if !ok || hash != before[principalName] {
+				return true
 			}
 		}
 		ctx := principal.WithPrincipal(context.Background(), principalName)

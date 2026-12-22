@@ -3,9 +3,9 @@ package service
 import (
 	"math/big"
 	"sort"
-	"strings"
 	"sync/atomic"
 
+	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"go.uber.org/zap"
@@ -25,13 +25,7 @@ func SerialKey(n *big.Int) string {
 // ("abcd", "AB:CD", "0xABCD") to a SerialKey. Returns ("", false) when the
 // value is not valid hex.
 func ParseSerialKey(s string) (string, bool) {
-	clean := strings.ToLower(strings.TrimSpace(s))
-	clean = strings.TrimPrefix(clean, "0x")
-	clean = strings.ReplaceAll(clean, ":", "")
-	if clean == "" {
-		return "", false
-	}
-	n, ok := new(big.Int).SetString(clean, 16)
+	n, ok := config.ParseSerial(s)
 	if !ok {
 		return "", false
 	}

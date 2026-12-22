@@ -115,13 +115,13 @@ func (s *ServerAppTestSuite) TestNewOpsServer_WiresTLS() {
 		}}}
 	}
 
-	_, err := newOpsServer(base(config.OpsTLSConfig{}), &AppContext{}, nil)
+	_, err := newOpsServer(base(config.OpsTLSConfig{}), &AppContext{}, nil, nil)
 	s.Require().NoError(err) // plain HTTP ops server builds fine
 
 	_, err = newOpsServer(base(config.OpsTLSConfig{
 		CertFile: "/nonexistent/ops.crt",
 		KeyFile:  "/nonexistent/ops.key",
-	}), &AppContext{}, nil)
+	}), &AppContext{}, nil, nil)
 	s.Require().Error(err) // ApplyTLS is wired: a missing keypair fails the build
 }
 
