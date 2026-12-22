@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Non-GitHub-org mutable actions are pinned to commit SHAs (Renovate
       # updates SHA pins fine); the comment tracks the resolved tag.
-      - uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+      - uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
         with:
           # fio: fio-based fs benchmarks. sqlite3: the WAL-over-FUSE
           # regression test (issue #111) drives the real sqlite3 CLI.
