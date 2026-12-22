@@ -83,6 +83,15 @@
       "automerge": true
     },
     {
+      "description": "Same full version, different commit: either our version comment is wrong or someone moved the tag. Never merged unseen",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest"],
+      "matchCurrentValue": "/^v?\\d+\\.\\d+\\.\\d+/",
+      "groupName": "github actions (moved tag)",
+      "automerge": false,
+      "prBodyNotes": ["**Check this one by hand:** the version did not change but its commit did. Either the version comment next to our pin is wrong, or the tag was moved upstream."]
+    },
+    {
       "description": "GitHub Actions: minor bumps in one PR, merged by hand",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor"],
