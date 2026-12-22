@@ -1,6 +1,8 @@
 package mount
 
 import (
+	"os"
+
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	gofuse "go.gmountie.dev/gmountie/pkg/client/fuse/gofuse"
@@ -43,6 +45,9 @@ func establishMount(mountPath, volume, endpoint string, backend backend.FileSyst
 	raw := gofuse.WithPOSIXLockOwners(gofs.NewNodeFS(root, fsOpts))
 	server, err := fuse.NewServer(raw, mountPath, &fsOpts.MountOptions)
 	if err := wrapMountError(err); err != nil {
+		if cfg.AllowOther && os.Geteuid() != 0 {
+			err = errors.Wrap(err, "fuse.allow_other needs the line user_allow_other in /etc/fuse.conf")
+		}
 		return nil, errors.Wrap(err, "mount fail")
 	}
 	go server.Serve()

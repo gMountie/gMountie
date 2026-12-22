@@ -43,8 +43,10 @@ type Server struct {
 	// revocation is the shared RevocationStore consulted per-RPC to deny
 	// blocked cert serials on already-established connections. Nil when not
 	// provided (non-mTLS or tests that don't need revocation).
-	revocation              *service.RevocationStore
-	listener                net.Listener
+	revocation *service.RevocationStore
+	listener   net.Listener
+	// guard limits connections that have not logged in; nil when disabled.
+	guard                   *loginGuard
 	creds                   credentials.TransportCredentials
 	extraUnaryInterceptors  []grpc.UnaryServerInterceptor
 	extraStreamInterceptors []grpc.StreamServerInterceptor
@@ -137,6 +139,9 @@ func NewServer(config *config.Config, authService service.AuthService, services 
 	for _, opt := range options {
 		opt(s)
 	}
+	if config != nil && config.Server != nil && config.Server.GRPC.Limits.MaxPendingConnections > 0 {
+		s.guard = newLoginGuard(config.Server.GRPC.Limits.MaxPendingConnections, s.metrics)
+	}
 	return s
 }
 
@@ -149,6 +154,10 @@ func (s *Server) Serve() error {
 	}
 	// Initialize Prometheus metrics (collector + interceptors).
 	s.initMetricsServer()
+
+	if s.guard != nil {
+		lis = s.guard.wrap(lis)
+	}
 
 	// Create a new gRPC server.
 	s.server = grpc.NewServer(s.getOptions()...)
@@ -189,6 +198,9 @@ func (s *Server) Stop(gracefully bool) {
 		s.HealthService.SetNotServing()
 	}
 	s.shutdownOnce.Do(func() { close(s.shutdown) })
+	if s.guard != nil {
+		s.guard.stop()
+	}
 	if gracefully {
 		s.server.GracefulStop()
 	} else {
@@ -248,6 +260,9 @@ func (s *Server) getOptions() []grpc.ServerOption {
 	opts := []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(unaryInterceptors...),
 		grpc.ChainStreamInterceptor(streamInterceptors...),
+	}
+	if s.guard != nil {
+		opts = append(opts, grpc.InTapHandle(s.guard.tap(s.sessionManager)))
 	}
 	// Wire TLS credentials when provided. When nil the server uses plaintext
 	// (only permitted for loopback-bound listeners; the bootstrap enforces this).

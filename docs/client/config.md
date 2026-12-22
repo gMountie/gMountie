@@ -272,6 +272,7 @@ server's `frame_size_bytes` is larger.
 | entry\_timeout      | duration | 1s       | How long the kernel caches dentry (name→inode) mappings before issuing a LOOKUP |
 | direct\_io          | boolean  | false    | Open every handle with `FOPEN_DIRECT_IO` (no kernel page cache), so `MAP_SHARED` mmap fails cleanly instead of `SIGBUS`. For mmap-heavy workloads (LMDB, SQLite `mmap_size>0`); SQLite WAL `-shm` sidecars are always direct-IO regardless |
 | auto\_xattr         | boolean  | false    | macOS only: store xattrs in `._` AppleDouble files instead of on the server (interop with tools that read `._` files, at the cost of clutter) |
+| allow\_other        | boolean  | false    | Let other users of this machine use the mount, root included |
 
 `max_write_bytes` is validated to the range [4096, 16777216] (4 KiB to
 16 MiB). go-fuse sets the kernel's `max_read` equal to `MaxWrite`, so
@@ -332,6 +333,13 @@ Both fields are validated to `gte=0`; `0` (or unset) means **use the
 default**, never cache-off — a non-nil zero would turn every kernel op
 into a fresh round-trip (~1000× metadata amplification). To approximate
 disabling a tier, set a tiny value such as `1ms`.
+
+`allow_other` opens the mount to the machine's other users, for example a media
+server that runs under its own account. The kernel checks each file's owner and
+mode for them, and files you own look like yours, so others get what the "other"
+permission bits allow. On the server everything still happens with this mount's
+login. Unless root mounts, `/etc/fuse.conf` must contain the line
+`user_allow_other`.
 
 Example:
 

@@ -586,7 +586,8 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 		},
 		GRPC: config.GRPCConfig{
 			Limits: config.LimitsConfig{
-				MaxRecvMessageSize: config.DefaultMaxMessageBytes,
+				MaxRecvMessageSize:    config.DefaultMaxMessageBytes,
+				MaxPendingConnections: config.DefaultMaxPendingConnections,
 			},
 		},
 		// Production default ("off"); the WAL/delegation suites opt in with

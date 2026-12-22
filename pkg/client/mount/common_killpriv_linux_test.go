@@ -43,6 +43,18 @@ func (s *CreateMountOptionsSuite) TestHandleKillPrivOffLeavesCapUnset() {
 		"HandleKillPriv=false must leave CAP_HANDLE_KILLPRIV_V2 unset")
 }
 
+// TestAllowOtherAlwaysChecksPermissions: the server can't tell local users
+// apart, so letting others in without the kernel's check would hand them
+// everything the login may do.
+func (s *CreateMountOptionsSuite) TestAllowOtherAlwaysChecksPermissions() {
+	cfg := s.baseCfg()
+	s.False(createMountOptions("127.0.0.1:9449", "vol", cfg, config.DefaultFUSEMaxWriteBytes, false).AllowOther)
+	cfg.AllowOther = true
+	opts := createMountOptions("127.0.0.1:9449", "vol", cfg, config.DefaultFUSEMaxWriteBytes, false)
+	s.True(opts.AllowOther)
+	s.Contains(opts.Options, "default_permissions")
+}
+
 func (s *CreateMountOptionsSuite) TestDefaultPermissionsOptionGated() {
 	cfg := s.baseCfg()
 	on := createMountOptions("127.0.0.1:9449", "vol", cfg, config.DefaultFUSEMaxWriteBytes, true)

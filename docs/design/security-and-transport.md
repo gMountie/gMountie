@@ -229,6 +229,13 @@ not a max-age that would break active mounts.
   (16 MiB), `max_concurrent_streams` (256), `max_connection_idle` (5m),
   `max_connection_age` (0 = unlimited; long-lived sessions are the norm).
   Idle/age fold into the gRPC keepalive parameters.
+- **Before the login**, `max_pending_connections` (256) and a 2 MiB budget bound
+  what a stranger can make the server hold: gRPC reads a whole message before
+  the auth interceptor sees it. Past the limit the *oldest* connection without a
+  login is closed, so a flood that sits on the slots doesn't lock out a real
+  client. A known session id in a request's headers counts as a login, before
+  the body is read. Dropped connections show up in
+  `gmountie_server_prelogin_drops_total` (`pkg/server/grpc/loginguard.go`).
 
 ## 6. mTLS
 

@@ -142,6 +142,11 @@ type FUSEConfig struct {
 	// at the cost of clutter. macOS only; ignored on Linux. See
 	// DefaultFUSEAutoXAttr.
 	AutoXAttr bool `mapstructure:"auto_xattr"`
+	// AllowOther lets other users of the machine, root included, use the
+	// mount. The kernel then checks the files' owner and mode for them; on the
+	// server everything still happens as this mount's login. Off by default.
+	// Unless root mounts, /etc/fuse.conf must contain user_allow_other.
+	AllowOther bool `mapstructure:"allow_other"`
 }
 
 // NewFUSEConfig parses a FUSEConfig from a viper sub-tree. A nil v
@@ -169,6 +174,7 @@ func NewFUSEConfig(v *viper.Viper) (*FUSEConfig, error) {
 	v.SetDefault("attr_timeout", DefaultFUSEAttrTimeout)
 	v.SetDefault("entry_timeout", DefaultFUSEEntryTimeout)
 	v.SetDefault("auto_xattr", DefaultFUSEAutoXAttr)
+	v.SetDefault("allow_other", false)
 	if err := v.UnmarshalExact(cfg, viper.DecodeHook(mapstructure.StringToTimeDurationHookFunc())); err != nil {
 		return nil, err
 	}

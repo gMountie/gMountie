@@ -22,8 +22,7 @@ What changed in each version is on the [releases page](https://github.com/gMount
 
 ## Next
 
-- Mounts that other users of the same machine can read (`allow_other`).
-- Limits for connections and login attempts per address.
+- Limits for login attempts per address.
 - Passing on file changes to programs that watch folders, as far as FUSE allows it.
 - Keeping locks across a server restart.
 - go-fuse 3.0 once it is final. The client already runs on its release candidate.

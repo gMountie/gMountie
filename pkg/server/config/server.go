@@ -72,6 +72,9 @@ const (
 	// DefaultMaxConnectionAge hard-caps total connection lifetime. 0 = unlimited
 	// (long-lived sessions are the gMountie norm).
 	DefaultMaxConnectionAge time.Duration = 0
+	// DefaultMaxPendingConnections caps connections that have not logged in.
+	// Real clients pass that stage in moments, so only a flood reaches it.
+	DefaultMaxPendingConnections = 256
 )
 
 // Delegation policies for client write caching (see DelegationConfig).
@@ -222,6 +225,10 @@ type LimitsConfig struct {
 	// MaxConnectionAge hard-caps total connection lifetime. Default 0
 	// (unlimited) — long-lived sessions are the gMountie norm.
 	MaxConnectionAge time.Duration `mapstructure:"max_connection_age"`
+	// MaxPendingConnections caps the connections that have not logged in yet;
+	// past it the oldest of them is closed. Set to 0 to disable, along with the
+	// limit on what such a connection may send.
+	MaxPendingConnections int `mapstructure:"max_pending_connections"`
 }
 
 // ServerConfig is a struct that holds the configuration for the server

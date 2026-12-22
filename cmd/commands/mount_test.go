@@ -122,7 +122,7 @@ func (s *MountCmdTestSuite) TestMountCmd_BasicAuthMissingCredentials() {
 func (s *MountCmdTestSuite) TestMountCmd_ShorthandSpec() {
 	s.T().Setenv("GMOUNTIE_AUTH_PASSWORD", "secret")
 	missing := filepath.Join(s.tempDir, "no-such-mount")
-	s.cmd.SetArgs([]string{"mount", "admin@192.168.11.11:9449/shared", missing})
+	s.cmd.SetArgs([]string{"mount", "admin@192.0.2.11:9449/shared", missing})
 	err := s.cmd.Execute()
 	s.Require().Error(err)
 	s.Assert().Contains(err.Error(), fmt.Sprintf("mountpoint %s does not exist", missing))
@@ -138,7 +138,7 @@ func (s *MountCmdTestSuite) TestMountCmd_ConfigFile_DefaultsAuthType() {
 	s.T().Setenv("GMOUNTIE_AUTH_PASSWORD", "secret")
 	cfgPath := filepath.Join(s.tempDir, "client.yaml")
 	cfgYAML := `server:
-  address: 192.168.11.11
+  address: 192.0.2.11
   port: 9449
 auth:
   username: demo
@@ -237,7 +237,7 @@ func (s *MountCmdTestSuite) TestApplyCredentialStaticModeUnchanged() {
 // required) and the credential's endpoint is NOT clobbered by the -s default.
 // We stop at the non-existent mountpoint guard.
 func (s *MountCmdTestSuite) TestMountCmd_CredentialEnv_CertOnlyAuth() {
-	s.T().Setenv(credentialsEnvVar, credBlob("192.168.11.11", "9449"))
+	s.T().Setenv(credentialsEnvVar, credBlob("192.0.2.11", "9449"))
 	missing := filepath.Join(s.tempDir, "no-such-mount")
 	s.cmd.SetArgs([]string{"mount", missing, "--volume", "test-volume"})
 	err := s.cmd.Execute()
@@ -253,7 +253,7 @@ func (s *MountCmdTestSuite) TestMountCmd_CredentialEnv_CertOnlyAuth() {
 func (s *MountCmdTestSuite) TestMountCmd_CredentialFromFile() {
 	s.T().Setenv(credentialsEnvVar, credBlob("10.0.0.1", "1234"))
 	credPath := filepath.Join(s.tempDir, "cred.b64")
-	s.Require().NoError(os.WriteFile(credPath, []byte(credBlob("192.168.11.11", "9449")), 0o600))
+	s.Require().NoError(os.WriteFile(credPath, []byte(credBlob("192.0.2.11", "9449")), 0o600))
 	missing := filepath.Join(s.tempDir, "no-such-mount")
 	s.cmd.SetArgs([]string{"mount", missing, "--volume", "test-volume", "--credentials", credPath})
 	err := s.cmd.Execute()
@@ -265,7 +265,7 @@ func (s *MountCmdTestSuite) TestMountCmd_CredentialFromFile() {
 // TestMountCmd_ExplicitServerOverridesCredential proves an explicit -s still
 // wins over the credential's endpoint (precedence: flag > credential).
 func (s *MountCmdTestSuite) TestMountCmd_ExplicitServerOverridesCredential() {
-	s.T().Setenv(credentialsEnvVar, credBlob("192.168.11.11", "9449"))
+	s.T().Setenv(credentialsEnvVar, credBlob("192.0.2.11", "9449"))
 	s.cmd.SetArgs([]string{
 		"mount",
 		s.mountPath,
@@ -319,7 +319,7 @@ func (s *MountCmdTestSuite) TestMountCmd_ConfigFile_NotFound() {
 func (s *MountCmdTestSuite) TestMountCmd_ConfigFile_BasicAuthFromFile() {
 	cfgPath := filepath.Join(s.tempDir, "client.yaml")
 	cfgYAML := `server:
-  address: 192.168.11.11
+  address: 192.0.2.11
   port: 9449
 auth:
   type: basic
@@ -349,7 +349,7 @@ auth:
 func (s *MountCmdTestSuite) TestMountCmd_FlagOverridesConfig() {
 	cfgPath := filepath.Join(s.tempDir, "client.yaml")
 	cfgYAML := `server:
-  address: 192.168.11.11
+  address: 192.0.2.11
   port: 9449
 auth:
   type: basic
@@ -398,7 +398,7 @@ func (s *MountCmdTestSuite) TestMountCmd_ProfileSuppliesVolume() {
 	pdir := filepath.Join(cfgHome, "gmountie", "profiles")
 	s.Require().NoError(os.MkdirAll(pdir, 0o755))
 	profile := `server:
-  address: 192.168.11.11
+  address: 192.0.2.11
   port: 9449
 auth:
   type: basic
@@ -484,7 +484,7 @@ func (s *MountCmdTestSuite) buildTargetFromArgs(args ...string) (*mountTarget, e
 // rpcTimeoutCfgYAML is a minimal valid client config (no rpc block) so the rpc
 // timeout tests exercise the flag-vs-default precedence, not config parsing.
 const rpcTimeoutCfgYAML = `server:
-  address: 192.168.11.11
+  address: 192.0.2.11
   port: 9449
 auth:
   type: basic
@@ -526,7 +526,7 @@ func (s *MountCmdTestSuite) TestRpcTimeoutFlags_DefaultWhenUnset() {
 func (s *MountCmdTestSuite) TestRawIDs_FromConfig() {
 	cfgPath := filepath.Join(s.tempDir, "client.yaml")
 	cfgYAML := `server:
-  address: 192.168.11.11
+  address: 192.0.2.11
   port: 9449
 auth:
   type: basic
@@ -548,7 +548,7 @@ mount:
 func (s *MountCmdTestSuite) TestRawIDs_FromFlag() {
 	cfgPath := filepath.Join(s.tempDir, "client.yaml")
 	cfgYAML := `server:
-  address: 192.168.11.11
+  address: 192.0.2.11
   port: 9449
 auth:
   type: basic
@@ -613,7 +613,7 @@ func (s *MountCmdTestSuite) TestMountCmd_MissingMountpointFailsBeforePasswordPro
 	s.cmd.SetErr(&stderr)
 	s.cmd.SetIn(strings.NewReader(""))
 	missing := filepath.Join(s.tempDir, "no-such-mount")
-	s.cmd.SetArgs([]string{"mount", "admin@192.168.11.11:9449/shared", missing})
+	s.cmd.SetArgs([]string{"mount", "admin@192.0.2.11:9449/shared", missing})
 	err := s.cmd.Execute()
 	s.Require().Error(err)
 	s.Contains(err.Error(), "does not exist")

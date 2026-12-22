@@ -37,6 +37,10 @@ type Metrics struct {
 	// denial emits nothing at all (OB-H1).
 	AuthFailures *prometheus.CounterVec
 
+	// PreLoginDrops counts connections closed before they logged in, per
+	// reason (too_many_connections, too_much_data). Growth means a flood.
+	PreLoginDrops *prometheus.CounterVec
+
 	// TLSReloadFailures counts failed server-cert reload attempts (stat blip,
 	// cert/key mismatch, unparsable PEM). The Reloader fails open — it keeps
 	// serving the last good pair — so without this counter a stuck-stale cert
@@ -136,6 +140,10 @@ func NewMetrics() *Metrics {
 			Name: "gmountie_server_auth_failures_total",
 			Help: "Count of denied authentications, per method and reason.",
 		}, []string{"method", "reason"}),
+		PreLoginDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gmountie_server_prelogin_drops_total",
+			Help: "Count of connections closed before they logged in, per reason.",
+		}, []string{"reason"}),
 		TLSReloadFailures: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gmountie_server_tls_reload_failures_total",
 			Help: "Count of failed server-cert reload attempts (reloader fails open, serving the last good pair).",
@@ -207,7 +215,7 @@ func NewMetrics() *Metrics {
 func (m *Metrics) MustRegister(r prometheus.Registerer) {
 	r.MustRegister(
 		m.OpenFiles, m.Bytes, m.RpcErrors, m.RequestDuration, m.SessionsActive,
-		m.SessionsReaped, m.AuthFailures, m.TLSReloadFailures, m.TLSLastReloadUnixtime,
+		m.SessionsReaped, m.AuthFailures, m.PreLoginDrops, m.TLSReloadFailures, m.TLSLastReloadUnixtime,
 		m.SubscribeEventsEmitted, m.SubscribeSubscribers, m.SubscribeDroppedSlow,
 		m.DelegationGrantsActive, m.DelegationRecalls, m.DelegationCooldownTrips,
 		m.ConfinementDenials, m.AuthzDenials, m.IdentityResolveFailures,
@@ -222,7 +230,7 @@ func (m *Metrics) MustRegister(r prometheus.Registerer) {
 func (m *Metrics) Register(r prometheus.Registerer) error {
 	all := []prometheus.Collector{
 		m.OpenFiles, m.Bytes, m.RpcErrors, m.RequestDuration, m.SessionsActive,
-		m.SessionsReaped, m.AuthFailures, m.TLSReloadFailures, m.TLSLastReloadUnixtime,
+		m.SessionsReaped, m.AuthFailures, m.PreLoginDrops, m.TLSReloadFailures, m.TLSLastReloadUnixtime,
 		m.SubscribeEventsEmitted, m.SubscribeSubscribers, m.SubscribeDroppedSlow,
 		m.DelegationGrantsActive, m.DelegationRecalls, m.DelegationCooldownTrips,
 		m.ConfinementDenials, m.AuthzDenials, m.IdentityResolveFailures,
@@ -369,6 +377,9 @@ func (m *Metrics) SessionsReapedInc(reason string) {
 func (m *Metrics) AuthFailureInc(method, reason string) {
 	m.AuthFailures.WithLabelValues(method, reason).Inc()
 }
+
+// PreLoginDropInc bumps the pre-login drop counter for the given reason.
+func (m *Metrics) PreLoginDropInc(reason string) { m.PreLoginDrops.WithLabelValues(reason).Inc() }
 
 // TLSReloadFailureInc bumps the cert-reload-failure counter.
 func (m *Metrics) TLSReloadFailureInc() { m.TLSReloadFailures.Inc() }
