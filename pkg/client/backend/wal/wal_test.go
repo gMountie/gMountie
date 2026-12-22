@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/delegation"
 	"go.gmountie.dev/gmountie/pkg/proto"
 )
@@ -84,7 +85,7 @@ func (s *CoordinatorSuite) TestDrain_DelegatedPath_LoggedAndOverlayApplied_WireN
 		return proto.FsError_FS_OK
 	}
 
-	st := s.coord.Drain(context.Background(), path, pending, off, "req-1", wireFlush)
+	st := s.coord.Drain(context.Background(), backend.NewLivePath(path), pending, off, "req-1", wireFlush)
 
 	s.Require().Equal(proto.FsError_FS_OK, st, "Drain on delegated path must return FS_OK")
 	s.Assert().False(wireCalled, "wireFlush must NOT be called on a delegated path")
@@ -120,7 +121,7 @@ func (s *CoordinatorSuite) TestDrain_NonDelegatedPath_WireCalledLogAndOverlayUnt
 		return proto.FsError_FS_OK
 	}
 
-	st := s.coord.Drain(context.Background(), path, pending, off, "req-2", wireFlush)
+	st := s.coord.Drain(context.Background(), backend.NewLivePath(path), pending, off, "req-2", wireFlush)
 
 	s.Require().Equal(proto.FsError_FS_OK, st, "Drain must propagate wireFlush's return value")
 	s.Assert().Equal(pending, capturedData, "wireFlush must receive the pending bytes")
@@ -152,7 +153,7 @@ func (s *CoordinatorSuite) TestDrain_DelegatedPath_ZeroBytePending_NoOpAndWireNo
 	}
 
 	// Zero-length pending (a clean Flush with nothing coalesced but dirty=true).
-	st := s.coord.Drain(context.Background(), path, nil, 0, "req-3", wireFlush)
+	st := s.coord.Drain(context.Background(), backend.NewLivePath(path), nil, 0, "req-3", wireFlush)
 
 	s.Require().Equal(proto.FsError_FS_OK, st, "zero-byte delegated Drain must return FS_OK")
 	s.Assert().False(wireCalled, "wireFlush must not be called for zero-byte pending")
@@ -236,7 +237,7 @@ func (s *CoordinatorSuite) TestDrain_NonDelegatedPath_PropagatesWireError() {
 		return proto.FsError_FS_ENOSPC
 	}
 
-	st := s.coord.Drain(context.Background(), path, []byte("x"), 0, "req-4", wireFlush)
+	st := s.coord.Drain(context.Background(), backend.NewLivePath(path), []byte("x"), 0, "req-4", wireFlush)
 	s.Assert().Equal(proto.FsError_FS_ENOSPC, st, "non-delegated Drain must propagate wire error")
 }
 
@@ -598,7 +599,7 @@ func (s *CoordinatorSuite) TestDrain_ParksWhileRootDrainsThenWiresAfterHandoff()
 
 	drainDone := make(chan proto.FsError, 1)
 	go func() {
-		drainDone <- coord.Drain(context.Background(), "dir/f.txt", []byte("x"), 0, "req-drain", wireFlush)
+		drainDone <- coord.Drain(context.Background(), backend.NewLivePath("dir/f.txt"), []byte("x"), 0, "req-drain", wireFlush)
 	}()
 
 	// While the recall flush is parked, Drain must neither return nor touch
@@ -675,7 +676,7 @@ func (s *CoordinatorSuite) TestDrain_FailedRecallFlushRedefers_NeverWires() {
 
 	drainDone := make(chan proto.FsError, 1)
 	go func() {
-		drainDone <- coord.Drain(context.Background(), "dir/f", []byte("new"), 8, "req-fail", wireFlush)
+		drainDone <- coord.Drain(context.Background(), backend.NewLivePath("dir/f"), []byte("new"), 8, "req-fail", wireFlush)
 	}()
 
 	// Drain must park while the drain is in flight (bounded negative window).
@@ -755,7 +756,7 @@ func (s *CoordinatorSuite) TestDrain_RefusalResolutionIsAtomic_NoWireWhileGrantR
 	}()
 
 	for i := 0; i < 1500 && wireCalls.Load() == 0; i++ {
-		st := coord.Drain(context.Background(), "dir/f", []byte("x"), int64(i), "req-race", wireFlush)
+		st := coord.Drain(context.Background(), backend.NewLivePath("dir/f"), []byte("x"), int64(i), "req-race", wireFlush)
 		s.Require().Equal(proto.FsError_FS_OK, st)
 	}
 	close(stop)
@@ -780,13 +781,44 @@ func (s *CoordinatorSuite) TestDrain_WriteThroughPathGoesToWire() {
 		return proto.FsError_FS_OK
 	}
 	s.Require().Equal(proto.FsError_FS_OK,
-		s.coord.Drain(context.Background(), "docs/linked", []byte("x"), 0, "req-wt", wireFlush))
+		s.coord.Drain(context.Background(), backend.NewLivePath("docs/linked"), []byte("x"), 0, "req-wt", wireFlush))
 	s.Equal([]byte("x"), wired, "write-through path is written on the wire")
 	s.False(s.overlay.Has("docs/linked"), "nothing deferred for it")
 
 	wired = nil
 	s.Require().Equal(proto.FsError_FS_OK,
-		s.coord.Drain(context.Background(), "docs/single", []byte("y"), 0, "req-wt2", wireFlush))
+		s.coord.Drain(context.Background(), backend.NewLivePath("docs/single"), []byte("y"), 0, "req-wt2", wireFlush))
 	s.Nil(wired, "other delegated paths still defer")
 	s.True(s.overlay.Has("docs/single"))
+}
+
+// A buffered write drained on behalf of someone else (a stat, the idle flush)
+// can race a deferred rename or unlink of its file. It must be recorded under
+// the name the file has THEN, or, unlinked, go to the handle's own fd: recorded
+// under the old name, the server refused it (ENOENT) or wrote another file.
+func (s *CoordinatorSuite) TestDrain_FollowsARenameOrUnlinkInBetween() {
+	s.grant("docs")
+	var wired []byte
+	wireFlush := func(_ context.Context, data []byte, _ int64, _ string) proto.FsError {
+		wired = data
+		return proto.FsError_FS_OK
+	}
+	var open backend.OpenPaths
+	between := func(change func()) { // runs after Drain first looked at the name
+		s.coord.writeThrough = func(context.Context, string) bool { change(); change = func() {}; return false }
+	}
+
+	moved := backend.NewLivePath("docs/a")
+	open.Add(moved)
+	between(func() { open.Rename("docs/a", "docs/b") })
+	s.Require().Equal(proto.FsError_FS_OK, s.coord.Drain(context.Background(), moved, []byte("x"), 0, "r1", wireFlush))
+	s.False(s.overlay.Has("docs/a"), "nothing under the old name")
+	s.True(s.overlay.Has("docs/b"), "recorded under the new one")
+
+	gone := backend.NewLivePath("docs/c")
+	open.Add(gone)
+	between(func() { open.Unlink("docs/c") })
+	s.Require().Equal(proto.FsError_FS_OK, s.coord.Drain(context.Background(), gone, []byte("y"), 0, "r2", wireFlush))
+	s.False(s.overlay.Has("docs/c"), "nothing under a freed name")
+	s.Equal([]byte("y"), wired, "written to the handle's own fd")
 }

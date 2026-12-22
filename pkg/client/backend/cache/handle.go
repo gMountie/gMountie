@@ -2,6 +2,7 @@ package cache
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 )
@@ -19,6 +20,10 @@ import (
 type cachedHandle struct {
 	inner backend.FileHandle
 	path  *backend.LivePath
+
+	// unflushed is set while the handle may hold writes the server has not
+	// seen (see attrCache.unflushed).
+	unflushed atomic.Bool
 
 	// Sequential-read detection for prefetch over-read (cachedBackend.Read).
 	// A caching FUSE fs rarely sees the kernel fan reads out concurrently, so a

@@ -10,6 +10,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
+	"go.gmountie.dev/gmountie/pkg/proto"
 )
 
 // attrEntry is the value stored in attrCache. negative=true means a
@@ -22,6 +23,43 @@ type attrEntry struct {
 	negative  bool
 	expiresAt time.Time
 	epoch     atomic.Uint64
+	// linkTotal is set for a file with several hard links: the entry holds
+	// only while invalGen.total still has this value (see linkedAttrTTL).
+	linkTotal uint64
+}
+
+// linkedAttrTTL is the lifetime of a cached attr of a file with several hard
+// links. The cache is keyed by path, and a change through another of its names
+// is not seen under this one, so such an entry lives just long enough for the
+// stats that follow a listing (ls -l), and dies with ANY local change or pushed
+// event in between.
+const linkedAttrTTL = time.Second
+
+// linkedCurrent reports whether a hard-linked file's attr fetched at total may
+// still be served: nothing changed locally since, and nothing is waiting to be
+// flushed.
+func (c *attrCache) linkedCurrent(total uint64) bool {
+	return c.unflushed.Load() == 0 && total == c.gen.total.Load()
+}
+
+// wrote notes that ch may hold data the server has not seen.
+func (c *attrCache) wrote(ch *cachedHandle) {
+	if !ch.unflushed.Swap(true) {
+		c.unflushed.Add(1)
+	}
+}
+
+// flushing runs op, which sends ch's pending writes to the server, and then
+// lets hard-linked attrs be cached again. A write racing op marks ch anew.
+func (c *attrCache) flushing(fh backend.FileHandle, op func() proto.FsError) proto.FsError {
+	ch, ok := fh.(*cachedHandle)
+	pending := ok && ch.unflushed.Swap(false)
+	st := op()
+	if pending {
+		c.gen.total.Add(1) // stats taken before the flush are out of date
+		c.unflushed.Add(-1)
+	}
+	return st
 }
 
 func newAttrEntry(attr *backend.Attr, negative bool, expiresAt time.Time, epoch uint64) *attrEntry {
@@ -40,6 +78,10 @@ type attrCache struct {
 	// gen guards against stale re-inserts by fetches that raced an
 	// invalidation (see invalGen).
 	gen invalGen
+	// unflushed counts the open handles with writes the server may not have
+	// yet. Until they are flushed, a stat of ANOTHER name of the same file
+	// returns the old size, so no hard-linked attr is cached or served.
+	unflushed atomic.Int64
 	// prefixRemover, when non-nil, deletes a whole path subtree from the disk
 	// tier (set only for the persist-backed cache). The memory tier is handled
 	// by st.removeMatching; the disk tier needs a separate prefix delete because
@@ -93,7 +135,9 @@ func (c *attrCache) lookup(path string) (*backend.Attr, bool, bool, uint64) {
 		}
 		return nil, true, false, ae.epoch.Load()
 	}
-	if c.attrTTL > 0 && c.now().After(ae.expiresAt) {
+	linked := !attrCacheable(ae.attr)
+	if (linked || c.attrTTL > 0) && c.now().After(ae.expiresAt) ||
+		linked && !c.linkedCurrent(ae.linkTotal) {
 		c.st.remove(path)
 		return nil, false, false, 0
 	}
@@ -106,11 +150,11 @@ func (c *attrCache) putPositive(path string, attr *backend.Attr) {
 	c.putPositiveAt(path, attr, 0)
 }
 
-// attrCacheable reports whether attr may be cached under one path. A
-// non-directory with more than one hard link is not: the cache is keyed by
-// path, and a change through another of its names (a write, an unlink, a
-// chmod) would leave this name's entry stale. Such files are always asked
-// fresh — like the WAL layer writes them through (multiLinked).
+// attrCacheable reports whether attr may be cached under one path for the full
+// TTL. A non-directory with more than one hard link is not: the cache is keyed
+// by path, and a change through another of its names (a write, an unlink, a
+// chmod) would leave this name's entry stale. A fetched one is kept for
+// linkedAttrTTL at most — the WAL layer writes them through (multiLinked).
 func attrCacheable(attr *backend.Attr) bool {
 	return attr.Mode&syscall.S_IFMT == syscall.S_IFDIR || attr.Nlink <= 1
 }
@@ -148,6 +192,11 @@ func (c *attrCache) putReply(path string, attr *backend.Attr, epoch uint64, unto
 	if !untouched {
 		return
 	}
+	if attr != nil && !attrCacheable(attr) {
+		// No token from before the RPC covers the file's other names.
+		c.invalidate(path)
+		return
+	}
 	c.putPositiveIf(path, attr, epoch, c.gen.token(path))
 }
 
@@ -167,11 +216,18 @@ func (c *attrCache) putPositiveIf(path string, attr *backend.Attr, epoch uint64,
 	if attr == nil {
 		return
 	}
-	if !attrCacheable(attr) {
-		c.invalidate(path)
-		return
+	ttl, linked := c.attrTTL, !attrCacheable(attr)
+	if linked {
+		if !c.linkedCurrent(tok.total) {
+			c.st.remove(path)
+			return
+		}
+		ttl = linkedAttrTTL
 	}
-	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch)
+	ae := newAttrEntry(attr, false, c.now().Add(ttl), epoch)
+	if linked {
+		ae.linkTotal = tok.total
+	}
 	c.st.putChecked(path, ae, attrEntrySize(path, ae), func() bool { return c.gen.current(path, tok) })
 }
 
@@ -289,6 +345,10 @@ func (c *attrCache) bumpSize(path string, writtenEnd, written int64, epoch uint6
 	}
 	ae, _ := e.value.(*attrEntry)
 	if ae == nil || ae.negative || ae.attr == nil {
+		return false
+	}
+	if !attrCacheable(ae.attr) {
+		c.st.remove(path) // the next Stat asks the server
 		return false
 	}
 	updated := *ae.attr // copy; never mutate the pointer get() shares with readers

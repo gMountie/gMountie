@@ -880,6 +880,9 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 }
 
 func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off int64, data []byte) (uint32, proto.FsError) {
+	if ch, ok := fh.(*cachedHandle); ok {
+		b.attr.wrote(ch)
+	}
 	n, st := b.Inner.Write(ctx, unwrapHandle(fh), off, data)
 	if st != proto.FsError_FS_OK {
 		return n, st
@@ -910,21 +913,21 @@ func (b *cachedBackend) Release(ctx context.Context, fh backend.FileHandle) prot
 	if ch, ok := fh.(*cachedHandle); ok {
 		b.open.Remove(ch.path)
 	}
-	return b.Inner.Release(ctx, unwrapHandle(fh))
+	return b.attr.flushing(fh, func() proto.FsError { return b.Inner.Release(ctx, unwrapHandle(fh)) })
 }
 
 // Flush pushes the transport's buffered writes out. The cache already counted
 // those bytes in the file's size (see Write), so when they fail to land it
 // drops what it holds for the file.
 func (b *cachedBackend) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError {
-	st := b.Inner.Flush(ctx, fh)
+	st := b.attr.flushing(fh, func() proto.FsError { return b.Inner.Flush(ctx, fh) })
 	b.writeBackFailed(fh, st)
 	return st
 }
 
 // Fsync: see Flush.
 func (b *cachedBackend) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) proto.FsError {
-	st := b.Inner.Fsync(ctx, fh, flags)
+	st := b.attr.flushing(fh, func() proto.FsError { return b.Inner.Fsync(ctx, fh, flags) })
 	b.writeBackFailed(fh, st)
 	return st
 }

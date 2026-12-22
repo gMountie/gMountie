@@ -24,6 +24,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // startPprofIfEnabled starts a /debug/pprof HTTP listener if the env var
@@ -456,7 +458,7 @@ func runMount(t *mountTarget) error {
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
-		runMountHeartbeat(baseState, c.SessionLive, func() *walSummary { return walSummaryOf(mounter, volume) }, stopHeartbeat)
+		runMountHeartbeat(baseState, func() (bool, string) { return c.SessionLive(), sessionProblem(c.SessionProblem()) }, func() *walSummary { return walSummaryOf(mounter, volume) }, stopHeartbeat)
 	}()
 
 	// Release a waiting --daemon parent now that the mount is up (no-op
@@ -477,6 +479,10 @@ func runMount(t *mountTarget) error {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) { // ignored: started with nohup
+		// The terminal was closed: unmount, rather than die and leave a dead mount.
+		signal.Notify(sig, syscall.SIGHUP)
+	}
 	if waitForUnmount(sig, served) {
 		log.Log.Sugar().Infof("Volume %s was unmounted; exiting", volume)
 	}
@@ -488,6 +494,21 @@ func runMount(t *mountTarget) error {
 	<-heartbeatDone
 
 	return nil
+}
+
+// sessionProblem is the short reason `gmountie status` shows for a mount whose
+// session is down.
+func sessionProblem(err error) string {
+	switch status.Code(err) {
+	case codes.OK:
+		return ""
+	case codes.Unauthenticated, codes.PermissionDenied:
+		return "login refused"
+	case codes.Unavailable, codes.DeadlineExceeded:
+		return "server unreachable"
+	default:
+		return "reconnecting"
+	}
 }
 
 // walSummaryOf reads the volume's write-cache state (nil when off).
@@ -504,16 +525,16 @@ func walSummaryOf(m mount.SingleVolumeMounter, volume string) *walSummary {
 
 // runMountHeartbeat refreshes the mount record's Healthy/HeartbeatAt every
 // mountHeartbeatInterval until stop is closed. health is the daemon's
-// session-liveness probe (grpc.Client.SessionLive). Best-effort: a failed
+// session-liveness probe (grpc.Client.SessionLive) plus why it is down. Best-effort: a failed
 // write is logged and retried on the next tick — a heartbeat hiccup must never
 // affect the running mount. An immediate first beat means status reflects
 // health without waiting a full interval.
-func runMountHeartbeat(base mountState, health func() bool, wal func() *walSummary, stop <-chan struct{}) {
+func runMountHeartbeat(base mountState, health func() (bool, string), wal func() *walSummary, stop <-chan struct{}) {
 	ticker := time.NewTicker(mountHeartbeatInterval)
 	defer ticker.Stop()
 	beat := func() {
 		rec := base
-		rec.Healthy = health()
+		rec.Healthy, rec.Problem = health()
 		if wal != nil {
 			rec.WAL = wal()
 		}
@@ -552,6 +573,11 @@ func newMountCmd() *cobra.Command {
 			// TTY to prompt, and the secret was deliberately kept out of its
 			// environment (CQ-L2). No-op unless this is the daemon child.
 			applyDaemonPassword()
+
+			// Before asking for a password that could not be used.
+			if err := checkFUSE(); err != nil {
+				return err
+			}
 
 			t, err := buildMountConfig(cmd, args, f)
 			if err != nil {

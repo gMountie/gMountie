@@ -246,6 +246,21 @@ safe within the same session. On a session-id change (fresh `Create`
 after `Resume` fails), idempotent reads keep retrying; fd ops and path
 mutations stop immediately because their state is gone.
 
+Two rules keep a dead server from hanging the user's shell:
+
+- **Shared window.** The client remembers since when the server has not
+  answered (`transport/outage.go`). Interactive ops — metadata, open, read,
+  namespace changes — count their window from there, not from their own start;
+  once it has passed they try for 3 s and fail. Otherwise the lookup, open and
+  stat of one command would wait a window each.
+- **Interrupts.** An interactive op that has run for 2 s ends with `EINTR` when
+  its process is signalled, so Ctrl-C works. Earlier signals are ignored: most
+  are the Go runtime preempting its own threads.
+
+Neither applies to ops that carry the application's data (write, flush, fsync,
+release, truncate, copy): giving those up early would lose what the application
+already wrote.
+
 ### 6.3 Idempotency on the server
 
 Mutating RPCs (`Open`, `Create`, `Write`, `WriteAndFlush`,

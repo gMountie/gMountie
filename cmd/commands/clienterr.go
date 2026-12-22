@@ -22,9 +22,14 @@ func remediate(err error, addr, volume string) error {
 		return tlsRemediation(addr, cause)
 	}
 	switch status.Code(err) {
-	case codes.Unauthenticated, codes.PermissionDenied:
-		return fmt.Errorf("authentication failed connecting to %s — check the username/password "+
-			"(the server stores argon2id hashes; generate one with `gmountie genpass`): %s", addr, cause)
+	case codes.Unauthenticated:
+		return fmt.Errorf("login refused by %s — check the username and password: %s", addr, cause)
+	case codes.PermissionDenied:
+		if volume == "" {
+			return fmt.Errorf("access denied by %s: %s", addr, cause)
+		}
+		return fmt.Errorf("no access to volume %q on %s — check its name (`gmountie ls %s` lists yours), "+
+			"or ask the server's admin to add it to your user: %s", volume, addr, addr, cause)
 	case codes.NotFound:
 		return fmt.Errorf("volume %q not found on %s — run `gmountie ls %s` to list the available volumes: %s",
 			volume, addr, addr, cause)

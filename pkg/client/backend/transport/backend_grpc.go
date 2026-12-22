@@ -127,7 +127,7 @@ func (b *BackendClient) perFileConfig() grpcclient.PerFileConfig {
 
 // NewBackendClient returns a BackendClient that talks to client on volume.
 func NewBackendClient(client grpcclient.Client, volume string, opts ...BackendOption) *BackendClient {
-	b := &BackendClient{client: client, volume: volume}
+	b := &BackendClient{client: &outageClient{Client: client}, volume: volume}
 	for _, opt := range opts {
 		opt(b)
 	}

@@ -1,11 +1,13 @@
 package cache
 
 import (
+	"syscall"
 	"testing"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
+	"go.gmountie.dev/gmountie/pkg/proto"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -46,6 +48,53 @@ func (s *AttrCacheTestSuite) TestNegativeHit() {
 	s.Require().True(hit)
 	s.Assert().False(pos)
 	s.Assert().Nil(a)
+}
+
+// TestHardLinkedAttrIsShortLived: the attr of a file with several names serves
+// the stats right after a listing, and dies with any change anywhere — it may
+// have gone through another of the names.
+func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
+	linked := &backend.Attr{Mode: syscall.S_IFREG | 0o644, Nlink: 2, Size: 1}
+	put := func() { s.c.putPositiveIf("a", linked, 0, s.c.token("a")) }
+	hit := func() bool { _, ok, _ := s.c.get("a"); return ok }
+
+	put()
+	s.True(hit())
+	s.advance(linkedAttrTTL + time.Millisecond)
+	s.False(hit(), "expired")
+
+	put()
+	s.c.bumpSize("b", 10, 10, 0) // a write through the other name
+	s.False(hit(), "a write under another name")
+
+	put()
+	s.c.invalidatePrefix("dir")
+	s.False(hit(), "a subtree change")
+
+	tok := s.c.token("a")
+	s.c.invalidate("b")
+	s.c.putPositiveIf("a", linked, 0, tok)
+	s.False(hit(), "the change happened while the attr was being fetched")
+
+	put()
+	s.False(s.c.bumpSize("a", 5, 5, 0))
+	s.False(hit(), "never edited in place")
+
+	put()
+	ch := newCachedHandle(nil, "b")
+	s.c.wrote(ch)
+	s.False(hit(), "a write under another name is not flushed yet")
+	put()
+	s.False(hit(), "the server's answer is still the old size")
+	tok = s.c.token("a")
+	s.c.flushing(ch, func() proto.FsError { return proto.FsError_FS_OK })
+	s.c.putPositiveIf("a", linked, 0, tok)
+	s.False(hit(), "fetched before the flush")
+	put()
+	s.True(hit(), "all flushed")
+
+	s.c.putReply("a", linked, 0, true)
+	s.False(hit(), "a mutation's reply does not cover the other names")
 }
 
 // TestWriteDiscardsStatInFlight: a stat sampled before a local write must not

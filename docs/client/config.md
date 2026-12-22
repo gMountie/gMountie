@@ -111,7 +111,7 @@ per-attempt deadline and exponential backoff (100 ms → 1 s).
 |-------------------------|----------|----------|-------------------------------------------------------------|
 | timeout\_meta           | duration | 10s      | Deadline for a single metadata-op attempt (Lookup, GetAttr, Readdir, …). The one-time pre-session connect/resolve uses at least 30s regardless, so a cold mTLS dial on a slow link isn't bounded by this. |
 | timeout\_io             | duration | 30s      | Deadline for a single data-op attempt (Read, Write, …)      |
-| retry\_window           | duration | 60s      | Wall-clock budget for retrying one FS op through transient failures. `0` = fail-fast (single attempt, no retry). Set high for hard-mount-style behaviour. |
+| retry\_window           | duration | 60s      | Wall-clock budget for retrying one FS op through transient failures. `0` = fail-fast (single attempt, no retry). Set high for hard-mount-style behaviour. Lookups, opens, reads and namespace changes share the window during an outage, so a command on a dead server fails after about this long in total; writes and syncs always get a full window each. |
 | readahead\_chunk\_bytes | integer  | 1048576  | Size of a single readahead fetch / prefetch chunk (0 disables readahead) |
 | readahead\_threshold    | integer  | 3        | Sequential reads required before a prefetch is armed        |
 | readahead\_window       | integer  | 16       | Prefetch chunks kept in flight ahead of the cursor (range 1–64) |
@@ -209,6 +209,10 @@ Per-fd, small contiguous writes accumulate in an in-memory buffer up to
 Writes equal to or larger than the threshold bypass the buffer entirely:
 the pending buffer (if any) is flushed first, then the big write goes
 through. This preserves on-disk byte order.
+
+A buffer that nothing else flushes is sent about 2 seconds after its first
+byte, so a file that grows slowly (a log) is visible to others while it is
+still open.
 
 Coalescing returns from Write *optimistically* — FUSE's write-then-Flush
 durability model means applications that need a write observed by another
@@ -366,8 +370,8 @@ Enabled by default. The disk tier persists chunks and metadata under
 | memory\_max\_bytes      | integer  | 268435456 (256 MiB) | Byte budget for the in-memory tier across the attr+dir+data sub-caches |
 | disk\_max\_bytes        | integer  | 10737418240 (10 GiB) | Byte budget for the disk-persistent tier                    |
 | chunk\_size\_bytes      | integer  | 1048576 (1 MiB)    | Granularity of the data cache; reads chunk-align against this |
-| attr\_ttl               | duration | 5m       | TTL for positive attribute cache entries                               |
-| dir\_ttl                | duration | 5m       | TTL for directory listing cache entries                                |
+| attr\_ttl               | duration | 30s      | TTL for positive attribute cache entries; bounds how long a change made directly on the server stays unseen |
+| dir\_ttl                | duration | 30s      | TTL for directory listing cache entries (same)                         |
 | negative\_ttl           | duration | 30s      | TTL for negative attribute cache entries (ENOENT lookups)              |
 | xattr\_ttl              | duration | 5m       | TTL for cached xattr names/values (advisory; never an enforcement decision) |
 | statfs\_ttl             | duration | 10s      | TTL for cached `statfs` (free-space) results                            |
@@ -404,8 +408,8 @@ cache:
   memory_max_bytes: 268435456   # 256 MiB
   disk_max_bytes: 10737418240   # 10 GiB
   chunk_size_bytes: 1048576     # 1 MiB
-  attr_ttl: 5m
-  dir_ttl: 5m
+  attr_ttl: 30s
+  dir_ttl: 30s
   negative_ttl: 30s
 ```
 

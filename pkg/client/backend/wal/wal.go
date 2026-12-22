@@ -92,6 +92,14 @@ type Coordinator struct {
 	log     *BboltLog
 	overlay *Overlay
 
+	// names orders writes recorded by an open handle's name against deferred
+	// renames and unlinks. Drain reads the handle's live path and records under
+	// it holding the read lock; the Layer records a rename or unlink and moves
+	// or detaches the handles holding the write lock. (Layer.nsMu cannot do
+	// this: a stat, a listing or the idle flush drains other handles' buffers
+	// without it.) Innermost: nothing that may drain runs under it.
+	names sync.RWMutex
+
 	// pendingSince is when the log last went from empty to non-empty (unix
 	// nanos; 0 = nothing pending seen yet): how long writes have been waiting
 	// for the server, for `gmountie status` and the stall warning.
@@ -225,13 +233,19 @@ func NewCoordinator(mgr *delegation.Manager, log *BboltLog, overlay *Overlay, op
 // read look wire-safe while the retained deferred ops still sit in the WAL.
 func (c *Coordinator) Drain(
 	ctx context.Context,
-	path string,
+	live *backend.LivePath,
 	pendingData []byte,
 	pendingOff int64,
 	requestID string,
 	wireFlush func(ctx context.Context, data []byte, off int64, reqID string) proto.FsError,
 ) proto.FsError {
 	for {
+		if live.Detached() {
+			// Unlinked or replaced meanwhile: the name is not this file's any
+			// more. The handle's own server fd still is.
+			return wireFlush(ctx, pendingData, pendingOff, requestID)
+		}
+		path := live.Get()
 		delegated, draining := c.mgr.AdmissionState(path)
 		if !delegated && !draining {
 			// Single-snapshot both-false: no pending op for this path can
@@ -252,7 +266,13 @@ func (c *Coordinator) Drain(
 			return wireFlush(ctx, pendingData, pendingOff, requestID)
 		}
 		op := Op{Kind: OpWrite, Path: path, Offset: pendingOff, Data: pendingData}
+		c.names.RLock()
+		if live.Detached() || live.Get() != path {
+			c.names.RUnlock()
+			continue // a deferred rename or unlink got in between
+		}
 		err := c.RecordOp(op)
+		c.names.RUnlock()
 		if err == nil {
 			return proto.FsError_FS_OK
 		}

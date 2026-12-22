@@ -44,11 +44,11 @@ func (s *CacheConfigSuite) TestSubscribeEnabledDefaultTrue() {
 	s.Assert().True(c.SubscribeEnabled)
 }
 
-func (s *CacheConfigSuite) TestTTLDefaultsAreRelaxed() {
+func (s *CacheConfigSuite) TestTTLDefaults() {
 	c, err := config.NewCacheConfig(nil)
 	s.Require().NoError(err)
-	s.Assert().Equal(5*time.Minute, c.AttrTTL)
-	s.Assert().Equal(5*time.Minute, c.DirTTL)
+	s.Assert().Equal(30*time.Second, c.AttrTTL)
+	s.Assert().Equal(30*time.Second, c.DirTTL)
 	s.Assert().Equal(30*time.Second, c.NegativeTTL)
 	s.Assert().Equal(10*time.Second, c.StatFsTTL)
 }

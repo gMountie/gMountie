@@ -31,6 +31,7 @@ const (
 type SessionHandshake struct {
 	client    proto.SessionServiceClient
 	sessionID string
+	problem   error // last recovery failure; guarded by mu
 	bootEpoch string
 	running   atomic.Bool
 	// healthy is true exactly while a keepalive stream is currently open
@@ -109,6 +110,23 @@ func (h *SessionHandshake) isRunning() bool {
 // point it goes false for the duration of recovery) or Close is called.
 func (h *SessionHandshake) IsHealthy() bool {
 	return h.healthy.Load()
+}
+
+// Problem is why the session is down: the error of the last recovery attempt,
+// nil while the session is healthy.
+func (h *SessionHandshake) Problem() error {
+	if h.healthy.Load() {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.problem
+}
+
+func (h *SessionHandshake) setProblem(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.problem = err
 }
 
 func (h *SessionHandshake) setSessionID(id string) {
@@ -220,6 +238,7 @@ func (h *SessionHandshake) recover() (proto.SessionService_KeepaliveClient, erro
 		}
 
 		stream, err := h.tryReattach()
+		h.setProblem(err)
 		if err == nil {
 			return stream, nil
 		}

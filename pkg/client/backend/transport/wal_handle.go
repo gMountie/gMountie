@@ -35,6 +35,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/proto"
@@ -52,9 +53,9 @@ import (
 // appends an Op to BboltLog before forwarding to the same leaf primitive.
 //
 // Contract:
-//   - path is the file path the handle was opened against (h.leaf.path). The
-//     WAL coordinator uses it for the IsDelegated oracle and the Op.Path field.
-//     The wire-default implementation ignores it.
+//   - path is the handle's LIVE path: a rename or unlink may move or detach it
+//     while Drain runs, so an implementation that records by name must read it
+//     when it records. The wire-default implementation ignores it.
 //   - pendingData/pendingOff are the snapshot from the coalescer; both are
 //     zero/nil when the coalescer was empty (pure Flush with no buffered bytes).
 //   - requestID is allocated once by walHandle before any retry so the server's
@@ -65,7 +66,7 @@ import (
 type WriteDrain interface {
 	Drain(
 		ctx context.Context,
-		path string,
+		path *backend.LivePath,
 		pendingData []byte,
 		pendingOff int64,
 		requestID string,
@@ -80,7 +81,7 @@ type writeDrainToWire struct{}
 
 func (writeDrainToWire) Drain(
 	ctx context.Context,
-	_ string, // path — ignored by the wire drain; used by wal.Coordinator
+	_ *backend.LivePath, // path — ignored by the wire drain; used by wal.Coordinator
 	pendingData []byte,
 	pendingOff int64,
 	requestID string,
@@ -119,7 +120,16 @@ type walHandle struct {
 	// race this handle's own big write and reorder overlapping bytes on the
 	// server.
 	sendMu sync.Mutex
+
+	// idleTimer flushes buffered bytes that nothing else has pushed out, so a
+	// slowly growing file (a log) is visible to others, and safe from a crash
+	// of this client, within idleFlushAfter. Guarded by sendMu.
+	idleTimer *time.Timer
 }
+
+// idleFlushAfter is how long acknowledged bytes may sit in a coalescer. A var
+// so tests can shorten it.
+var idleFlushAfter = 2 * time.Second
 
 // compile-time check: walHandle must satisfy backend.FileHandle.
 var _ backend.FileHandle = (*walHandle)(nil)
@@ -232,7 +242,24 @@ func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
 			return 0, st
 		}
 	}
+	wh.armIdleFlush()
 	return uint32(len(data)), proto.FsError_FS_OK
+}
+
+// armIdleFlush schedules a flush of the buffered bytes unless one is already
+// scheduled. The caller holds sendMu.
+func (wh *walHandle) armIdleFlush() {
+	if wh.idleTimer != nil || !wh.coalescer.HasPending() {
+		return
+	}
+	wh.idleTimer = time.AfterFunc(idleFlushAfter, func() {
+		wh.sendMu.Lock()
+		wh.idleTimer = nil
+		wh.sendMu.Unlock()
+		// Like any drain on behalf of others: a failure is kept for the
+		// application's next flush, fsync or close.
+		wh.b.drainWriters(context.Background(), []*walHandle{wh})
+	})
 }
 
 // send streams data@off to the server. A write straight to the wire must not
@@ -315,7 +342,7 @@ func (wh *walHandle) flush(ctx context.Context) proto.FsError {
 		// server fd — the file it actually has open (#279).
 		st = leafFlush(ctx, pendingData, pendingOff, requestID)
 	} else {
-		st = wh.drain.Drain(ctx, wh.leaf.path.Get(), pendingData, pendingOff, requestID, leafFlush)
+		st = wh.drain.Drain(ctx, wh.leaf.path, pendingData, pendingOff, requestID, leafFlush)
 	}
 	if st == proto.FsError_FS_OK {
 		wh.markClean(covered)
@@ -367,6 +394,12 @@ func (wh *walHandle) fsyncPrep() (uint64, proto.FsError) {
 //
 //	takeWriteErr → log sticky error → drainCoalescer → log drain error
 func (wh *walHandle) release() {
+	wh.sendMu.Lock()
+	if wh.idleTimer != nil {
+		wh.idleTimer.Stop()
+		wh.idleTimer = nil
+	}
+	wh.sendMu.Unlock()
 	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
 		log.Log.Error("sticky write-back error on Release: acked bytes were lost in an earlier coalesced flush",
 			zap.String("path", wh.leaf.path.Get()), zap.Stringer("status", st))
