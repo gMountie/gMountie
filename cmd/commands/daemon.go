@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -53,17 +54,37 @@ type daemonizer interface {
 }
 
 // buildDaemonChildArgs returns args for the child with any --daemon / --daemon=...
-// flag removed (so the child runs in the foreground).
+// flag removed (so the child runs in the foreground), and without --password:
+// any user can read a process's arguments, and this one lives as long as the
+// mount. The child gets the password over the password pipe.
 func buildDaemonChildArgs(args []string) []string {
 	out := make([]string, 0, len(args))
-	for _, a := range args {
-		if a == "--daemon" || strings.HasPrefix(a, "--daemon=") {
-			continue
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(out, args[i:]...)
 		}
-		out = append(out, a)
+		switch short := shortPassword.FindStringSubmatch(a); {
+		case a == "--daemon", strings.HasPrefix(a, "--daemon="), strings.HasPrefix(a, "--password="):
+		case a == "--password":
+			i++ // its value
+		case short != nil:
+			if short[1] != "" { // -vp: keep the -v
+				out = append(out, "-"+short[1])
+			}
+			if short[2] == "" {
+				i++ // the value is the next argument
+			}
+		default:
+			out = append(out, a)
+		}
 	}
 	return out
 }
+
+// shortPassword matches -p, -pVALUE and -vp, -v being the only other shorthand
+// that takes no value.
+var shortPassword = regexp.MustCompile(`^-(v*)p(.*)$`)
 
 // daemonize runs the parent side: spawn the child, wait until it signals the
 // mount is ready, then return (the caller exits 0). Errors if the child dies
@@ -91,26 +112,16 @@ func readDaemonPassword(f *os.File) string {
 	return string(b)
 }
 
+// daemonPassword is the password the parent already resolved. It wins over every
+// other source, so the child does not run auth.password_command again.
+var daemonPassword string
+
 // applyDaemonPassword, in the detached child only, reads the secret the parent
-// handed over passwordFD and exposes it to resolveAuth via GMOUNTIE_AUTH_PASSWORD.
-//
-// Setting it with os.Setenv in the CHILD is safe w.r.t. the leak this fixes:
-// /proc/<pid>/environ is the kernel's snapshot of the execve env block and is
-// NOT rewritten by a post-start os.Setenv — os.Getenv sees it, but it never
-// appears in /proc/environ. The secret therefore reaches resolvePassword
-// without the long-lived /proc exposure the env hand-off caused (CQ-L2).
-//
-// Caveat: a later auth.password_command subprocess (sh -c) would inherit this
-// env var — but password_command, when set, is resolved BEFORE the env is read,
-// so it never reaches that branch in practice. Accepted; left out of band of
-// this fix.
+// handed over passwordFD for resolveAuth. It stays in this process: neither
+// /proc/<pid>/environ nor a subprocess ever sees it (CQ-L2).
 func applyDaemonPassword() {
-	if !isDaemonChild() {
-		return
-	}
-	f := os.NewFile(passwordFD, "password-pipe")
-	if pw := readDaemonPassword(f); pw != "" {
-		_ = os.Setenv(passwordEnvVar, pw)
+	if isDaemonChild() {
+		daemonPassword = readDaemonPassword(os.NewFile(passwordFD, "password-pipe"))
 	}
 }
 

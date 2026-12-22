@@ -95,6 +95,7 @@ import (
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/delegation"
+	"go.gmountie.dev/gmountie/pkg/common/fsconv"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
@@ -1219,8 +1220,9 @@ func (l *Layer) Symlink(ctx context.Context, target, linkPath string) (*backend.
 // SetXAttr records a pending xattr set for delegated paths. Falls back to
 // inner when the path is not write-delegated.
 func (l *Layer) SetXAttr(ctx context.Context, path, attr string, data []byte, flags uint32) proto.FsError {
-	if flags != 0 || l.multiLinked(ctx, path) {
-		// XATTR_CREATE / XATTR_REPLACE depend on whether the name exists on
+	if flags != 0 || !fsconv.XattrWritable(attr) || l.multiLinked(ctx, path) {
+		// The server refuses names that are not writable; ask it now instead of
+		// failing a batch of deferred writes later. XATTR_CREATE / XATTR_REPLACE depend on whether the name exists on
 		// the server: never defer them (#266) — settle, then let the server
 		// answer EEXIST / ENODATA. Hard-linked files: see multiLinked.
 		if st := l.settle(ctx, path); st != proto.FsError_FS_OK {
@@ -1243,7 +1245,7 @@ func (l *Layer) SetXAttr(ctx context.Context, path, attr string, data []byte, fl
 // RemoveXAttr records a pending xattr removal for delegated paths. Falls back
 // to inner when the path is not write-delegated.
 func (l *Layer) RemoveXAttr(ctx context.Context, path, attr string) proto.FsError {
-	if l.multiLinked(ctx, path) {
+	if !fsconv.XattrWritable(attr) || l.multiLinked(ctx, path) {
 		if st := l.settle(ctx, path); st != proto.FsError_FS_OK {
 			return st
 		}

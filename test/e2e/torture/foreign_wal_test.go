@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
+	clientmount "go.gmountie.dev/gmountie/pkg/client/mount"
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 )
@@ -39,6 +40,7 @@ func (s *TortureSuite) TestPendingWALNotReplayedIntoAnotherServer() {
 	e := &env{ctx: a, first: mount{name: "A", root: va.GetMountPath()}}
 	dir := s.deferredDir(e)
 	s.Require().NoError(os.WriteFile(filepath.Join(dir, "pending-for-A"), []byte("A"), 0o644))
+	rootA := clientmount.CacheRoot(cachePath, a.GetClient().GetEndpoint(), "shared")
 	a.KillServer() // A is gone: the pending writes can't flush
 	_ = a.UnmountVolume(va)
 	_, err := os.Stat(filepath.Join(srcA, filepath.Base(dir), "pending-for-A"))
@@ -47,6 +49,10 @@ func (s *TortureSuite) TestPendingWALNotReplayedIntoAnotherServer() {
 	b, srcB := s.startWALServer(cachePath)
 	defer func() { _ = b.Close() }()
 	vb := b.GetVolumes()[0]
+	// The cache is kept per address; B now answers where A used to.
+	rootB := clientmount.CacheRoot(cachePath, b.GetClient().GetEndpoint(), "shared")
+	s.Require().NoError(os.MkdirAll(filepath.Dir(rootB), 0o700))
+	s.Require().NoError(os.Rename(rootA, rootB))
 	s.Require().NoError(b.MountVolumeErr(vb))
 	s.Require().NoError(os.WriteFile(filepath.Join(vb.GetMountPath(), "new-on-B"), []byte("B"), 0o644))
 	s.Require().NoError(b.UnmountVolume(vb))

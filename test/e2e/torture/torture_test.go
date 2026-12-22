@@ -16,6 +16,7 @@ import (
 
 	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
 	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
+	clientmount "go.gmountie.dev/gmountie/pkg/client/mount"
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 
@@ -75,6 +76,11 @@ type env struct {
 	// applies counts Apply streams the server accepted — evidence that
 	// deferred (write-cached) ops were actually flushed through the WAL.
 	applies atomic.Int64
+}
+
+// cacheRoot is where the first mount keeps its cache and write log.
+func (e *env) cacheRoot() string {
+	return clientmount.CacheRoot(e.cachePath, e.ctx.GetClient().GetEndpoint(), e.volume)
 }
 
 func (s *TortureSuite) newEnv(policy string, extra ...utils.TestOptions) *env {
@@ -401,7 +407,7 @@ func (s *TortureSuite) TestRestartContenderNotClobbered() {
 
 	// A's fenced write is not applied — but not thrown away either: it is in
 	// A's quarantine, data included, for `gmountie wal status`.
-	entries, err := wal.ReadQuarantine(filepath.Join(e.cachePath, e.volume, wal.QuarantineFile))
+	entries, err := wal.ReadQuarantine(filepath.Join(e.cacheRoot(), wal.QuarantineFile))
 	r.NoError(err)
 	var kept string
 	for _, q := range entries {
@@ -500,7 +506,7 @@ func (s *TortureSuite) TestRefusedWriteIsQuarantined() {
 		return err == nil
 	}, 10*time.Second, 100*time.Millisecond, "the unrelated queued mkdir must still land")
 
-	qfile := filepath.Join(e.cachePath, e.volume, wal.QuarantineFile)
+	qfile := filepath.Join(e.cacheRoot(), wal.QuarantineFile)
 	r.Eventually(func() bool {
 		flush() // keep driving flushes until the refusal is handled
 		entries, err := wal.ReadQuarantine(qfile)

@@ -515,22 +515,23 @@ func (s *VolumeServiceImpl) resolveIdentity(ctx context.Context, volume string, 
 }
 
 // passthroughIdentity derives the identity directly from the wire caller,
-// applying root_squash (default on) so an incoming uid 0 maps to AnonUid unless
-// no_root_squash is configured.
+// applying root_squash (default on): an incoming uid 0 or gid 0 maps to AnonUid
+// unless it is turned off, as in NFS.
 func passthroughIdentity(m config.MappingConfig, caller *Caller) Identity {
 	var uid, gid uint32
 	if caller != nil {
 		uid, gid = caller.Uid, caller.Gid
 	}
-	squashRoot := m.RootSquash == nil || *m.RootSquash // default true
-	if squashRoot && uid == 0 {
+	if m.RootSquash == nil || *m.RootSquash {
 		anon := m.AnonUid
 		if anon == 0 {
 			// Never squash root TO root. The server runs as root, so its own
 			// uid (0) is not a safe anon; fall back to nobody, matching NFS.
 			anon = defaultAnonUid
 		}
-		uid = anon
+		if uid == 0 {
+			uid = anon
+		}
 		if gid == 0 {
 			gid = anon
 		}

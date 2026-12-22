@@ -5,6 +5,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -169,4 +170,21 @@ func (s *DaemonSuite) TestRotateIfLarge() {
 	s.Require().NoError(err)
 	_, err = os.Stat(p)
 	s.True(os.IsNotExist(err))
+}
+
+// TestChildArgsNeverCarryThePassword: arguments are readable by every user on
+// the machine for as long as the mount lives.
+func (s *DaemonSuite) TestChildArgsNeverCarryThePassword() {
+	for _, given := range [][]string{
+		{"-p", "s3cret"}, {"-ps3cret"}, {"-p=s3cret"}, {"--password", "s3cret"}, {"--password=s3cret"}, {"-vp", "s3cret"},
+	} {
+		args := append(append([]string{"mount", "a@h/v"}, given...), "/mnt", "--profile", "prod")
+		child := buildDaemonChildArgs(args)
+		s.NotContains(strings.Join(child, " "), "s3cret", "%v", given)
+		want := []string{"mount", "a@h/v", "/mnt", "--profile", "prod"}
+		if given[0] == "-vp" {
+			want = []string{"mount", "a@h/v", "-v", "/mnt", "--profile", "prod"}
+		}
+		s.Equal(want, child, "%v", given)
+	}
 }

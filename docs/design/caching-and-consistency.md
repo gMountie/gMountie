@@ -532,7 +532,7 @@ The persistence layer lives in `pkg/client/backend/cache/persist/`. Each volume 
 its own directory under `cache.path`:
 
 ```
-<cache.path>/
+<cache.path>/<server>/          e.g. files.example.com_9449
 └── <volume-name>/
     ├── LOCK              advisory flock; single-process ownership
     ├── meta.db           bbolt database (NoSync)
@@ -542,7 +542,8 @@ its own directory under `cache.path`:
         └── ...
 ```
 
-Directories are per-volume rather than per-cache-root because:
+The server's address is part of the path because two servers may both have a
+volume with the same name. Directories are per-volume because:
 
 - Wiping one volume's cache (e.g. after a stale-data incident) is a simple
   directory removal.
@@ -621,7 +622,7 @@ No migration code. Release notes document the wipe when the version bumps.
 ### 6.5 LOCK file and single-process ownership
 
 `persist.Open` acquires an exclusive non-blocking `flock(LOCK_EX | LOCK_NB)`
-on `<cache.path>/<volume>/LOCK`. The lock is held until `persist.Close()` or
+on `<cache.path>/<server>/<volume>/LOCK`. The lock is held until `persist.Close()` or
 process exit (the kernel releases `flock` locks on fd close).
 
 On `EWOULDBLOCK`, `Open` retries on a 100 ms poll interval for up to
@@ -776,7 +777,7 @@ All keys are under the `cache` prefix. Env vars use `GMOUNTIE_CACHE_*`.
 |---|---|---|
 | `cache.enabled` | `true` | Insert the cache decorator at mount time. `false` disables the cache entirely. |
 | `cache.subscribe_enabled` | `true` | Open a Subscribe stream for push invalidation. `false` = TTL-only mode (trust-all; data chunks still version-checked). |
-| `cache.path` | `$XDG_CACHE_HOME/gmountie` | Base directory for per-volume cache dirs. Each volume gets a subdirectory. |
+| `cache.path` | `$XDG_CACHE_HOME/gmountie` | Base directory for the caches. Each server and volume gets its own subdirectory. |
 | `cache.memory_max_bytes` | `268435456` (256 MiB) | In-memory tier byte cap across all sub-caches. `0` = unbounded. |
 | `cache.disk_max_bytes` | `10737418240` (10 GiB) | On-disk `chunks/` byte cap. `0` = unbounded. |
 | `cache.chunk_size_bytes` | `1048576` (1 MiB) | Data cache chunk granularity. Range: `[4096, 16777216]`. |
@@ -853,7 +854,7 @@ All keys are under the `cache` prefix. Env vars use `GMOUNTIE_CACHE_*`.
 
 - **`format_version`** — a uvarint stored in `meta.db`'s `meta` bucket. Mismatch between the running code's compiled constant and the stored value triggers a full cache wipe (meta.db + chunks/) and reinitialisation at the current version.
 
-- **LOCK file** — `<cache.path>/<volume>/LOCK`. An `flock(LOCK_EX | LOCK_NB)` on this file enforces single-process ownership of the per-volume cache directory. Released on `persist.Close()` or process exit.
+- **LOCK file** — `<cache.path>/<server>/<volume>/LOCK`. An `flock(LOCK_EX | LOCK_NB)` on this file enforces single-process ownership of the per-volume cache directory. Released on `persist.Close()` or process exit.
 
 - **NoSync** — a bbolt database option that skips the per-commit `fdatasync`. meta.db is opened NoSync unconditionally; a periodic 1 s background sync and a final sync at Close bound the loss window. Real invalidation transactions perform an immediate `db.Sync()` as a safety measure (see §8.3).
 

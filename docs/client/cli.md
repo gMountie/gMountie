@@ -59,10 +59,10 @@ The address may also be an IPv6 literal in brackets (`admin@[2001:db8::1]:9449/s
 The password is never required on the command line. Resolution order (first non-empty wins):
 
 1. `--password` flag
-2. `auth.password_command` in the config/profile (stdout of a command run via `sh -c`)
-3. `auth.password_file` in the config/profile (a 0600 file), or `$GMOUNTIE_AUTH_PASSWORD_FILE`
-4. `auth.password` inline in the config/profile
-5. `$GMOUNTIE_AUTH_PASSWORD` environment variable
+2. `$GMOUNTIE_AUTH_PASSWORD` environment variable
+3. `auth.password_command` in the config/profile (stdout of a command run via `sh -c`)
+4. `auth.password_file` in the config/profile (a 0600 file), or `$GMOUNTIE_AUTH_PASSWORD_FILE`
+5. `auth.password` inline in the config/profile
 6. Interactive no-echo prompt on the terminal
 
 ### `--raw-ids`
@@ -137,7 +137,7 @@ someone else in the meantime — or another client took the volume over while
 this one was away (asleep or offline for longer than the server's
 `reclaim_wait`), the writes are **not discarded**: they (and, for a refusal,
 the queued writes on the same paths) are quarantined, with their data, in
-`<cache.path>/<volume>/wal-quarantine.jsonl`, and those paths are written
+`<cache.path>/<server>/<volume>/wal-quarantine.jsonl`, and those paths are written
 synchronously from then on (so further errors reach the application). The
 other queued writes still flush.
 

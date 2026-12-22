@@ -1,6 +1,7 @@
 package io
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -106,7 +107,7 @@ func (s *RawFdFileSuite) TestRecordLocksAreOFD() {
 	s.Equal(uint32(syscall.F_WRLCK), out.Typ, "another description sees the lock")
 	s.Equal(syscall.EAGAIN, b.SetLk(1, wr, 0))
 
-	s.Equal(fuse.OK, a.SetLkw(1, &fuse.FileLock{Start: 0, End: 9, Typ: syscall.F_UNLCK}, 0))
+	s.Equal(fuse.OK, a.SetLkw(s.T().Context(), 1, &fuse.FileLock{Start: 0, End: 9, Typ: syscall.F_UNLCK}, 0))
 	s.Equal(fuse.OK, b.SetLk(1, wr, 0), "unlocked: the other description can lock")
 }
 
@@ -157,4 +158,30 @@ func (s *RawFdFileSuite) TestOpsAfterReleaseAreEBADF() {
 	s.Equal(syscall.EBADF, fileSet(r, &vfs.SetAttrIn{Valid: fuse.FATTR_SIZE, Size: 0}))
 	s.Equal(syscall.EBADF, r.Fsync(0))
 	s.Equal(syscall.EBADF, r.Flush())
+}
+
+// TestBlockedLockWaitEndsWithItsContext: a client that gave up must not leave a
+// waiter behind on the server, and a waiter must get the lock once it is free.
+func (s *RawFdFileSuite) TestBlockedLockWaitEndsWithItsContext() {
+	for _, flags := range []uint32{0, fuse.FUSE_LK_FLOCK} {
+		a, b := s.open(), s.open()
+		wr := &fuse.FileLock{Start: 0, End: 9, Typ: syscall.F_WRLCK}
+		s.Equal(fuse.OK, a.SetLk(1, wr, flags))
+
+		ctx, cancel := context.WithCancel(s.T().Context())
+		waited := make(chan syscall.Errno, 1)
+		go func() { waited <- b.SetLkw(ctx, 2, wr, flags) }()
+		cancel()
+		select {
+		case st := <-waited:
+			s.Equal(syscall.EINTR, st)
+		case <-time.After(5 * time.Second):
+			s.FailNow("the wait outlived its context")
+		}
+
+		go func() { waited <- b.SetLkw(s.T().Context(), 2, wr, flags) }()
+		time.Sleep(5 * time.Millisecond)
+		s.Equal(fuse.OK, a.SetLk(1, &fuse.FileLock{Start: 0, End: 9, Typ: syscall.F_UNLCK}, flags))
+		s.Equal(fuse.OK, <-waited)
+	}
 }

@@ -81,7 +81,7 @@ func (s *TortureSuite) TestWALConcurrentChurnConverges() {
 	srv, err := listing(filepath.Join(e.src, "c"))
 	s.Require().NoError(err)
 	s.Equal(view, srv, "server after flush must equal what the mount showed")
-	q, err := wal.ReadQuarantine(filepath.Join(e.cachePath, e.volume, wal.QuarantineFile))
+	q, err := wal.ReadQuarantine(filepath.Join(e.cacheRoot(), wal.QuarantineFile))
 	s.Require().NoError(err)
 	s.Empty(q, "the server refused deferred ops: they were recorded against the wrong names")
 }

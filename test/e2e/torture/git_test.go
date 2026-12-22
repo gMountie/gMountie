@@ -1,6 +1,9 @@
 package torture
 
 import (
+	"bufio"
+	"context"
+	"io"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
 	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
+	"go.gmountie.dev/gmountie/test/e2e/utils"
 )
 
 // TestGitWorkloadWAL runs git on a write-caching mount: clone, commits, gc
@@ -29,11 +33,10 @@ func (s *TortureSuite) TestGitWorkloadWAL() {
 	home := s.T().TempDir()
 	git := func(dir string, args ...string) string {
 		s.T().Helper()
-		cmd := osexec.Command("git", append([]string{
+		cmd := utils.CommandIn(context.Background(), dir, "git", append([]string{
 			"-c", "user.name=t", "-c", "user.email=t@t",
 			"-c", "gc.auto=0", "-c", "gc.autoDetach=false", "-c", "core.symlinks=true",
 		}, args...)...)
-		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "HOME="+home, "GIT_CONFIG_NOSYSTEM=1")
 		out, err := cmd.CombinedOutput()
 		s.Require().NoError(err, "git %s in %s: %s", strings.Join(args, " "), dir, out)
@@ -79,7 +82,7 @@ func (s *TortureSuite) TestGitWorkloadWAL() {
 	// with the same history, and nothing may have been quarantined.
 	s.Require().NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
 	s.Positive(e.applies.Load(), "the writes went through the write cache")
-	entries, err := wal.ReadQuarantine(filepath.Join(e.cachePath, e.volume, wal.QuarantineFile))
+	entries, err := wal.ReadQuarantine(filepath.Join(e.cacheRoot(), wal.QuarantineFile))
 	s.Require().NoError(err)
 	s.Empty(entries, "no write may be quarantined")
 
@@ -103,13 +106,17 @@ func (s *TortureSuite) TestCwdSurvivesFlushWAL() {
 	dir := s.deferredDir(e)
 
 	// The child sits in dir across the flush, then asks for its cwd.
-	child := osexec.Command("sh", "-c", "read _; pwd -P")
-	child.Dir = dir
+	child := utils.CommandIn(context.Background(), dir, "sh", "-c", "echo ready; read _; pwd -P")
 	stdin, err := child.StdinPipe()
 	s.Require().NoError(err)
-	var out strings.Builder
-	child.Stdout, child.Stderr = &out, &out
+	stdout, err := child.StdoutPipe()
+	s.Require().NoError(err)
+	var stderr strings.Builder
+	child.Stderr = &stderr
 	s.Require().NoError(child.Start())
+	out := bufio.NewReader(stdout)
+	_, err = out.ReadString('\n') // "ready": it is in dir now
+	s.Require().NoError(err)
 
 	// fsync on a write-cached file flushes the whole log, dir included.
 	f, err := os.Create(filepath.Join(dir, "f"))
@@ -123,8 +130,10 @@ func (s *TortureSuite) TestCwdSurvivesFlushWAL() {
 	s.Require().NoError(err)
 
 	s.Require().NoError(stdin.Close())
-	s.Require().NoError(child.Wait(), "pwd: %s", out.String())
-	s.Equal(dir, strings.TrimSpace(out.String()))
+	cwd, err := io.ReadAll(out)
+	s.Require().NoError(err)
+	s.Require().NoError(child.Wait(), "pwd: %s", stderr.String())
+	s.Equal(dir, strings.TrimSpace(string(cwd)))
 }
 
 // deferredDir returns a new directory created under write caching, i.e. a

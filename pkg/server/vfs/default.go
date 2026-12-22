@@ -87,11 +87,13 @@ func (DefaultFile) Write([]byte, int64) (uint32, syscall.Errno)         { return
 func (DefaultFile) GetLk(uint64, *fuse.FileLock, uint32, *fuse.FileLock) syscall.Errno {
 	return syscall.ENOSYS
 }
-func (DefaultFile) SetLk(uint64, *fuse.FileLock, uint32) syscall.Errno  { return syscall.ENOSYS }
-func (DefaultFile) SetLkw(uint64, *fuse.FileLock, uint32) syscall.Errno { return syscall.ENOSYS }
-func (DefaultFile) Flush() syscall.Errno                                { return syscall.ENOSYS }
-func (DefaultFile) Release()                                            {}
-func (DefaultFile) Fsync(int) syscall.Errno                             { return syscall.ENOSYS }
-func (DefaultFile) GetAttr(*fuse.Attr) syscall.Errno                    { return syscall.ENOSYS }
-func (DefaultFile) SetAttr(*SetAttrIn) (bool, syscall.Errno)            { return false, syscall.ENOSYS }
-func (DefaultFile) Allocate(uint64, uint64, uint32) syscall.Errno       { return syscall.ENOSYS }
+func (DefaultFile) SetLk(uint64, *fuse.FileLock, uint32) syscall.Errno { return syscall.ENOSYS }
+func (DefaultFile) SetLkw(context.Context, uint64, *fuse.FileLock, uint32) syscall.Errno {
+	return syscall.ENOSYS
+}
+func (DefaultFile) Flush() syscall.Errno                          { return syscall.ENOSYS }
+func (DefaultFile) Release()                                      {}
+func (DefaultFile) Fsync(int) syscall.Errno                       { return syscall.ENOSYS }
+func (DefaultFile) GetAttr(*fuse.Attr) syscall.Errno              { return syscall.ENOSYS }
+func (DefaultFile) SetAttr(*SetAttrIn) (bool, syscall.Errno)      { return false, syscall.ENOSYS }
+func (DefaultFile) Allocate(uint64, uint64, uint32) syscall.Errno { return syscall.ENOSYS }

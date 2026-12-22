@@ -5,6 +5,7 @@
 package vfs
 
 import (
+	"context"
 	"syscall"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
@@ -551,16 +552,16 @@ func (_c *MockFile_SetLk_Call) RunAndReturn(run func(owner uint64, lk *fuse.File
 }
 
 // SetLkw provides a mock function for the type MockFile
-func (_mock *MockFile) SetLkw(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
-	ret := _mock.Called(owner, lk, flags)
+func (_mock *MockFile) SetLkw(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
+	ret := _mock.Called(ctx, owner, lk, flags)
 
 	if len(ret) == 0 {
 		panic("no return value specified for SetLkw")
 	}
 
 	var r0 syscall.Errno
-	if returnFunc, ok := ret.Get(0).(func(uint64, *fuse.FileLock, uint32) syscall.Errno); ok {
-		r0 = returnFunc(owner, lk, flags)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint64, *fuse.FileLock, uint32) syscall.Errno); ok {
+		r0 = returnFunc(ctx, owner, lk, flags)
 	} else {
 		r0 = ret.Get(0).(syscall.Errno)
 	}
@@ -573,31 +574,37 @@ type MockFile_SetLkw_Call struct {
 }
 
 // SetLkw is a helper method to define mock.On call
+//   - ctx context.Context
 //   - owner uint64
 //   - lk *fuse.FileLock
 //   - flags uint32
-func (_e *MockFile_Expecter) SetLkw(owner any, lk any, flags any) *MockFile_SetLkw_Call {
-	return &MockFile_SetLkw_Call{Call: _e.mock.On("SetLkw", owner, lk, flags)}
+func (_e *MockFile_Expecter) SetLkw(ctx any, owner any, lk any, flags any) *MockFile_SetLkw_Call {
+	return &MockFile_SetLkw_Call{Call: _e.mock.On("SetLkw", ctx, owner, lk, flags)}
 }
 
-func (_c *MockFile_SetLkw_Call) Run(run func(owner uint64, lk *fuse.FileLock, flags uint32)) *MockFile_SetLkw_Call {
+func (_c *MockFile_SetLkw_Call) Run(run func(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32)) *MockFile_SetLkw_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 uint64
+		var arg0 context.Context
 		if args[0] != nil {
-			arg0 = args[0].(uint64)
+			arg0 = args[0].(context.Context)
 		}
-		var arg1 *fuse.FileLock
+		var arg1 uint64
 		if args[1] != nil {
-			arg1 = args[1].(*fuse.FileLock)
+			arg1 = args[1].(uint64)
 		}
-		var arg2 uint32
+		var arg2 *fuse.FileLock
 		if args[2] != nil {
-			arg2 = args[2].(uint32)
+			arg2 = args[2].(*fuse.FileLock)
+		}
+		var arg3 uint32
+		if args[3] != nil {
+			arg3 = args[3].(uint32)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
 		)
 	})
 	return _c
@@ -608,7 +615,7 @@ func (_c *MockFile_SetLkw_Call) Return(errno syscall.Errno) *MockFile_SetLkw_Cal
 	return _c
 }
 
-func (_c *MockFile_SetLkw_Call) RunAndReturn(run func(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno) *MockFile_SetLkw_Call {
+func (_c *MockFile_SetLkw_Call) RunAndReturn(run func(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno) *MockFile_SetLkw_Call {
 	_c.Call.Return(run)
 	return _c
 }

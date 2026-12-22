@@ -1140,3 +1140,20 @@ func (s *ApplySuite) TestApply_GenGrantedMidStreamApplies() {
 	_, err := os.Stat(filepath.Join(s.dir, "b/x"))
 	s.NoError(err, "an op under a grant issued mid-stream must apply")
 }
+
+// TestApply_RefusesPrivilegedXattrs: the write-cache path enforces the same
+// rule as SetXAttr/RemoveXAttr; a client could otherwise plant file capabilities.
+func (s *ApplySuite) TestApply_RefusesPrivilegedXattrs() {
+	s.bindVolume("vol")
+	for i, op := range []*proto.WalOp{
+		{Op: &proto.WalOp_SetXattr{SetXattr: &proto.SetXAttrRequest{Volume: "vol", Path: "f", Attribute: "security.capability", Data: []byte("x")}}},
+		{Op: &proto.WalOp_RemoveXattr{RemoveXattr: &proto.RemoveXAttrRequest{Volume: "vol", Path: "f", Attribute: "trusted.overlay"}}},
+	} {
+		op.Seq = uint64(i + 1)
+		stream := newStubApplyStream(s.ctxWithSession(), op)
+		s.Require().NoError(s.server.Apply(stream))
+		s.Require().NotNil(stream.acked)
+		s.Equal(op.Seq, stream.acked.FailedSeq)
+		s.Equal(proto.FsError_FS_EPERM, stream.acked.Fserr)
+	}
+}

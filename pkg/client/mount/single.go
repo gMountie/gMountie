@@ -18,6 +18,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
@@ -163,6 +164,11 @@ func (l *lazyInvalidator) set(t delegation.CacheInvalidator) {
 
 // Mount mounts a volume
 func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
+	// The name may come from the server, and it becomes part of a local path.
+	if err := commonconfig.ValidateVolumeName(volume); err != nil {
+		return err
+	}
+	cacheRoot := CacheRoot(m.cache.Path, m.client.GetEndpoint(), volume)
 	// Check if the volume is already mounted
 	if m.IsVolumeMounted(volume) {
 		return errors.Errorf("volume %s is already mounted", volume)
@@ -219,7 +225,7 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 			// ── WAL construction ────────────────────────────────────────────────
 			// The WAL log lives under the same per-volume root as the cache so
 			// it is co-located with the cache's meta.db and chunks/.
-			walRoot := filepath.Join(m.cache.Path, volume)
+			walRoot := cacheRoot
 			// persist.Open (below) calls os.MkdirAll on this root, but the WAL
 			// bolt.Open runs first — create the directory proactively so it
 			// doesn't fail with ENOENT on the first mount of a new volume.
@@ -320,7 +326,7 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 		// this PR. We type-assert inside the closure (the only place the concrete
 		// value exists) and wire it into the forward-ref adapter immediately, so
 		// OnRecall can always reach the real invalidator.
-		root := filepath.Join(m.cache.Path, volume)
+		root := cacheRoot
 		var gcMetrics persist.GCMetrics
 		if cm := m.client.Metrics(); cm != nil {
 			gcMetrics = persistGCMetrics{cm}

@@ -156,7 +156,7 @@ func applyMountSpec(v *viper.Viper, spec mountSpec) string {
 // config-file map, so setting only auth.password would otherwise drop a config
 // file's auth.username. Non-basic auth leaves the config sub-tree untouched.
 //
-// Password precedence: --password flag > config file / spec > $GMOUNTIE_AUTH_PASSWORD > prompt.
+// Password precedence: --password flag > $GMOUNTIE_AUTH_PASSWORD > config file > prompt.
 func resolveAuth(cmd *cobra.Command, v *viper.Viper, f *authFlags) error {
 	authTypeVal := v.GetString("auth.type")
 	if authTypeVal == "" || cmd.Flags().Changed("auth-type") {
@@ -175,7 +175,9 @@ func resolveAuth(cmd *cobra.Command, v *viper.Viper, f *authFlags) error {
 	}
 
 	var pw string
-	if cmd.Flags().Changed("password") {
+	if daemonPassword != "" {
+		pw = daemonPassword
+	} else if cmd.Flags().Changed("password") {
 		pw = f.password
 	} else if env := os.Getenv(passwordEnvVar); env != "" {
 		pw = env // like every other GMOUNTIE_* variable, over the file
@@ -540,8 +542,8 @@ func newMountCmd() *cobra.Command {
 		Long: "Mount a gMountie volume at the given mountpoint.\n\n" +
 			"Shorthand:  gmountie mount admin@host:9449/shared /mnt/shared\n" +
 			"Or flags:   gmountie mount /mnt/shared -s host:9449 -n shared -u admin\n\n" +
-			"The password is taken from --password, then the config file, then\n" +
-			"$GMOUNTIE_AUTH_PASSWORD, then an interactive prompt. Use --daemon to\n" +
+			"The password is taken from --password, then $GMOUNTIE_AUTH_PASSWORD,\n" +
+			"then the config file, then an interactive prompt. Use --daemon to\n" +
 			"mount in the background.",
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -170,7 +170,7 @@ func (s *SingleVolumeMounterTestSuite) TestMountFailsWithLockedCacheDir() {
 	// Pre-acquire the lock on the volume-scoped cache dir before Mount runs.
 	cacheRoot := s.T().TempDir()
 	volume := "test-vol"
-	stub, err := persist.Open(persist.Options{Root: filepath.Join(cacheRoot, volume)})
+	stub, err := persist.Open(persist.Options{Root: CacheRoot(cacheRoot, "localhost:8080", volume)})
 	s.Require().NoError(err)
 	defer stub.Close()
 

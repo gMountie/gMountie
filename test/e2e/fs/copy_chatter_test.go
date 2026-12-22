@@ -133,8 +133,7 @@ func (s *CopyChatterSuite) TestNpmInstallChatter() {
 	// Reset right before the install so buckets reflect only npm's work.
 	s.rpc.reset()
 
-	cmd := exec.Command("npm", "install", "--no-audit", "--no-fund", "--loglevel=error")
-	cmd.Dir = proj
+	cmd := utils.CommandIn(context.Background(), proj, "npm", "install", "--no-audit", "--no-fund", "--loglevel=error")
 	out, err := cmd.CombinedOutput()
 	s.Require().NoError(err, "npm install failed: %s", string(out))
 

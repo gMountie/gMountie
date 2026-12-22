@@ -150,10 +150,9 @@ func (s *WorkloadSuite) buildGitRepo() {
 
 func (s *WorkloadSuite) git(dir string, args ...string) {
 	s.T().Helper()
-	cmd := exec.Command("git", append([]string{
+	cmd := utils.CommandIn(context.Background(), dir, "git", append([]string{
 		"-c", "user.name=t", "-c", "user.email=t@t", "-c", "gc.auto=0", "-c", "init.defaultBranch=main",
 	}, args...)...)
-	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "HOME="+s.fixtures, "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	s.Require().NoError(err, "git %s: %s", strings.Join(args, " "), out)

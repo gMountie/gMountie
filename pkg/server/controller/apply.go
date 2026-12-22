@@ -55,6 +55,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"go.gmountie.dev/gmountie/pkg/common/fsconv"
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/delegation"
@@ -410,6 +411,9 @@ func (r *RpcServerImpl) applyWalOp(
 		return res.Status
 
 	case *proto.WalOp_SetXattr:
+		if !fsconv.XattrWritable(v.SetXattr.Attribute) {
+			return fuse.EPERM
+		}
 		res := r.applyPathOp(ctx, fs, nil, volume, PathOp{
 			Kind:   opSetXAttr,
 			Path:   v.SetXattr.Path,
@@ -421,6 +425,9 @@ func (r *RpcServerImpl) applyWalOp(
 		return res.Status
 
 	case *proto.WalOp_RemoveXattr:
+		if !fsconv.XattrWritable(v.RemoveXattr.Attribute) {
+			return fuse.EPERM
+		}
 		res := r.applyPathOp(ctx, fs, nil, volume, PathOp{
 			Kind:   opRemoveXAttr,
 			Path:   v.RemoveXattr.Path,

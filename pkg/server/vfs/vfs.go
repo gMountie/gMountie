@@ -104,7 +104,8 @@ type File interface {
 
 	GetLk(owner uint64, lk *fuse.FileLock, flags uint32, out *fuse.FileLock) syscall.Errno
 	SetLk(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno
-	SetLkw(owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno
+	// SetLkw waits for the lock until ctx is done, then returns EINTR.
+	SetLkw(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno
 
 	// Flush is called for every close of a descriptor of the file, so it
 	// may run more than once.
