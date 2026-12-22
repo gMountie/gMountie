@@ -279,6 +279,9 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 // entry was updated, so the caller can stamp the path verified to keep the
 // post-write GetAttr served from cache.
 func (c *attrCache) bumpSize(path string, writtenEnd, written int64, epoch uint64) bool {
+	// A Stat or listing in flight sampled the file before this write: it must
+	// not insert its older size afterwards (with or without an entry to bump).
+	c.gen.bump(path)
 	tok := c.gen.token(path) // read-modify-write: an invalidation in between wins
 	e := c.st.get(path)
 	if e == nil {

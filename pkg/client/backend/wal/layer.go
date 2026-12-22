@@ -256,6 +256,7 @@ func (l *Layer) invalidateInner(path string) {
 // Stat implements the read-your-own-writes view for the delegated subtree.
 func (l *Layer) Stat(ctx context.Context, path string) (*backend.Attr, proto.FsError) {
 	if l.mgr.IsDelegated(path) {
+		backend.DrainWrites(ctx, l.Inner, path) // into the overlay, before it is consulted
 		if l.coord.Has(path) {
 			return l.mergedStat(ctx, path)
 		}
@@ -270,6 +271,7 @@ func (l *Layer) Stat(ctx context.Context, path string) (*backend.Attr, proto.FsE
 func (l *Layer) Lookup(ctx context.Context, parent, name string) (*backend.Attr, proto.FsError) {
 	path := backend.JoinPath(parent, name)
 	if l.mgr.IsDelegated(path) {
+		backend.DrainWrites(ctx, l.Inner, path) // into the overlay, before it is consulted
 		if l.coord.Has(path) {
 			return l.mergedStat(ctx, path)
 		}
@@ -283,6 +285,9 @@ func (l *Layer) Lookup(ctx context.Context, parent, name string) (*backend.Attr,
 // GetAttrIfChanged is forwarded; on a pending delegated path we always return
 // the merged attr (never "unchanged") so callers don't serve stale base attrs.
 func (l *Layer) GetAttrIfChanged(ctx context.Context, path string, knownVersion uint64) (*backend.Attr, bool, proto.FsError) {
+	if l.mgr.IsDelegated(path) {
+		backend.DrainWrites(ctx, l.Inner, path) // see Stat
+	}
 	if l.mgr.IsDelegated(path) && (l.coord.Has(path) || l.coord.Masked(path)) {
 		attr, ferr := l.Stat(ctx, path)
 		if ferr != proto.FsError_FS_OK {
@@ -296,6 +301,7 @@ func (l *Layer) GetAttrIfChanged(ctx context.Context, path string, knownVersion 
 // ListDir overlays pending creates/deletes over the base listing.
 func (l *Layer) ListDir(ctx context.Context, path string) ([]backend.DirEntryPlus, proto.FsError) {
 	if l.mgr.IsDelegated(path) {
+		backend.DrainDirWrites(ctx, l.Inner, path) // see Stat
 		if l.coord.OwnsDir(path) {
 			// Overlay-created: its whole listing is pending; the server may
 			// still hold a different object (a file) under this name.
@@ -365,6 +371,9 @@ func (l *Layer) Read(ctx context.Context, fh backend.FileHandle, off int64, dest
 		return copied, proto.FsError_FS_OK
 	}
 
+	if l.mgr.IsDelegated(path) {
+		backend.DrainWrites(ctx, l.Inner, path) // see Stat
+	}
 	if l.mgr.IsDelegated(path) && l.coord.Has(path) {
 		// Read the base bytes from inner into dest first.
 		n, ferr := l.Inner.Read(ctx, fh, off, dest)
@@ -1100,6 +1109,11 @@ func (l *Layer) SetAttr(ctx context.Context, path string, in backend.SetAttrIn) 
 			return nil, st
 		}
 		return l.Inner.SetAttr(ctx, path, in)
+	}
+	if l.mgr.IsDelegated(path) {
+		// Writes acked earlier must be recorded before this: a deferred truncate
+		// or utimens would otherwise be undone by them at the next flush.
+		backend.DrainWrites(ctx, l.Inner, path)
 	}
 	op := Op{
 		Kind:  OpSetAttr,

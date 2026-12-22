@@ -18,6 +18,9 @@ import (
 
 // Stat returns the attributes of path. Idempotent; no request_id stamping.
 func (b *BackendClient) Stat(ctx context.Context, path string) (*backend.Attr, proto.FsError) {
+	// Bytes acked but still buffered count towards the size: without this the
+	// server answers with the size before them, and the caller caches it.
+	b.drainPathWriters(ctx, path)
 	res, err := retryOp(b.client, ctx, "GetAttr", classIdempotentRead, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetAttrReply, error) {
 			return b.client.Fs().GetAttr(ctx, &proto.GetAttrRequest{
@@ -40,6 +43,7 @@ func (b *BackendClient) Stat(ctx context.Context, path string) (*backend.Attr, p
 // (nil, true, OK) on NotModified, (newAttr, false, OK) on version change,
 // (nil, false, ENOENT) if the path is gone, (nil, false, EIO) on error.
 func (b *BackendClient) GetAttrIfChanged(ctx context.Context, path string, knownVersion uint64) (*backend.Attr, bool, proto.FsError) {
+	b.drainPathWriters(ctx, path) // see Stat
 	reply, err := retryOp(b.client, ctx, "GetAttrIfChanged", classIdempotentRead, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetAttrIfChangedReply, error) {
 			return b.client.Fs().GetAttrIfChanged(ctx, &proto.GetAttrIfChangedRequest{
@@ -87,6 +91,9 @@ type listDirResult struct {
 // attrFromProto maps them (nil when the server's per-entry stat failed).
 // An empty directory is one empty OK batch → an empty non-nil slice.
 func (b *BackendClient) ListDir(ctx context.Context, path string) ([]backend.DirEntryPlus, proto.FsError) {
+	if b.plusListings {
+		b.drainDirWriters(ctx, path) // the entries carry sizes: see Stat
+	}
 	res, err := retryOp(b.client, ctx, "ReadDir", classIdempotentRead, b.client.MetaTimeout(),
 		func(ctx context.Context) (listDirResult, error) {
 			stream, err := b.client.Fs().ReadDir(ctx, &proto.ReadDirRequest{
@@ -257,6 +264,7 @@ func (b *BackendClient) Symlink(ctx context.Context, target, linkPath string) (*
 // stamped outside retry for idempotency. The reply carries the file's attrs
 // after the link (nil with FS_OK when the server's trailing stat failed).
 func (b *BackendClient) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
+	b.drainPathWriters(ctx, oldPath) // the reply carries the file's size: see Stat
 	res, st := mutatePath(b, ctx, "Link",
 		func(ctx context.Context, requestID string) (*proto.LinkReply, error) {
 			return b.client.Fs().Link(ctx, &proto.LinkRequest{
@@ -500,6 +508,12 @@ func (b *BackendClient) DeferredRename(oldPath, newPath string) {
 // DeferredUnlink implements backend.DeferredNamespaceListener: handles open on
 // path detach, like Unlink's.
 func (b *BackendClient) DeferredUnlink(path string) { b.open.Unlink(path) }
+
+// DrainWrites implements backend.WriteDrainer.
+func (b *BackendClient) DrainWrites(ctx context.Context, path string) { b.drainPathWriters(ctx, path) }
+
+// DrainDirWrites implements backend.WriteDrainer.
+func (b *BackendClient) DrainDirWrites(ctx context.Context, dir string) { b.drainDirWriters(ctx, dir) }
 
 // timeToFileTime maps a Go time to the wire FileTime. A nil input yields a
 // nil FileTime — UTIME_OMIT (leave that timestamp unchanged).

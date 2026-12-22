@@ -913,10 +913,28 @@ func (b *cachedBackend) Release(ctx context.Context, fh backend.FileHandle) prot
 	return b.Inner.Release(ctx, unwrapHandle(fh))
 }
 
-// Flush/Fsync are NOT overridden: they forward to Inner unchanged
-// (forward.go). The cache has no write buffer of its own to drain (the
-// transport owns durability), and forwarding the wrapped *cachedHandle reaches
-// the leaf via Inner's Unwrap-walking resolveHandle.
+// Flush pushes the transport's buffered writes out. The cache already counted
+// those bytes in the file's size (see Write), so when they fail to land it
+// drops what it holds for the file.
+func (b *cachedBackend) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError {
+	st := b.Inner.Flush(ctx, fh)
+	b.writeBackFailed(fh, st)
+	return st
+}
+
+// Fsync: see Flush.
+func (b *cachedBackend) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) proto.FsError {
+	st := b.Inner.Fsync(ctx, fh, flags)
+	b.writeBackFailed(fh, st)
+	return st
+}
+
+func (b *cachedBackend) writeBackFailed(fh backend.FileHandle, st proto.FsError) {
+	if ch, ok := fh.(*cachedHandle); ok && st != proto.FsError_FS_OK && !ch.path.Detached() {
+		b.data.invalidatePath(ch.path.Get())
+		b.attr.invalidate(ch.path.Get())
+	}
+}
 
 func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off, size uint64, mode uint32) proto.FsError {
 	st := b.Inner.Allocate(ctx, unwrapHandle(fh), off, size, mode)
@@ -1076,6 +1094,16 @@ func (b *cachedBackend) DeferredRename(oldPath, newPath string) {
 func (b *cachedBackend) DeferredUnlink(path string) {
 	b.open.Unlink(path)
 	backend.NotifyDeferredUnlink(b.Inner, path)
+}
+
+// DrainWrites forwards backend.WriteDrainer to the transport.
+func (b *cachedBackend) DrainWrites(ctx context.Context, path string) {
+	backend.DrainWrites(ctx, b.Inner, path)
+}
+
+// DrainDirWrites forwards backend.WriteDrainer to the transport.
+func (b *cachedBackend) DrainDirWrites(ctx context.Context, dir string) {
+	backend.DrainDirWrites(ctx, b.Inner, dir)
 }
 
 func (b *cachedBackend) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {

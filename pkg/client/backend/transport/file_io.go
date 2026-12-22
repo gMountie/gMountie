@@ -360,7 +360,20 @@ func (b *BackendClient) streamingWrite(h *grpcFileHandle, data []byte, off int64
 		return 0, fdOpStatus(err)
 	}
 	b.applyGrant(res.GetGrant())
-	return res.Written, res.Status
+	return res.Written, fullWrite(h, res.Written, len(data), res.Status)
+}
+
+// fullWrite turns an OK reply that covers only part of the data into EIO. Most
+// writes were acknowledged to the application while still buffered, so a short
+// count can no longer be reported as one: dropping it would lose the rest of
+// the data silently.
+func fullWrite(h *grpcFileHandle, written uint32, want int, st proto.FsError) proto.FsError {
+	if st != proto.FsError_FS_OK || int(written) >= want {
+		return st
+	}
+	log.Log.Error("server stored only part of a write", zap.String("path", h.path.Get()),
+		zap.Uint32("written", written), zap.Int("expected", want))
+	return proto.FsError_FS_EIO
 }
 
 // Write proxies a FUSE Write to the server-streaming Write RPC.
@@ -497,7 +510,7 @@ func (b *BackendClient) writeAndFlushImpl(ctx context.Context, h *grpcFileHandle
 		log.Log.Error("error in call: WriteAndFlush", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
-	return res.Status
+	return fullWrite(h, res.Written, len(data), res.Status)
 }
 
 // Fsync drains coalesced writes then issues the server-side Fsync RPC.
