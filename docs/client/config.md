@@ -312,17 +312,13 @@ for the security model.
 `FOPEN_DIRECT_IO`: the kernel bypasses its page cache for reads/writes and
 **refuses a shared writable `mmap` with a clean error instead of a `SIGBUS`**.
 It disables kernel-side read caching for the whole mount, so leave it off
-unless you run an `mmap`-heavy workload that needs `MAP_SHARED` writable
-mappings (e.g. LMDB, or SQLite with a large `mmap_size`).
+unless you run programs that use shared writable mappings (LMDB, for example)
+and prefer an error over a possible crash.
 
-**SQLite WAL works out of the box** — you do **not** need `direct_io` for it.
-SQLite's WAL mode `MAP_SHARED`-mmaps a `-shm` sidecar, which cannot be backed
-over a network FUSE mount; the client always opens `*-shm` files direct-IO so
-that mapping fails cleanly rather than bus-faulting (which previously also
-left the database unopenable until the sidecars were deleted by hand). WAL
-itself is not coherent over the mount, so SQLite returns a normal I/O error;
-for a working journal use `PRAGMA journal_mode=DELETE` (and `PRAGMA
-mmap_size=0` if you raised it). The data is never corrupted by any of this.
+**SQLite's WAL mode does not work over the mount.** It needs memory shared
+between processes (the `-shm` file), which a network file system can't provide;
+SQLite then reports an I/O error. Use `PRAGMA journal_mode=DELETE`, and
+`PRAGMA mmap_size=0` if you raised it. `direct_io` is not needed for that.
 
 `attr_timeout` and `entry_timeout` both default to 1 s, matching go-fuse's
 built-in default. Raising them cuts GETATTR / LOOKUP round-trips at the cost
@@ -345,7 +341,7 @@ fuse:
   max_background: 128
   writeback_cache: false
   handle_kill_priv: true    # default on; set false only if the backing fs mishandles CAP_HANDLE_KILLPRIV_V2
-  direct_io: false    # set true only for MAP_SHARED mmap workloads (LMDB, SQLite mmap_size>0)
+  direct_io: false    # true: refuse shared writable mmap instead of risking a crash
   attr_timeout: 5s    # raise on read-only / sole-writer mounts to cut GETATTR traffic
   entry_timeout: 5s   # same tradeoff for dentry (name→inode) lookups
 ```

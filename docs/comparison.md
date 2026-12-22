@@ -2,49 +2,46 @@
 id: comparison
 title: Compared to other ways of mounting remote storage
 sidebar_label: Comparison
-description: Where gMountie sits next to NFS-over-VPN, sshfs, Tailscale Drive, and S3-FUSE — a property matrix plus when each makes sense.
+description: Where gMountie sits next to NFS, sshfs, Tailscale Drive, rclone and S3 mounts — a property matrix and when each makes sense.
 ---
 
 # Compared to other ways of mounting remote storage
 
-If you're evaluating gMountie against another tool, this page is the property matrix and the "when each makes sense" cheat sheet. Stick to facts, no slander — the differences below are protocol-level, not opinions.
+All of these mount files from another machine. They differ in what they need, what they do on a slow or unreliable link, and which programs work on them.
 
 ## Property matrix
 
-| Property                       | gMountie                                         | NFS over VPN (Tailscale / WireGuard)        | sshfs                                  | Tailscale Drive                       | s3fs / goofys / rclone mount     |
-| ------------------------------ | ------------------------------------------------ | ------------------------------------------- | -------------------------------------- | ------------------------------------- | -------------------------------- |
-| **Protocol**                   | gRPC over HTTP/2 (opt-in Snappy compression)     | NFSv4 over TCP, inside a VPN tunnel         | SFTP over SSH                          | WebDAV inside WireGuard               | HTTP to S3 / S3-compatible API   |
-| **POSIX correctness**          | atomic rename · mtime · fcntl* · mmap            | high (NFSv4)                                | partial — locking limited              | low — no atomic rename, no fcntl, no mmap | low — eventual consistency       |
-| **WAN read throughput**        | designed for it — streaming reads, readahead window, write coalescing | poor — chatty metadata is RTT-amplified inside the VPN | poor on high-RTT                       | limited by WebDAV; DERP-relay path is slow | metadata-heavy; per-object HTTP   |
-| **Client cache**               | optional, push-invalidated, on-disk persistence  | none in protocol                            | none                                   | none                                  | varies (rclone has one; s3fs minimal) |
-| **Reconnect / blip survival**  | fds + idempotency tokens — `~40 s` keepalive    | depends on VPN; mount stalls / hard-locks   | breaks the SSH connection              | breaks the WebDAV session             | per-request; no session          |
-| **Auth**                       | basic or mTLS, over native TLS                   | inherits VPN + system uids                  | SSH keys / agent                       | tailnet ACLs                          | AWS-style keys / IAM             |
-| **Multi-writer**               | last-`Release`-wins                              | NFSv4 byte-range locks                      | none                                   | none                                  | none                             |
-| **Setup**                      | one binary, two commands                         | install VPN + NFS server + auth             | sshd + sshfs                           | install Tailscale on every endpoint   | bucket + creds + mount tool      |
-| **Client OS**                  | Linux + macOS (macFUSE)                         | yes                                         | yes                                    | yes                                   | yes                              |
-
-<small>*fcntl locks tracked in [Architecture & protocol](./design/architecture.md); the full POSIX-coverage table lives there.</small>
+| | gMountie | NFSv4 | sshfs | Tailscale Drive | rclone mount | s3fs / goofys |
+|---|---|---|---|---|---|---|
+| **Protocol** | gRPC over TLS | NFS over TCP | SFTP over SSH | WebDAV in WireGuard | whatever the storage speaks | S3 API |
+| **Over the internet** | directly, or behind a reverse proxy | in a VPN, or with NFS over TLS on recent kernels | directly | inside your tailnet | directly | directly |
+| **Login** | password or client certificate | the machine, or Kerberos | SSH keys or password | your tailnet | the storage's own | access keys |
+| **Client cache** | memory and disk, on by default; other clients' changes are pushed | memory; on disk with `fsc`; delegations | memory, for a short time | depends on the system | memory; on disk with `--vfs-cache-mode` | depends on the tool |
+| **Connection drops** | waits about a minute and continues, open files included | waits until the server is back (`hard`) | ends, or reconnects with `-o reconnect` without the open files | per request | retries per request | retries per request |
+| **Rename, locks** | atomic rename; locks work between clients | atomic rename; locks work between clients | rename works; no locks between clients | basic file operations | depends on the storage | rename copies the object; no locks |
+| **Server** | Linux | Linux, BSD, NAS devices and more | anything with SSH | anything with Tailscale | none: cloud storage and more | none: object storage |
+| **Client** | Linux, macOS | Linux, macOS, Windows | Linux, macOS, Windows (third party) | Linux, macOS, Windows | Linux, macOS, Windows | Linux, macOS |
+| **Maturity** | alpha | decades of production use | long established | new | mature | mature |
 
 ## When each makes sense
 
-- **gMountie** — you want a mount that reads as a real local folder, over the public internet, with one binary and no VPN tunnel. Especially good on **ephemeral compute** (rent a GPU box, mount your dataset, work, tear it down).
-- **NFS over Tailscale / WireGuard** — you already run a VPN to that machine and just want NFS semantics. Accept the RTT-amplification on metadata and the home-uplink throughput cap.
-- **sshfs** — quick and dirty, occasional browsing and `cat` over an SSH path you already have. Don't run a build on it.
-- **Tailscale Drive** — you already use Tailscale and want a Taildrop-shaped "share a folder with another node" workflow for static content. WebDAV under the hood limits the use case.
-- **s3fs / goofys / rclone mount** — your data really is in S3 (or compatible) object storage and you can tolerate POSIX-imperfect semantics (no atomic rename, eventual consistency).
+- **gMountie**: you want a folder on your own server to behave like a local one, over the internet, without a VPN. It fits machines that come and go, such as a rented GPU box that needs your dataset.
+- **NFS**: the machines share a fast network or you already run a VPN. It is the proven choice there. Listing and opening many files gets slow as the distance grows.
+- **sshfs**: you have SSH access and want something now, with nothing to install on the server. It is also good at a single large upload.
+- **Tailscale Drive**: everybody involved is on your tailnet and you want to share a folder of documents or media.
+- **rclone mount**: your files are in cloud storage, of almost any kind. Turn on `--vfs-cache-mode full` for normal programs.
+- **s3fs / goofys**: your data is in S3 and has to stay in S3 form.
 
 ## What gMountie isn't
 
-Worth saying explicitly:
+- **Not a sync tool.** Files stay on the server, and you need a connection to use them. For offline access use Syncthing or similar.
+- **Not a backup.** Deleting a file through the mount deletes it on the server.
+- **Not a cluster.** One server serves many clients. There is no replication and no failover.
 
-- **Not a sync tool.** Files don't live on the client; reads go over the wire (with caching). If you want offline access, mount a snapshot of the data, not the live volume.
-- **Not a CDN.** Reads are billed in syscalls, not in cache-edge hits. For hot static paths, put a real cache in front.
-- **Not multi-master.** One server can serve many clients, but writes serialise through that server's filesystem. No CRDTs, no merge — last writer's `Release` wins.
-
-If your use case looks more like one of those, gMountie is the wrong tool — the comparison column above will tell you what's right.
+The full list is on [Limits & FAQ](./limitations.md).
 
 ## See also
 
-- [Quickstart](./quickstart.mdx) — see it work in 90 seconds.
-- [Wire protocol](./concepts/wire-protocol.mdx) — what's actually crossing the network.
-- [Cache & consistency](./concepts/cache.mdx) — why the cache is the differentiator on WAN.
+- [Quickstart](./quickstart.mdx)
+- [Cache & consistency](./concepts/cache.mdx)
+- [Sessions & reconnect](./concepts/sessions-and-reconnect.mdx)

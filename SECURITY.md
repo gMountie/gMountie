@@ -3,7 +3,7 @@
 gMountie is a network filesystem: a server exposes directories over gRPC, and clients mount them over the public internet. Security of the transport, the auth layer, and the volume/identity boundary is core to the project, and we take reports seriously.
 
 > [!NOTE]
-> gMountie is **alpha** software. Treat it accordingly: run it against data you can afford to expose, keep it current, and don't rely on it as your only safeguard yet.
+> gMountie is **alpha** software. Keep it current, keep backups, and read [what it does not protect you from](docs/limitations.md#security).
 
 ## Supported versions
 
@@ -18,7 +18,7 @@ As an alpha project, only the **latest release** and the current `master` receiv
 
 **Please do not open a public issue, PR, or Discussion for security problems.**
 
-Report privately via GitHub's **[Report a vulnerability](https://github.com/gMountie/gMountie/security/advisories/new)** form (Security → Advisories). This opens a private channel between you and the maintainers.
+Report privately via GitHub's **[Report a vulnerability](https://github.com/gMountie/gMountie/security/advisories/new)** form (Security → Advisories). This opens a private channel between you and the maintainers. If the form doesn't work for you, open an issue that only asks for a private contact, without any details.
 
 Please include, as far as you can:
 
@@ -45,8 +45,8 @@ Please include, as far as you can:
 
 **Generally out of scope:**
 
-- Misconfiguration of a self-hosted deployment (e.g. exposing the server with `auth: none`-style setups, weak passwords, or `server.tls.disabled: true` on a public interface).
-- The known alpha limitations and roadmap items already documented in [`docs/roadmap.md`](docs/roadmap.md) and [`docs/design/security-and-transport.md`](docs/design/security-and-transport.md) (e.g. OIDC/JWT auth not yet shipped).
+- Misconfiguration of a self-hosted deployment (e.g. weak passwords, or publishing the metrics port).
+- The limits already documented in [`docs/limitations.md`](docs/limitations.md) and [`docs/design/security-and-transport.md`](docs/design/security-and-transport.md) (e.g. OIDC/JWT auth not yet shipped).
 - Findings that require a host already compromised at a higher privilege than gMountie runs with.
 
 If you're unsure whether something is in scope, report it anyway — we'd rather hear about it.

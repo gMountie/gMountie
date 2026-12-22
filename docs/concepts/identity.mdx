@@ -19,6 +19,10 @@ Configured per volume in `server.yaml` under `volumes[…].mapping`. **Default i
 | **system**    | Resolve the principal against the server's `/etc/passwd` / `/etc/group` (libnss).                     | The server already has real user accounts you want to use. |
 | **passthrough** | Use the raw uid/gid the client claims. `root_squash` (default `true`) maps root to `anon_uid`.       | Backups, NAS-style boxes, admin tooling on trusted clients. |
 
+:::caution[The server must run as root]
+Only root can act as another user. A server that runs as a normal user, as in the [systemd](../recipes/systemd.md) and [Docker](../recipes/docker.md) recipes, ignores the mapping: every file operation happens as the server's own user. It logs a warning about this at startup.
+:::
+
 Pick the mode that matches your trust model. Going outside this list isn't a thing — the validator rejects anything else.
 
 ```mermaid
@@ -68,7 +72,7 @@ volumes:
 
 Every read, write, `stat`, and create on `/srv/shared` runs as `uid=1000, gid=1000`. Permission checks on the server's filesystem use that identity. The client sees files owned by **1000:1000** unless you pass `--raw-ids`.
 
-If `uid` and `gid` are unset, they default to `0` (root). Pick something else unless you mean it.
+If `uid` and `gid` are unset, they default to `65534` (nobody), who usually may not write. Set them to the owner of the folder.
 
 ## static
 

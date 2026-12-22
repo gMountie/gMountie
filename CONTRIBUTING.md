@@ -22,7 +22,7 @@ Start with **[docs/design/architecture.md](docs/design/architecture.md)** for th
 
 ## Development setup
 
-You'll need **Go 1.2x** and [**Task**](https://taskfile.dev) (`go-task`), which is the entrypoint for everything. Then:
+You'll need **Go 1.27** or newer and [**Task**](https://taskfile.dev) (`go-task`), which is the entrypoint for everything. Then:
 
 ```bash
 git clone https://github.com/gMountie/gMountie && cd gMountie

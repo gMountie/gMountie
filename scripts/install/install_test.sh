@@ -75,6 +75,17 @@ http_body() { printf '%s' '[{"tag_name":"v0.15.0-alpha.0"}]'; }
 assert_eq "resolve_version falls back to prerelease" "v0.15.0-alpha.0" "$(resolve_version)"
 
 # Case C: explicit pin wins, no network consulted.
+# With only wget the redirect is not visible: the API names the stable release,
+# although a newer prerelease exists.
+http_effective_url() { printf '%s' "$1"; }
+http_body() {
+  case "$1" in
+    */releases/latest) printf '{"tag_name": "v1.0.0"}' ;;
+    *) printf '[{"tag_name": "v1.1.0-alpha.0"},{"tag_name": "v1.0.0"}]' ;;
+  esac
+}
+assert_eq "resolve_version finds stable without curl" "v1.0.0" "$(resolve_version)"
+
 http_effective_url() { printf '%s' "UNUSED"; }
 http_body() { printf '%s' "UNUSED"; }
 assert_eq "resolve_version honors GMOUNTIE_VERSION" "v0.9.9" \

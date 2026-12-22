@@ -45,7 +45,6 @@ body:
       options:
         - Client (gmountie mount)
         - Server (gmountie serve)
-        - Desktop UI
         - CLI / other (ls, config, genpass …)
         - Not sure
     validations:

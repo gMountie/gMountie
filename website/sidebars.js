@@ -9,6 +9,7 @@ const sidebars = {
     'home',           // docs/index.md — slug "/"
     'quickstart',     // docs/quickstart.mdx
     'cli-cheatsheet', // docs/cli-cheatsheet.md
+    'limitations',    // docs/limitations.md
     'comparison',     // docs/comparison.md
     'performance',    // docs/performance.mdx — live Bencher embeds
     {
