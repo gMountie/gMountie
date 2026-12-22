@@ -18,10 +18,19 @@ func NewMockRpcFs_ReadDirClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockRpcFs_ReadDirClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockRpcFs_ReadDirClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -263,7 +272,7 @@ type MockRpcFs_ReadDirClient_RecvMsg_Call struct {
 
 // RecvMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockRpcFs_ReadDirClient_Expecter) RecvMsg(m interface{}) *MockRpcFs_ReadDirClient_RecvMsg_Call {
+func (_e *MockRpcFs_ReadDirClient_Expecter) RecvMsg(m any) *MockRpcFs_ReadDirClient_RecvMsg_Call {
 	return &MockRpcFs_ReadDirClient_RecvMsg_Call{Call: _e.mock.On("RecvMsg", m)}
 }
 
@@ -314,7 +323,7 @@ type MockRpcFs_ReadDirClient_SendMsg_Call struct {
 
 // SendMsg is a helper method to define mock.On call
 //   - m any
-func (_e *MockRpcFs_ReadDirClient_Expecter) SendMsg(m interface{}) *MockRpcFs_ReadDirClient_SendMsg_Call {
+func (_e *MockRpcFs_ReadDirClient_Expecter) SendMsg(m any) *MockRpcFs_ReadDirClient_SendMsg_Call {
 	return &MockRpcFs_ReadDirClient_SendMsg_Call{Call: _e.mock.On("SendMsg", m)}
 }
 

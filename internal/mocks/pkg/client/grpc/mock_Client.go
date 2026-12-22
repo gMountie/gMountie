@@ -20,10 +20,19 @@ func NewMockClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -850,7 +859,7 @@ type MockClient_WhoAmI_Call struct {
 // WhoAmI is a helper method to define mock.On call
 //   - ctx context.Context
 //   - volume string
-func (_e *MockClient_Expecter) WhoAmI(ctx interface{}, volume interface{}) *MockClient_WhoAmI_Call {
+func (_e *MockClient_Expecter) WhoAmI(ctx any, volume any) *MockClient_WhoAmI_Call {
 	return &MockClient_WhoAmI_Call{Call: _e.mock.On("WhoAmI", ctx, volume)}
 }
 

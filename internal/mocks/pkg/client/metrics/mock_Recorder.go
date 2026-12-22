@@ -14,10 +14,19 @@ func NewMockRecorder(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockRecorder {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockRecorder{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -82,7 +91,7 @@ type MockRecorder_CacheHitInc_Call struct {
 // CacheHitInc is a helper method to define mock.On call
 //   - tier string
 //   - cacheType string
-func (_e *MockRecorder_Expecter) CacheHitInc(tier interface{}, cacheType interface{}) *MockRecorder_CacheHitInc_Call {
+func (_e *MockRecorder_Expecter) CacheHitInc(tier any, cacheType any) *MockRecorder_CacheHitInc_Call {
 	return &MockRecorder_CacheHitInc_Call{Call: _e.mock.On("CacheHitInc", tier, cacheType)}
 }
 
@@ -127,7 +136,7 @@ type MockRecorder_CacheMissInc_Call struct {
 
 // CacheMissInc is a helper method to define mock.On call
 //   - cacheType string
-func (_e *MockRecorder_Expecter) CacheMissInc(cacheType interface{}) *MockRecorder_CacheMissInc_Call {
+func (_e *MockRecorder_Expecter) CacheMissInc(cacheType any) *MockRecorder_CacheMissInc_Call {
 	return &MockRecorder_CacheMissInc_Call{Call: _e.mock.On("CacheMissInc", cacheType)}
 }
 
@@ -200,7 +209,7 @@ type MockRecorder_CacheRevalidationInc_Call struct {
 
 // CacheRevalidationInc is a helper method to define mock.On call
 //   - result string
-func (_e *MockRecorder_Expecter) CacheRevalidationInc(result interface{}) *MockRecorder_CacheRevalidationInc_Call {
+func (_e *MockRecorder_Expecter) CacheRevalidationInc(result any) *MockRecorder_CacheRevalidationInc_Call {
 	return &MockRecorder_CacheRevalidationInc_Call{Call: _e.mock.On("CacheRevalidationInc", result)}
 }
 
@@ -240,7 +249,7 @@ type MockRecorder_CacheUnverifiedAdd_Call struct {
 
 // CacheUnverifiedAdd is a helper method to define mock.On call
 //   - seconds float64
-func (_e *MockRecorder_Expecter) CacheUnverifiedAdd(seconds interface{}) *MockRecorder_CacheUnverifiedAdd_Call {
+func (_e *MockRecorder_Expecter) CacheUnverifiedAdd(seconds any) *MockRecorder_CacheUnverifiedAdd_Call {
 	return &MockRecorder_CacheUnverifiedAdd_Call{Call: _e.mock.On("CacheUnverifiedAdd", seconds)}
 }
 
@@ -280,7 +289,7 @@ type MockRecorder_InFlightDec_Call struct {
 
 // InFlightDec is a helper method to define mock.On call
 //   - op string
-func (_e *MockRecorder_Expecter) InFlightDec(op interface{}) *MockRecorder_InFlightDec_Call {
+func (_e *MockRecorder_Expecter) InFlightDec(op any) *MockRecorder_InFlightDec_Call {
 	return &MockRecorder_InFlightDec_Call{Call: _e.mock.On("InFlightDec", op)}
 }
 
@@ -320,7 +329,7 @@ type MockRecorder_InFlightInc_Call struct {
 
 // InFlightInc is a helper method to define mock.On call
 //   - op string
-func (_e *MockRecorder_Expecter) InFlightInc(op interface{}) *MockRecorder_InFlightInc_Call {
+func (_e *MockRecorder_Expecter) InFlightInc(op any) *MockRecorder_InFlightInc_Call {
 	return &MockRecorder_InFlightInc_Call{Call: _e.mock.On("InFlightInc", op)}
 }
 
@@ -362,7 +371,7 @@ type MockRecorder_ObserveOp_Call struct {
 //   - op string
 //   - seconds float64
 //   - code string
-func (_e *MockRecorder_Expecter) ObserveOp(op interface{}, seconds interface{}, code interface{}) *MockRecorder_ObserveOp_Call {
+func (_e *MockRecorder_Expecter) ObserveOp(op any, seconds any, code any) *MockRecorder_ObserveOp_Call {
 	return &MockRecorder_ObserveOp_Call{Call: _e.mock.On("ObserveOp", op, seconds, code)}
 }
 
@@ -413,7 +422,7 @@ type MockRecorder_RetryInc_Call struct {
 // RetryInc is a helper method to define mock.On call
 //   - op string
 //   - code string
-func (_e *MockRecorder_Expecter) RetryInc(op interface{}, code interface{}) *MockRecorder_RetryInc_Call {
+func (_e *MockRecorder_Expecter) RetryInc(op any, code any) *MockRecorder_RetryInc_Call {
 	return &MockRecorder_RetryInc_Call{Call: _e.mock.On("RetryInc", op, code)}
 }
 
@@ -458,7 +467,7 @@ type MockRecorder_SubscribeEventReceivedInc_Call struct {
 
 // SubscribeEventReceivedInc is a helper method to define mock.On call
 //   - kind string
-func (_e *MockRecorder_Expecter) SubscribeEventReceivedInc(kind interface{}) *MockRecorder_SubscribeEventReceivedInc_Call {
+func (_e *MockRecorder_Expecter) SubscribeEventReceivedInc(kind any) *MockRecorder_SubscribeEventReceivedInc_Call {
 	return &MockRecorder_SubscribeEventReceivedInc_Call{Call: _e.mock.On("SubscribeEventReceivedInc", kind)}
 }
 
@@ -498,7 +507,7 @@ type MockRecorder_SubscribeStreamStateSet_Call struct {
 
 // SubscribeStreamStateSet is a helper method to define mock.On call
 //   - up bool
-func (_e *MockRecorder_Expecter) SubscribeStreamStateSet(up interface{}) *MockRecorder_SubscribeStreamStateSet_Call {
+func (_e *MockRecorder_Expecter) SubscribeStreamStateSet(up any) *MockRecorder_SubscribeStreamStateSet_Call {
 	return &MockRecorder_SubscribeStreamStateSet_Call{Call: _e.mock.On("SubscribeStreamStateSet", up)}
 }
 

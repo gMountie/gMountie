@@ -18,10 +18,19 @@ func NewMockRpcFsClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockRpcFsClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockRpcFsClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -42,11 +51,11 @@ func (_m *MockRpcFsClient) EXPECT() *MockRpcFsClient_Expecter {
 // Access provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Access(ctx context.Context, in *proto.AccessRequest, opts ...grpc.CallOption) (*proto.AccessReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -84,9 +93,9 @@ type MockRpcFsClient_Access_Call struct {
 //   - ctx context.Context
 //   - in *proto.AccessRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Access(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Access_Call {
+func (_e *MockRpcFsClient_Expecter) Access(ctx any, in any, opts ...any) *MockRpcFsClient_Access_Call {
 	return &MockRpcFsClient_Access_Call{Call: _e.mock.On("Access",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Access_Call) Run(run func(ctx context.Context, in *proto.AccessRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Access_Call {
@@ -129,11 +138,11 @@ func (_c *MockRpcFsClient_Access_Call) RunAndReturn(run func(ctx context.Context
 // Apply provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Apply(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[proto.WalOp, proto.ApplyAck], error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -170,9 +179,9 @@ type MockRpcFsClient_Apply_Call struct {
 // Apply is a helper method to define mock.On call
 //   - ctx context.Context
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Apply(ctx interface{}, opts ...interface{}) *MockRpcFsClient_Apply_Call {
+func (_e *MockRpcFsClient_Expecter) Apply(ctx any, opts ...any) *MockRpcFsClient_Apply_Call {
 	return &MockRpcFsClient_Apply_Call{Call: _e.mock.On("Apply",
-		append([]interface{}{ctx}, opts...)...)}
+		append([]any{ctx}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Apply_Call) Run(run func(ctx context.Context, opts ...grpc.CallOption)) *MockRpcFsClient_Apply_Call {
@@ -210,11 +219,11 @@ func (_c *MockRpcFsClient_Apply_Call) RunAndReturn(run func(ctx context.Context,
 // FsyncPath provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) FsyncPath(ctx context.Context, in *proto.FsyncPathRequest, opts ...grpc.CallOption) (*proto.FsyncPathReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -252,9 +261,9 @@ type MockRpcFsClient_FsyncPath_Call struct {
 //   - ctx context.Context
 //   - in *proto.FsyncPathRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) FsyncPath(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_FsyncPath_Call {
+func (_e *MockRpcFsClient_Expecter) FsyncPath(ctx any, in any, opts ...any) *MockRpcFsClient_FsyncPath_Call {
 	return &MockRpcFsClient_FsyncPath_Call{Call: _e.mock.On("FsyncPath",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_FsyncPath_Call) Run(run func(ctx context.Context, in *proto.FsyncPathRequest, opts ...grpc.CallOption)) *MockRpcFsClient_FsyncPath_Call {
@@ -297,11 +306,11 @@ func (_c *MockRpcFsClient_FsyncPath_Call) RunAndReturn(run func(ctx context.Cont
 // GetAttr provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) GetAttr(ctx context.Context, in *proto.GetAttrRequest, opts ...grpc.CallOption) (*proto.GetAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -339,9 +348,9 @@ type MockRpcFsClient_GetAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.GetAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) GetAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_GetAttr_Call {
+func (_e *MockRpcFsClient_Expecter) GetAttr(ctx any, in any, opts ...any) *MockRpcFsClient_GetAttr_Call {
 	return &MockRpcFsClient_GetAttr_Call{Call: _e.mock.On("GetAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_GetAttr_Call) Run(run func(ctx context.Context, in *proto.GetAttrRequest, opts ...grpc.CallOption)) *MockRpcFsClient_GetAttr_Call {
@@ -384,11 +393,11 @@ func (_c *MockRpcFsClient_GetAttr_Call) RunAndReturn(run func(ctx context.Contex
 // GetAttrIfChanged provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) GetAttrIfChanged(ctx context.Context, in *proto.GetAttrIfChangedRequest, opts ...grpc.CallOption) (*proto.GetAttrIfChangedReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -426,9 +435,9 @@ type MockRpcFsClient_GetAttrIfChanged_Call struct {
 //   - ctx context.Context
 //   - in *proto.GetAttrIfChangedRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) GetAttrIfChanged(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_GetAttrIfChanged_Call {
+func (_e *MockRpcFsClient_Expecter) GetAttrIfChanged(ctx any, in any, opts ...any) *MockRpcFsClient_GetAttrIfChanged_Call {
 	return &MockRpcFsClient_GetAttrIfChanged_Call{Call: _e.mock.On("GetAttrIfChanged",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_GetAttrIfChanged_Call) Run(run func(ctx context.Context, in *proto.GetAttrIfChangedRequest, opts ...grpc.CallOption)) *MockRpcFsClient_GetAttrIfChanged_Call {
@@ -471,11 +480,11 @@ func (_c *MockRpcFsClient_GetAttrIfChanged_Call) RunAndReturn(run func(ctx conte
 // GetXAttr provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) GetXAttr(ctx context.Context, in *proto.GetXAttrRequest, opts ...grpc.CallOption) (*proto.GetXAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -513,9 +522,9 @@ type MockRpcFsClient_GetXAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.GetXAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) GetXAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_GetXAttr_Call {
+func (_e *MockRpcFsClient_Expecter) GetXAttr(ctx any, in any, opts ...any) *MockRpcFsClient_GetXAttr_Call {
 	return &MockRpcFsClient_GetXAttr_Call{Call: _e.mock.On("GetXAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_GetXAttr_Call) Run(run func(ctx context.Context, in *proto.GetXAttrRequest, opts ...grpc.CallOption)) *MockRpcFsClient_GetXAttr_Call {
@@ -558,11 +567,11 @@ func (_c *MockRpcFsClient_GetXAttr_Call) RunAndReturn(run func(ctx context.Conte
 // Link provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Link(ctx context.Context, in *proto.LinkRequest, opts ...grpc.CallOption) (*proto.LinkReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -600,9 +609,9 @@ type MockRpcFsClient_Link_Call struct {
 //   - ctx context.Context
 //   - in *proto.LinkRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Link(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Link_Call {
+func (_e *MockRpcFsClient_Expecter) Link(ctx any, in any, opts ...any) *MockRpcFsClient_Link_Call {
 	return &MockRpcFsClient_Link_Call{Call: _e.mock.On("Link",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Link_Call) Run(run func(ctx context.Context, in *proto.LinkRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Link_Call {
@@ -645,11 +654,11 @@ func (_c *MockRpcFsClient_Link_Call) RunAndReturn(run func(ctx context.Context, 
 // ListXAttr provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) ListXAttr(ctx context.Context, in *proto.ListXAttrRequest, opts ...grpc.CallOption) (*proto.ListXAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -687,9 +696,9 @@ type MockRpcFsClient_ListXAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.ListXAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) ListXAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_ListXAttr_Call {
+func (_e *MockRpcFsClient_Expecter) ListXAttr(ctx any, in any, opts ...any) *MockRpcFsClient_ListXAttr_Call {
 	return &MockRpcFsClient_ListXAttr_Call{Call: _e.mock.On("ListXAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_ListXAttr_Call) Run(run func(ctx context.Context, in *proto.ListXAttrRequest, opts ...grpc.CallOption)) *MockRpcFsClient_ListXAttr_Call {
@@ -732,11 +741,11 @@ func (_c *MockRpcFsClient_ListXAttr_Call) RunAndReturn(run func(ctx context.Cont
 // Mkdir provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Mkdir(ctx context.Context, in *proto.MkdirRequest, opts ...grpc.CallOption) (*proto.MkdirReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -774,9 +783,9 @@ type MockRpcFsClient_Mkdir_Call struct {
 //   - ctx context.Context
 //   - in *proto.MkdirRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Mkdir(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Mkdir_Call {
+func (_e *MockRpcFsClient_Expecter) Mkdir(ctx any, in any, opts ...any) *MockRpcFsClient_Mkdir_Call {
 	return &MockRpcFsClient_Mkdir_Call{Call: _e.mock.On("Mkdir",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Mkdir_Call) Run(run func(ctx context.Context, in *proto.MkdirRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Mkdir_Call {
@@ -819,11 +828,11 @@ func (_c *MockRpcFsClient_Mkdir_Call) RunAndReturn(run func(ctx context.Context,
 // ReadDir provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) ReadDir(ctx context.Context, in *proto.ReadDirRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[proto.ReadDirBatch], error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -861,9 +870,9 @@ type MockRpcFsClient_ReadDir_Call struct {
 //   - ctx context.Context
 //   - in *proto.ReadDirRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) ReadDir(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_ReadDir_Call {
+func (_e *MockRpcFsClient_Expecter) ReadDir(ctx any, in any, opts ...any) *MockRpcFsClient_ReadDir_Call {
 	return &MockRpcFsClient_ReadDir_Call{Call: _e.mock.On("ReadDir",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_ReadDir_Call) Run(run func(ctx context.Context, in *proto.ReadDirRequest, opts ...grpc.CallOption)) *MockRpcFsClient_ReadDir_Call {
@@ -906,11 +915,11 @@ func (_c *MockRpcFsClient_ReadDir_Call) RunAndReturn(run func(ctx context.Contex
 // Readlink provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Readlink(ctx context.Context, in *proto.ReadlinkRequest, opts ...grpc.CallOption) (*proto.ReadlinkReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -948,9 +957,9 @@ type MockRpcFsClient_Readlink_Call struct {
 //   - ctx context.Context
 //   - in *proto.ReadlinkRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Readlink(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Readlink_Call {
+func (_e *MockRpcFsClient_Expecter) Readlink(ctx any, in any, opts ...any) *MockRpcFsClient_Readlink_Call {
 	return &MockRpcFsClient_Readlink_Call{Call: _e.mock.On("Readlink",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Readlink_Call) Run(run func(ctx context.Context, in *proto.ReadlinkRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Readlink_Call {
@@ -993,11 +1002,11 @@ func (_c *MockRpcFsClient_Readlink_Call) RunAndReturn(run func(ctx context.Conte
 // Recall provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Recall(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[proto.RecallAck, proto.RecallMsg], error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1034,9 +1043,9 @@ type MockRpcFsClient_Recall_Call struct {
 // Recall is a helper method to define mock.On call
 //   - ctx context.Context
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Recall(ctx interface{}, opts ...interface{}) *MockRpcFsClient_Recall_Call {
+func (_e *MockRpcFsClient_Expecter) Recall(ctx any, opts ...any) *MockRpcFsClient_Recall_Call {
 	return &MockRpcFsClient_Recall_Call{Call: _e.mock.On("Recall",
-		append([]interface{}{ctx}, opts...)...)}
+		append([]any{ctx}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Recall_Call) Run(run func(ctx context.Context, opts ...grpc.CallOption)) *MockRpcFsClient_Recall_Call {
@@ -1074,11 +1083,11 @@ func (_c *MockRpcFsClient_Recall_Call) RunAndReturn(run func(ctx context.Context
 // ReleaseDelegations provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) ReleaseDelegations(ctx context.Context, in *proto.ReleaseDelegationsRequest, opts ...grpc.CallOption) (*proto.ReleaseDelegationsReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1116,9 +1125,9 @@ type MockRpcFsClient_ReleaseDelegations_Call struct {
 //   - ctx context.Context
 //   - in *proto.ReleaseDelegationsRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) ReleaseDelegations(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_ReleaseDelegations_Call {
+func (_e *MockRpcFsClient_Expecter) ReleaseDelegations(ctx any, in any, opts ...any) *MockRpcFsClient_ReleaseDelegations_Call {
 	return &MockRpcFsClient_ReleaseDelegations_Call{Call: _e.mock.On("ReleaseDelegations",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_ReleaseDelegations_Call) Run(run func(ctx context.Context, in *proto.ReleaseDelegationsRequest, opts ...grpc.CallOption)) *MockRpcFsClient_ReleaseDelegations_Call {
@@ -1161,11 +1170,11 @@ func (_c *MockRpcFsClient_ReleaseDelegations_Call) RunAndReturn(run func(ctx con
 // RemoveXAttr provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) RemoveXAttr(ctx context.Context, in *proto.RemoveXAttrRequest, opts ...grpc.CallOption) (*proto.RemoveXAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1203,9 +1212,9 @@ type MockRpcFsClient_RemoveXAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.RemoveXAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) RemoveXAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_RemoveXAttr_Call {
+func (_e *MockRpcFsClient_Expecter) RemoveXAttr(ctx any, in any, opts ...any) *MockRpcFsClient_RemoveXAttr_Call {
 	return &MockRpcFsClient_RemoveXAttr_Call{Call: _e.mock.On("RemoveXAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_RemoveXAttr_Call) Run(run func(ctx context.Context, in *proto.RemoveXAttrRequest, opts ...grpc.CallOption)) *MockRpcFsClient_RemoveXAttr_Call {
@@ -1248,11 +1257,11 @@ func (_c *MockRpcFsClient_RemoveXAttr_Call) RunAndReturn(run func(ctx context.Co
 // Rename provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Rename(ctx context.Context, in *proto.RenameRequest, opts ...grpc.CallOption) (*proto.RenameReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1290,9 +1299,9 @@ type MockRpcFsClient_Rename_Call struct {
 //   - ctx context.Context
 //   - in *proto.RenameRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Rename(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Rename_Call {
+func (_e *MockRpcFsClient_Expecter) Rename(ctx any, in any, opts ...any) *MockRpcFsClient_Rename_Call {
 	return &MockRpcFsClient_Rename_Call{Call: _e.mock.On("Rename",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Rename_Call) Run(run func(ctx context.Context, in *proto.RenameRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Rename_Call {
@@ -1335,11 +1344,11 @@ func (_c *MockRpcFsClient_Rename_Call) RunAndReturn(run func(ctx context.Context
 // Rmdir provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Rmdir(ctx context.Context, in *proto.RmdirRequest, opts ...grpc.CallOption) (*proto.RmdirReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1377,9 +1386,9 @@ type MockRpcFsClient_Rmdir_Call struct {
 //   - ctx context.Context
 //   - in *proto.RmdirRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Rmdir(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Rmdir_Call {
+func (_e *MockRpcFsClient_Expecter) Rmdir(ctx any, in any, opts ...any) *MockRpcFsClient_Rmdir_Call {
 	return &MockRpcFsClient_Rmdir_Call{Call: _e.mock.On("Rmdir",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Rmdir_Call) Run(run func(ctx context.Context, in *proto.RmdirRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Rmdir_Call {
@@ -1422,11 +1431,11 @@ func (_c *MockRpcFsClient_Rmdir_Call) RunAndReturn(run func(ctx context.Context,
 // SetAttr provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) SetAttr(ctx context.Context, in *proto.SetAttrRequest, opts ...grpc.CallOption) (*proto.SetAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1464,9 +1473,9 @@ type MockRpcFsClient_SetAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.SetAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) SetAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_SetAttr_Call {
+func (_e *MockRpcFsClient_Expecter) SetAttr(ctx any, in any, opts ...any) *MockRpcFsClient_SetAttr_Call {
 	return &MockRpcFsClient_SetAttr_Call{Call: _e.mock.On("SetAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_SetAttr_Call) Run(run func(ctx context.Context, in *proto.SetAttrRequest, opts ...grpc.CallOption)) *MockRpcFsClient_SetAttr_Call {
@@ -1509,11 +1518,11 @@ func (_c *MockRpcFsClient_SetAttr_Call) RunAndReturn(run func(ctx context.Contex
 // SetXAttr provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) SetXAttr(ctx context.Context, in *proto.SetXAttrRequest, opts ...grpc.CallOption) (*proto.SetXAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1551,9 +1560,9 @@ type MockRpcFsClient_SetXAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.SetXAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) SetXAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_SetXAttr_Call {
+func (_e *MockRpcFsClient_Expecter) SetXAttr(ctx any, in any, opts ...any) *MockRpcFsClient_SetXAttr_Call {
 	return &MockRpcFsClient_SetXAttr_Call{Call: _e.mock.On("SetXAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_SetXAttr_Call) Run(run func(ctx context.Context, in *proto.SetXAttrRequest, opts ...grpc.CallOption)) *MockRpcFsClient_SetXAttr_Call {
@@ -1596,11 +1605,11 @@ func (_c *MockRpcFsClient_SetXAttr_Call) RunAndReturn(run func(ctx context.Conte
 // StatFs provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) StatFs(ctx context.Context, in *proto.StatFsRequest, opts ...grpc.CallOption) (*proto.StatFsReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1638,9 +1647,9 @@ type MockRpcFsClient_StatFs_Call struct {
 //   - ctx context.Context
 //   - in *proto.StatFsRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) StatFs(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_StatFs_Call {
+func (_e *MockRpcFsClient_Expecter) StatFs(ctx any, in any, opts ...any) *MockRpcFsClient_StatFs_Call {
 	return &MockRpcFsClient_StatFs_Call{Call: _e.mock.On("StatFs",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_StatFs_Call) Run(run func(ctx context.Context, in *proto.StatFsRequest, opts ...grpc.CallOption)) *MockRpcFsClient_StatFs_Call {
@@ -1683,11 +1692,11 @@ func (_c *MockRpcFsClient_StatFs_Call) RunAndReturn(run func(ctx context.Context
 // Subscribe provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Subscribe(ctx context.Context, in *proto.SubscribeRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[proto.SubscribeEvent], error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1725,9 +1734,9 @@ type MockRpcFsClient_Subscribe_Call struct {
 //   - ctx context.Context
 //   - in *proto.SubscribeRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Subscribe(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Subscribe_Call {
+func (_e *MockRpcFsClient_Expecter) Subscribe(ctx any, in any, opts ...any) *MockRpcFsClient_Subscribe_Call {
 	return &MockRpcFsClient_Subscribe_Call{Call: _e.mock.On("Subscribe",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Subscribe_Call) Run(run func(ctx context.Context, in *proto.SubscribeRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Subscribe_Call {
@@ -1770,11 +1779,11 @@ func (_c *MockRpcFsClient_Subscribe_Call) RunAndReturn(run func(ctx context.Cont
 // Symlink provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Symlink(ctx context.Context, in *proto.SymlinkRequest, opts ...grpc.CallOption) (*proto.SymlinkReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1812,9 +1821,9 @@ type MockRpcFsClient_Symlink_Call struct {
 //   - ctx context.Context
 //   - in *proto.SymlinkRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Symlink(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Symlink_Call {
+func (_e *MockRpcFsClient_Expecter) Symlink(ctx any, in any, opts ...any) *MockRpcFsClient_Symlink_Call {
 	return &MockRpcFsClient_Symlink_Call{Call: _e.mock.On("Symlink",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Symlink_Call) Run(run func(ctx context.Context, in *proto.SymlinkRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Symlink_Call {
@@ -1857,11 +1866,11 @@ func (_c *MockRpcFsClient_Symlink_Call) RunAndReturn(run func(ctx context.Contex
 // Unlink provides a mock function for the type MockRpcFsClient
 func (_mock *MockRpcFsClient) Unlink(ctx context.Context, in *proto.UnlinkRequest, opts ...grpc.CallOption) (*proto.UnlinkReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1899,9 +1908,9 @@ type MockRpcFsClient_Unlink_Call struct {
 //   - ctx context.Context
 //   - in *proto.UnlinkRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFsClient_Expecter) Unlink(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFsClient_Unlink_Call {
+func (_e *MockRpcFsClient_Expecter) Unlink(ctx any, in any, opts ...any) *MockRpcFsClient_Unlink_Call {
 	return &MockRpcFsClient_Unlink_Call{Call: _e.mock.On("Unlink",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFsClient_Unlink_Call) Run(run func(ctx context.Context, in *proto.UnlinkRequest, opts ...grpc.CallOption)) *MockRpcFsClient_Unlink_Call {

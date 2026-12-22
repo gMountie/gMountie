@@ -19,10 +19,19 @@ func NewMockFileSystem(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockFileSystem {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockFileSystem{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -67,7 +76,7 @@ type MockFileSystem_Access_Call struct {
 //   - name string
 //   - mode uint32
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Access(ctx interface{}, name interface{}, mode interface{}, caller interface{}) *MockFileSystem_Access_Call {
+func (_e *MockFileSystem_Expecter) Access(ctx any, name any, mode any, caller any) *MockFileSystem_Access_Call {
 	return &MockFileSystem_Access_Call{Call: _e.mock.On("Access", ctx, name, mode, caller)}
 }
 
@@ -192,7 +201,7 @@ type MockFileSystem_Create_Call struct {
 //   - flags uint32
 //   - mode uint32
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Create(ctx interface{}, name interface{}, flags interface{}, mode interface{}, caller interface{}) *MockFileSystem_Create_Call {
+func (_e *MockFileSystem_Expecter) Create(ctx any, name any, flags any, mode any, caller any) *MockFileSystem_Create_Call {
 	return &MockFileSystem_Create_Call{Call: _e.mock.On("Create", ctx, name, flags, mode, caller)}
 }
 
@@ -266,7 +275,7 @@ type MockFileSystem_FsyncPath_Call struct {
 //   - name string
 //   - datasync bool
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) FsyncPath(ctx interface{}, name interface{}, datasync interface{}, caller interface{}) *MockFileSystem_FsyncPath_Call {
+func (_e *MockFileSystem_Expecter) FsyncPath(ctx any, name any, datasync any, caller any) *MockFileSystem_FsyncPath_Call {
 	return &MockFileSystem_FsyncPath_Call{Call: _e.mock.On("FsyncPath", ctx, name, datasync, caller)}
 }
 
@@ -345,7 +354,7 @@ type MockFileSystem_GetAttr_Call struct {
 //   - ctx context.Context
 //   - name string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) GetAttr(ctx interface{}, name interface{}, caller interface{}) *MockFileSystem_GetAttr_Call {
+func (_e *MockFileSystem_Expecter) GetAttr(ctx any, name any, caller any) *MockFileSystem_GetAttr_Call {
 	return &MockFileSystem_GetAttr_Call{Call: _e.mock.On("GetAttr", ctx, name, caller)}
 }
 
@@ -420,7 +429,7 @@ type MockFileSystem_GetXAttr_Call struct {
 //   - name string
 //   - attr string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) GetXAttr(ctx interface{}, name interface{}, attr interface{}, caller interface{}) *MockFileSystem_GetXAttr_Call {
+func (_e *MockFileSystem_Expecter) GetXAttr(ctx any, name any, attr any, caller any) *MockFileSystem_GetXAttr_Call {
 	return &MockFileSystem_GetXAttr_Call{Call: _e.mock.On("GetXAttr", ctx, name, attr, caller)}
 }
 
@@ -489,7 +498,7 @@ type MockFileSystem_Link_Call struct {
 //   - oldName string
 //   - newName string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Link(ctx interface{}, oldName interface{}, newName interface{}, caller interface{}) *MockFileSystem_Link_Call {
+func (_e *MockFileSystem_Expecter) Link(ctx any, oldName any, newName any, caller any) *MockFileSystem_Link_Call {
 	return &MockFileSystem_Link_Call{Call: _e.mock.On("Link", ctx, oldName, newName, caller)}
 }
 
@@ -568,7 +577,7 @@ type MockFileSystem_ListXAttr_Call struct {
 //   - ctx context.Context
 //   - name string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) ListXAttr(ctx interface{}, name interface{}, caller interface{}) *MockFileSystem_ListXAttr_Call {
+func (_e *MockFileSystem_Expecter) ListXAttr(ctx any, name any, caller any) *MockFileSystem_ListXAttr_Call {
 	return &MockFileSystem_ListXAttr_Call{Call: _e.mock.On("ListXAttr", ctx, name, caller)}
 }
 
@@ -632,7 +641,7 @@ type MockFileSystem_Mkdir_Call struct {
 //   - name string
 //   - mode uint32
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Mkdir(ctx interface{}, name interface{}, mode interface{}, caller interface{}) *MockFileSystem_Mkdir_Call {
+func (_e *MockFileSystem_Expecter) Mkdir(ctx any, name any, mode any, caller any) *MockFileSystem_Mkdir_Call {
 	return &MockFileSystem_Mkdir_Call{Call: _e.mock.On("Mkdir", ctx, name, mode, caller)}
 }
 
@@ -712,7 +721,7 @@ type MockFileSystem_Open_Call struct {
 //   - name string
 //   - flags uint32
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Open(ctx interface{}, name interface{}, flags interface{}, caller interface{}) *MockFileSystem_Open_Call {
+func (_e *MockFileSystem_Expecter) Open(ctx any, name any, flags any, caller any) *MockFileSystem_Open_Call {
 	return &MockFileSystem_Open_Call{Call: _e.mock.On("Open", ctx, name, flags, caller)}
 }
 
@@ -791,7 +800,7 @@ type MockFileSystem_ReadDir_Call struct {
 //   - opts vfs.ReadDirOptions
 //   - caller *fuse.Caller
 //   - emit func([]vfs.DirEntryPlus) error
-func (_e *MockFileSystem_Expecter) ReadDir(ctx interface{}, name interface{}, opts interface{}, caller interface{}, emit interface{}) *MockFileSystem_ReadDir_Call {
+func (_e *MockFileSystem_Expecter) ReadDir(ctx any, name any, opts any, caller any, emit any) *MockFileSystem_ReadDir_Call {
 	return &MockFileSystem_ReadDir_Call{Call: _e.mock.On("ReadDir", ctx, name, opts, caller, emit)}
 }
 
@@ -873,7 +882,7 @@ type MockFileSystem_Readlink_Call struct {
 //   - ctx context.Context
 //   - name string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Readlink(ctx interface{}, name interface{}, caller interface{}) *MockFileSystem_Readlink_Call {
+func (_e *MockFileSystem_Expecter) Readlink(ctx any, name any, caller any) *MockFileSystem_Readlink_Call {
 	return &MockFileSystem_Readlink_Call{Call: _e.mock.On("Readlink", ctx, name, caller)}
 }
 
@@ -937,7 +946,7 @@ type MockFileSystem_RemoveXAttr_Call struct {
 //   - name string
 //   - attr string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) RemoveXAttr(ctx interface{}, name interface{}, attr interface{}, caller interface{}) *MockFileSystem_RemoveXAttr_Call {
+func (_e *MockFileSystem_Expecter) RemoveXAttr(ctx any, name any, attr any, caller any) *MockFileSystem_RemoveXAttr_Call {
 	return &MockFileSystem_RemoveXAttr_Call{Call: _e.mock.On("RemoveXAttr", ctx, name, attr, caller)}
 }
 
@@ -1007,7 +1016,7 @@ type MockFileSystem_Rename_Call struct {
 //   - newName string
 //   - flags uint32
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Rename(ctx interface{}, oldName interface{}, newName interface{}, flags interface{}, caller interface{}) *MockFileSystem_Rename_Call {
+func (_e *MockFileSystem_Expecter) Rename(ctx any, oldName any, newName any, flags any, caller any) *MockFileSystem_Rename_Call {
 	return &MockFileSystem_Rename_Call{Call: _e.mock.On("Rename", ctx, oldName, newName, flags, caller)}
 }
 
@@ -1080,7 +1089,7 @@ type MockFileSystem_Rmdir_Call struct {
 //   - ctx context.Context
 //   - name string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Rmdir(ctx interface{}, name interface{}, caller interface{}) *MockFileSystem_Rmdir_Call {
+func (_e *MockFileSystem_Expecter) Rmdir(ctx any, name any, caller any) *MockFileSystem_Rmdir_Call {
 	return &MockFileSystem_Rmdir_Call{Call: _e.mock.On("Rmdir", ctx, name, caller)}
 }
 
@@ -1142,7 +1151,7 @@ type MockFileSystem_RunAs_Call struct {
 // RunAs is a helper method to define mock.On call
 //   - ctx context.Context
 //   - op func()
-func (_e *MockFileSystem_Expecter) RunAs(ctx interface{}, op interface{}) *MockFileSystem_RunAs_Call {
+func (_e *MockFileSystem_Expecter) RunAs(ctx any, op any) *MockFileSystem_RunAs_Call {
 	return &MockFileSystem_RunAs_Call{Call: _e.mock.On("RunAs", ctx, op)}
 }
 
@@ -1210,7 +1219,7 @@ type MockFileSystem_SetAttr_Call struct {
 //   - name string
 //   - in *vfs.SetAttrIn
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) SetAttr(ctx interface{}, name interface{}, in interface{}, caller interface{}) *MockFileSystem_SetAttr_Call {
+func (_e *MockFileSystem_Expecter) SetAttr(ctx any, name any, in any, caller any) *MockFileSystem_SetAttr_Call {
 	return &MockFileSystem_SetAttr_Call{Call: _e.mock.On("SetAttr", ctx, name, in, caller)}
 }
 
@@ -1281,7 +1290,7 @@ type MockFileSystem_SetXAttr_Call struct {
 //   - data []byte
 //   - flags int
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) SetXAttr(ctx interface{}, name interface{}, attr interface{}, data interface{}, flags interface{}, caller interface{}) *MockFileSystem_SetXAttr_Call {
+func (_e *MockFileSystem_Expecter) SetXAttr(ctx any, name any, attr any, data any, flags any, caller any) *MockFileSystem_SetXAttr_Call {
 	return &MockFileSystem_SetXAttr_Call{Call: _e.mock.On("SetXAttr", ctx, name, attr, data, flags, caller)}
 }
 
@@ -1360,7 +1369,7 @@ type MockFileSystem_StatFs_Call struct {
 // StatFs is a helper method to define mock.On call
 //   - ctx context.Context
 //   - name string
-func (_e *MockFileSystem_Expecter) StatFs(ctx interface{}, name interface{}) *MockFileSystem_StatFs_Call {
+func (_e *MockFileSystem_Expecter) StatFs(ctx any, name any) *MockFileSystem_StatFs_Call {
 	return &MockFileSystem_StatFs_Call{Call: _e.mock.On("StatFs", ctx, name)}
 }
 
@@ -1419,7 +1428,7 @@ type MockFileSystem_Symlink_Call struct {
 //   - value string
 //   - linkName string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Symlink(ctx interface{}, value interface{}, linkName interface{}, caller interface{}) *MockFileSystem_Symlink_Call {
+func (_e *MockFileSystem_Expecter) Symlink(ctx any, value any, linkName any, caller any) *MockFileSystem_Symlink_Call {
 	return &MockFileSystem_Symlink_Call{Call: _e.mock.On("Symlink", ctx, value, linkName, caller)}
 }
 
@@ -1487,7 +1496,7 @@ type MockFileSystem_Unlink_Call struct {
 //   - ctx context.Context
 //   - name string
 //   - caller *fuse.Caller
-func (_e *MockFileSystem_Expecter) Unlink(ctx interface{}, name interface{}, caller interface{}) *MockFileSystem_Unlink_Call {
+func (_e *MockFileSystem_Expecter) Unlink(ctx any, name any, caller any) *MockFileSystem_Unlink_Call {
 	return &MockFileSystem_Unlink_Call{Call: _e.mock.On("Unlink", ctx, name, caller)}
 }
 

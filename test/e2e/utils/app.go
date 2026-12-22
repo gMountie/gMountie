@@ -839,6 +839,15 @@ func (c *AppTestingContext) serveBackground() {
 	}()
 }
 
+// joinServe waits for the serve goroutine after a Stop and drains its result,
+// so serveBackground can be called again. The server was stopped on purpose, so
+// an error is only logged.
+func (c *AppTestingContext) joinServe() {
+	if err := <-c.serveErrCh; err != nil {
+		log.Log.Warn("test server exited with an error", zap.Error(err))
+	}
+}
+
 // waitHealthy polls c.client.Version().Get until the server replies or
 // deadline elapses. No session or volume is required for the Version RPC;
 // it probes the gRPC transport being up and accepting TLS + auth without
@@ -1103,8 +1112,7 @@ func (c *AppTestingContext) Start() error {
 // observe the connection drop and begin its recovery backoff.
 func (c *AppTestingContext) StopServer() {
 	c.server.Stop(true)
-	// Drain the channel so serveBackground can be called again.
-	<-c.serveErrCh
+	c.joinServe()
 }
 
 // KillServer immediately stops the running gRPC server (non-graceful) and
@@ -1117,8 +1125,7 @@ func (c *AppTestingContext) StopServer() {
 // instead of StopServer.
 func (c *AppTestingContext) KillServer() {
 	c.server.Stop(false)
-	// Drain the channel so serveBackground can be called again.
-	<-c.serveErrCh
+	c.joinServe()
 }
 
 // StartServer rebuilds and re-serves the gRPC server over the same TCP
@@ -1260,7 +1267,7 @@ func (c *AppTestingContext) Close() error {
 	c.server.Stop(len(errs) == 0)
 	// Drain the serve goroutine if Start was called.
 	if c.serveErrCh != nil {
-		<-c.serveErrCh
+		c.joinServe()
 	}
 	// Shut down the proxy if one was created by WithProxy.
 	if c.proxy != nil {

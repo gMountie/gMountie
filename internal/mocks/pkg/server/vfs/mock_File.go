@@ -18,10 +18,19 @@ func NewMockFile(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockFile {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockFile{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -65,7 +74,7 @@ type MockFile_Allocate_Call struct {
 //   - off uint64
 //   - size uint64
 //   - mode uint32
-func (_e *MockFile_Expecter) Allocate(off interface{}, size interface{}, mode interface{}) *MockFile_Allocate_Call {
+func (_e *MockFile_Expecter) Allocate(off any, size any, mode any) *MockFile_Allocate_Call {
 	return &MockFile_Allocate_Call{Call: _e.mock.On("Allocate", off, size, mode)}
 }
 
@@ -170,7 +179,7 @@ type MockFile_Fsync_Call struct {
 
 // Fsync is a helper method to define mock.On call
 //   - flags int
-func (_e *MockFile_Expecter) Fsync(flags interface{}) *MockFile_Fsync_Call {
+func (_e *MockFile_Expecter) Fsync(flags any) *MockFile_Fsync_Call {
 	return &MockFile_Fsync_Call{Call: _e.mock.On("Fsync", flags)}
 }
 
@@ -221,7 +230,7 @@ type MockFile_GetAttr_Call struct {
 
 // GetAttr is a helper method to define mock.On call
 //   - out *fuse.Attr
-func (_e *MockFile_Expecter) GetAttr(out interface{}) *MockFile_GetAttr_Call {
+func (_e *MockFile_Expecter) GetAttr(out any) *MockFile_GetAttr_Call {
 	return &MockFile_GetAttr_Call{Call: _e.mock.On("GetAttr", out)}
 }
 
@@ -275,7 +284,7 @@ type MockFile_GetLk_Call struct {
 //   - lk *fuse.FileLock
 //   - flags uint32
 //   - out *fuse.FileLock
-func (_e *MockFile_Expecter) GetLk(owner interface{}, lk interface{}, flags interface{}, out interface{}) *MockFile_GetLk_Call {
+func (_e *MockFile_Expecter) GetLk(owner any, lk any, flags any, out any) *MockFile_GetLk_Call {
 	return &MockFile_GetLk_Call{Call: _e.mock.On("GetLk", owner, lk, flags, out)}
 }
 
@@ -353,7 +362,7 @@ type MockFile_Read_Call struct {
 // Read is a helper method to define mock.On call
 //   - dest []byte
 //   - off int64
-func (_e *MockFile_Expecter) Read(dest interface{}, off interface{}) *MockFile_Read_Call {
+func (_e *MockFile_Expecter) Read(dest any, off any) *MockFile_Read_Call {
 	return &MockFile_Read_Call{Call: _e.mock.On("Read", dest, off)}
 }
 
@@ -451,7 +460,7 @@ type MockFile_SetAttr_Call struct {
 
 // SetAttr is a helper method to define mock.On call
 //   - in *vfs.SetAttrIn
-func (_e *MockFile_Expecter) SetAttr(in interface{}) *MockFile_SetAttr_Call {
+func (_e *MockFile_Expecter) SetAttr(in any) *MockFile_SetAttr_Call {
 	return &MockFile_SetAttr_Call{Call: _e.mock.On("SetAttr", in)}
 }
 
@@ -504,7 +513,7 @@ type MockFile_SetLk_Call struct {
 //   - owner uint64
 //   - lk *fuse.FileLock
 //   - flags uint32
-func (_e *MockFile_Expecter) SetLk(owner interface{}, lk interface{}, flags interface{}) *MockFile_SetLk_Call {
+func (_e *MockFile_Expecter) SetLk(owner any, lk any, flags any) *MockFile_SetLk_Call {
 	return &MockFile_SetLk_Call{Call: _e.mock.On("SetLk", owner, lk, flags)}
 }
 
@@ -567,7 +576,7 @@ type MockFile_SetLkw_Call struct {
 //   - owner uint64
 //   - lk *fuse.FileLock
 //   - flags uint32
-func (_e *MockFile_Expecter) SetLkw(owner interface{}, lk interface{}, flags interface{}) *MockFile_SetLkw_Call {
+func (_e *MockFile_Expecter) SetLkw(owner any, lk any, flags any) *MockFile_SetLkw_Call {
 	return &MockFile_SetLkw_Call{Call: _e.mock.On("SetLkw", owner, lk, flags)}
 }
 
@@ -638,7 +647,7 @@ type MockFile_Write_Call struct {
 // Write is a helper method to define mock.On call
 //   - data []byte
 //   - off int64
-func (_e *MockFile_Expecter) Write(data interface{}, off interface{}) *MockFile_Write_Call {
+func (_e *MockFile_Expecter) Write(data any, off any) *MockFile_Write_Call {
 	return &MockFile_Write_Call{Call: _e.mock.On("Write", data, off)}
 }
 

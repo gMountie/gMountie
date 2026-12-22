@@ -18,10 +18,19 @@ func NewMockRpcFileClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockRpcFileClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockRpcFileClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -42,11 +51,11 @@ func (_m *MockRpcFileClient) EXPECT() *MockRpcFileClient_Expecter {
 // Allocate provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Allocate(ctx context.Context, in *proto.AllocateRequest, opts ...grpc.CallOption) (*proto.AllocateReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -84,9 +93,9 @@ type MockRpcFileClient_Allocate_Call struct {
 //   - ctx context.Context
 //   - in *proto.AllocateRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Allocate(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Allocate_Call {
+func (_e *MockRpcFileClient_Expecter) Allocate(ctx any, in any, opts ...any) *MockRpcFileClient_Allocate_Call {
 	return &MockRpcFileClient_Allocate_Call{Call: _e.mock.On("Allocate",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Allocate_Call) Run(run func(ctx context.Context, in *proto.AllocateRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Allocate_Call {
@@ -129,11 +138,11 @@ func (_c *MockRpcFileClient_Allocate_Call) RunAndReturn(run func(ctx context.Con
 // CopyFileRange provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) CopyFileRange(ctx context.Context, in *proto.CopyFileRangeRequest, opts ...grpc.CallOption) (*proto.CopyFileRangeReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -171,9 +180,9 @@ type MockRpcFileClient_CopyFileRange_Call struct {
 //   - ctx context.Context
 //   - in *proto.CopyFileRangeRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) CopyFileRange(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_CopyFileRange_Call {
+func (_e *MockRpcFileClient_Expecter) CopyFileRange(ctx any, in any, opts ...any) *MockRpcFileClient_CopyFileRange_Call {
 	return &MockRpcFileClient_CopyFileRange_Call{Call: _e.mock.On("CopyFileRange",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_CopyFileRange_Call) Run(run func(ctx context.Context, in *proto.CopyFileRangeRequest, opts ...grpc.CallOption)) *MockRpcFileClient_CopyFileRange_Call {
@@ -216,11 +225,11 @@ func (_c *MockRpcFileClient_CopyFileRange_Call) RunAndReturn(run func(ctx contex
 // Create provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Create(ctx context.Context, in *proto.CreateRequest, opts ...grpc.CallOption) (*proto.CreateReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -258,9 +267,9 @@ type MockRpcFileClient_Create_Call struct {
 //   - ctx context.Context
 //   - in *proto.CreateRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Create(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Create_Call {
+func (_e *MockRpcFileClient_Expecter) Create(ctx any, in any, opts ...any) *MockRpcFileClient_Create_Call {
 	return &MockRpcFileClient_Create_Call{Call: _e.mock.On("Create",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Create_Call) Run(run func(ctx context.Context, in *proto.CreateRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Create_Call {
@@ -303,11 +312,11 @@ func (_c *MockRpcFileClient_Create_Call) RunAndReturn(run func(ctx context.Conte
 // FGetAttr provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) FGetAttr(ctx context.Context, in *proto.FGetAttrRequest, opts ...grpc.CallOption) (*proto.FGetAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -345,9 +354,9 @@ type MockRpcFileClient_FGetAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.FGetAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) FGetAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_FGetAttr_Call {
+func (_e *MockRpcFileClient_Expecter) FGetAttr(ctx any, in any, opts ...any) *MockRpcFileClient_FGetAttr_Call {
 	return &MockRpcFileClient_FGetAttr_Call{Call: _e.mock.On("FGetAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_FGetAttr_Call) Run(run func(ctx context.Context, in *proto.FGetAttrRequest, opts ...grpc.CallOption)) *MockRpcFileClient_FGetAttr_Call {
@@ -390,11 +399,11 @@ func (_c *MockRpcFileClient_FGetAttr_Call) RunAndReturn(run func(ctx context.Con
 // FSetAttr provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) FSetAttr(ctx context.Context, in *proto.FSetAttrRequest, opts ...grpc.CallOption) (*proto.FSetAttrReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -432,9 +441,9 @@ type MockRpcFileClient_FSetAttr_Call struct {
 //   - ctx context.Context
 //   - in *proto.FSetAttrRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) FSetAttr(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_FSetAttr_Call {
+func (_e *MockRpcFileClient_Expecter) FSetAttr(ctx any, in any, opts ...any) *MockRpcFileClient_FSetAttr_Call {
 	return &MockRpcFileClient_FSetAttr_Call{Call: _e.mock.On("FSetAttr",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_FSetAttr_Call) Run(run func(ctx context.Context, in *proto.FSetAttrRequest, opts ...grpc.CallOption)) *MockRpcFileClient_FSetAttr_Call {
@@ -477,11 +486,11 @@ func (_c *MockRpcFileClient_FSetAttr_Call) RunAndReturn(run func(ctx context.Con
 // Flush provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Flush(ctx context.Context, in *proto.FlushRequest, opts ...grpc.CallOption) (*proto.FlushReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -519,9 +528,9 @@ type MockRpcFileClient_Flush_Call struct {
 //   - ctx context.Context
 //   - in *proto.FlushRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Flush(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Flush_Call {
+func (_e *MockRpcFileClient_Expecter) Flush(ctx any, in any, opts ...any) *MockRpcFileClient_Flush_Call {
 	return &MockRpcFileClient_Flush_Call{Call: _e.mock.On("Flush",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Flush_Call) Run(run func(ctx context.Context, in *proto.FlushRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Flush_Call {
@@ -564,11 +573,11 @@ func (_c *MockRpcFileClient_Flush_Call) RunAndReturn(run func(ctx context.Contex
 // Fsync provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Fsync(ctx context.Context, in *proto.FsyncRequest, opts ...grpc.CallOption) (*proto.FsyncReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -606,9 +615,9 @@ type MockRpcFileClient_Fsync_Call struct {
 //   - ctx context.Context
 //   - in *proto.FsyncRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Fsync(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Fsync_Call {
+func (_e *MockRpcFileClient_Expecter) Fsync(ctx any, in any, opts ...any) *MockRpcFileClient_Fsync_Call {
 	return &MockRpcFileClient_Fsync_Call{Call: _e.mock.On("Fsync",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Fsync_Call) Run(run func(ctx context.Context, in *proto.FsyncRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Fsync_Call {
@@ -651,11 +660,11 @@ func (_c *MockRpcFileClient_Fsync_Call) RunAndReturn(run func(ctx context.Contex
 // GetLk provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) GetLk(ctx context.Context, in *proto.GetLkRequest, opts ...grpc.CallOption) (*proto.GetLkReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -693,9 +702,9 @@ type MockRpcFileClient_GetLk_Call struct {
 //   - ctx context.Context
 //   - in *proto.GetLkRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) GetLk(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_GetLk_Call {
+func (_e *MockRpcFileClient_Expecter) GetLk(ctx any, in any, opts ...any) *MockRpcFileClient_GetLk_Call {
 	return &MockRpcFileClient_GetLk_Call{Call: _e.mock.On("GetLk",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_GetLk_Call) Run(run func(ctx context.Context, in *proto.GetLkRequest, opts ...grpc.CallOption)) *MockRpcFileClient_GetLk_Call {
@@ -738,11 +747,11 @@ func (_c *MockRpcFileClient_GetLk_Call) RunAndReturn(run func(ctx context.Contex
 // Lseek provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Lseek(ctx context.Context, in *proto.LseekRequest, opts ...grpc.CallOption) (*proto.LseekReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -780,9 +789,9 @@ type MockRpcFileClient_Lseek_Call struct {
 //   - ctx context.Context
 //   - in *proto.LseekRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Lseek(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Lseek_Call {
+func (_e *MockRpcFileClient_Expecter) Lseek(ctx any, in any, opts ...any) *MockRpcFileClient_Lseek_Call {
 	return &MockRpcFileClient_Lseek_Call{Call: _e.mock.On("Lseek",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Lseek_Call) Run(run func(ctx context.Context, in *proto.LseekRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Lseek_Call {
@@ -825,11 +834,11 @@ func (_c *MockRpcFileClient_Lseek_Call) RunAndReturn(run func(ctx context.Contex
 // Open provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Open(ctx context.Context, in *proto.OpenRequest, opts ...grpc.CallOption) (*proto.OpenReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -867,9 +876,9 @@ type MockRpcFileClient_Open_Call struct {
 //   - ctx context.Context
 //   - in *proto.OpenRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Open(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Open_Call {
+func (_e *MockRpcFileClient_Expecter) Open(ctx any, in any, opts ...any) *MockRpcFileClient_Open_Call {
 	return &MockRpcFileClient_Open_Call{Call: _e.mock.On("Open",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Open_Call) Run(run func(ctx context.Context, in *proto.OpenRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Open_Call {
@@ -912,11 +921,11 @@ func (_c *MockRpcFileClient_Open_Call) RunAndReturn(run func(ctx context.Context
 // Read provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Read(ctx context.Context, in *proto.ReadRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[proto.ReadFrame], error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -954,9 +963,9 @@ type MockRpcFileClient_Read_Call struct {
 //   - ctx context.Context
 //   - in *proto.ReadRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Read(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Read_Call {
+func (_e *MockRpcFileClient_Expecter) Read(ctx any, in any, opts ...any) *MockRpcFileClient_Read_Call {
 	return &MockRpcFileClient_Read_Call{Call: _e.mock.On("Read",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Read_Call) Run(run func(ctx context.Context, in *proto.ReadRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Read_Call {
@@ -999,11 +1008,11 @@ func (_c *MockRpcFileClient_Read_Call) RunAndReturn(run func(ctx context.Context
 // Release provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Release(ctx context.Context, in *proto.ReleaseRequest, opts ...grpc.CallOption) (*proto.ReleaseReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1041,9 +1050,9 @@ type MockRpcFileClient_Release_Call struct {
 //   - ctx context.Context
 //   - in *proto.ReleaseRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Release(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_Release_Call {
+func (_e *MockRpcFileClient_Expecter) Release(ctx any, in any, opts ...any) *MockRpcFileClient_Release_Call {
 	return &MockRpcFileClient_Release_Call{Call: _e.mock.On("Release",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Release_Call) Run(run func(ctx context.Context, in *proto.ReleaseRequest, opts ...grpc.CallOption)) *MockRpcFileClient_Release_Call {
@@ -1086,11 +1095,11 @@ func (_c *MockRpcFileClient_Release_Call) RunAndReturn(run func(ctx context.Cont
 // SetLk provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) SetLk(ctx context.Context, in *proto.SetLkRequest, opts ...grpc.CallOption) (*proto.SetLkReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1128,9 +1137,9 @@ type MockRpcFileClient_SetLk_Call struct {
 //   - ctx context.Context
 //   - in *proto.SetLkRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) SetLk(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_SetLk_Call {
+func (_e *MockRpcFileClient_Expecter) SetLk(ctx any, in any, opts ...any) *MockRpcFileClient_SetLk_Call {
 	return &MockRpcFileClient_SetLk_Call{Call: _e.mock.On("SetLk",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_SetLk_Call) Run(run func(ctx context.Context, in *proto.SetLkRequest, opts ...grpc.CallOption)) *MockRpcFileClient_SetLk_Call {
@@ -1173,11 +1182,11 @@ func (_c *MockRpcFileClient_SetLk_Call) RunAndReturn(run func(ctx context.Contex
 // SetLkw provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) SetLkw(ctx context.Context, in *proto.SetLkwRequest, opts ...grpc.CallOption) (*proto.SetLkwReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1215,9 +1224,9 @@ type MockRpcFileClient_SetLkw_Call struct {
 //   - ctx context.Context
 //   - in *proto.SetLkwRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) SetLkw(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_SetLkw_Call {
+func (_e *MockRpcFileClient_Expecter) SetLkw(ctx any, in any, opts ...any) *MockRpcFileClient_SetLkw_Call {
 	return &MockRpcFileClient_SetLkw_Call{Call: _e.mock.On("SetLkw",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_SetLkw_Call) Run(run func(ctx context.Context, in *proto.SetLkwRequest, opts ...grpc.CallOption)) *MockRpcFileClient_SetLkw_Call {
@@ -1260,11 +1269,11 @@ func (_c *MockRpcFileClient_SetLkw_Call) RunAndReturn(run func(ctx context.Conte
 // Write provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) Write(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[proto.WriteFrame, proto.WriteReply], error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1301,9 +1310,9 @@ type MockRpcFileClient_Write_Call struct {
 // Write is a helper method to define mock.On call
 //   - ctx context.Context
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) Write(ctx interface{}, opts ...interface{}) *MockRpcFileClient_Write_Call {
+func (_e *MockRpcFileClient_Expecter) Write(ctx any, opts ...any) *MockRpcFileClient_Write_Call {
 	return &MockRpcFileClient_Write_Call{Call: _e.mock.On("Write",
-		append([]interface{}{ctx}, opts...)...)}
+		append([]any{ctx}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_Write_Call) Run(run func(ctx context.Context, opts ...grpc.CallOption)) *MockRpcFileClient_Write_Call {
@@ -1341,11 +1350,11 @@ func (_c *MockRpcFileClient_Write_Call) RunAndReturn(run func(ctx context.Contex
 // WriteAndFlush provides a mock function for the type MockRpcFileClient
 func (_mock *MockRpcFileClient) WriteAndFlush(ctx context.Context, in *proto.WriteAndFlushRequest, opts ...grpc.CallOption) (*proto.WriteAndFlushReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -1383,9 +1392,9 @@ type MockRpcFileClient_WriteAndFlush_Call struct {
 //   - ctx context.Context
 //   - in *proto.WriteAndFlushRequest
 //   - opts ...grpc.CallOption
-func (_e *MockRpcFileClient_Expecter) WriteAndFlush(ctx interface{}, in interface{}, opts ...interface{}) *MockRpcFileClient_WriteAndFlush_Call {
+func (_e *MockRpcFileClient_Expecter) WriteAndFlush(ctx any, in any, opts ...any) *MockRpcFileClient_WriteAndFlush_Call {
 	return &MockRpcFileClient_WriteAndFlush_Call{Call: _e.mock.On("WriteAndFlush",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockRpcFileClient_WriteAndFlush_Call) Run(run func(ctx context.Context, in *proto.WriteAndFlushRequest, opts ...grpc.CallOption)) *MockRpcFileClient_WriteAndFlush_Call {

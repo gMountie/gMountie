@@ -18,10 +18,19 @@ func NewMockSessionServiceClient(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockSessionServiceClient {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockSessionServiceClient{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -42,11 +51,11 @@ func (_m *MockSessionServiceClient) EXPECT() *MockSessionServiceClient_Expecter 
 // Create provides a mock function for the type MockSessionServiceClient
 func (_mock *MockSessionServiceClient) Create(ctx context.Context, in *proto.SessionCreateRequest, opts ...grpc.CallOption) (*proto.SessionCreateReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -84,9 +93,9 @@ type MockSessionServiceClient_Create_Call struct {
 //   - ctx context.Context
 //   - in *proto.SessionCreateRequest
 //   - opts ...grpc.CallOption
-func (_e *MockSessionServiceClient_Expecter) Create(ctx interface{}, in interface{}, opts ...interface{}) *MockSessionServiceClient_Create_Call {
+func (_e *MockSessionServiceClient_Expecter) Create(ctx any, in any, opts ...any) *MockSessionServiceClient_Create_Call {
 	return &MockSessionServiceClient_Create_Call{Call: _e.mock.On("Create",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockSessionServiceClient_Create_Call) Run(run func(ctx context.Context, in *proto.SessionCreateRequest, opts ...grpc.CallOption)) *MockSessionServiceClient_Create_Call {
@@ -129,11 +138,11 @@ func (_c *MockSessionServiceClient_Create_Call) RunAndReturn(run func(ctx contex
 // Keepalive provides a mock function for the type MockSessionServiceClient
 func (_mock *MockSessionServiceClient) Keepalive(ctx context.Context, in *proto.KeepaliveRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[proto.KeepalivePing], error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -171,9 +180,9 @@ type MockSessionServiceClient_Keepalive_Call struct {
 //   - ctx context.Context
 //   - in *proto.KeepaliveRequest
 //   - opts ...grpc.CallOption
-func (_e *MockSessionServiceClient_Expecter) Keepalive(ctx interface{}, in interface{}, opts ...interface{}) *MockSessionServiceClient_Keepalive_Call {
+func (_e *MockSessionServiceClient_Expecter) Keepalive(ctx any, in any, opts ...any) *MockSessionServiceClient_Keepalive_Call {
 	return &MockSessionServiceClient_Keepalive_Call{Call: _e.mock.On("Keepalive",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockSessionServiceClient_Keepalive_Call) Run(run func(ctx context.Context, in *proto.KeepaliveRequest, opts ...grpc.CallOption)) *MockSessionServiceClient_Keepalive_Call {
@@ -216,11 +225,11 @@ func (_c *MockSessionServiceClient_Keepalive_Call) RunAndReturn(run func(ctx con
 // Resume provides a mock function for the type MockSessionServiceClient
 func (_mock *MockSessionServiceClient) Resume(ctx context.Context, in *proto.SessionResumeRequest, opts ...grpc.CallOption) (*proto.SessionResumeReply, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -258,9 +267,9 @@ type MockSessionServiceClient_Resume_Call struct {
 //   - ctx context.Context
 //   - in *proto.SessionResumeRequest
 //   - opts ...grpc.CallOption
-func (_e *MockSessionServiceClient_Expecter) Resume(ctx interface{}, in interface{}, opts ...interface{}) *MockSessionServiceClient_Resume_Call {
+func (_e *MockSessionServiceClient_Expecter) Resume(ctx any, in any, opts ...any) *MockSessionServiceClient_Resume_Call {
 	return &MockSessionServiceClient_Resume_Call{Call: _e.mock.On("Resume",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockSessionServiceClient_Resume_Call) Run(run func(ctx context.Context, in *proto.SessionResumeRequest, opts ...grpc.CallOption)) *MockSessionServiceClient_Resume_Call {
@@ -303,11 +312,11 @@ func (_c *MockSessionServiceClient_Resume_Call) RunAndReturn(run func(ctx contex
 // WhoAmI provides a mock function for the type MockSessionServiceClient
 func (_mock *MockSessionServiceClient) WhoAmI(ctx context.Context, in *proto.WhoAmIRequest, opts ...grpc.CallOption) (*proto.Identity, error) {
 	// grpc.CallOption
-	_va := make([]interface{}, len(opts))
+	_va := make([]any, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []interface{}
+	var _ca []any
 	_ca = append(_ca, ctx, in)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
@@ -345,9 +354,9 @@ type MockSessionServiceClient_WhoAmI_Call struct {
 //   - ctx context.Context
 //   - in *proto.WhoAmIRequest
 //   - opts ...grpc.CallOption
-func (_e *MockSessionServiceClient_Expecter) WhoAmI(ctx interface{}, in interface{}, opts ...interface{}) *MockSessionServiceClient_WhoAmI_Call {
+func (_e *MockSessionServiceClient_Expecter) WhoAmI(ctx any, in any, opts ...any) *MockSessionServiceClient_WhoAmI_Call {
 	return &MockSessionServiceClient_WhoAmI_Call{Call: _e.mock.On("WhoAmI",
-		append([]interface{}{ctx, in}, opts...)...)}
+		append([]any{ctx, in}, opts...)...)}
 }
 
 func (_c *MockSessionServiceClient_WhoAmI_Call) Run(run func(ctx context.Context, in *proto.WhoAmIRequest, opts ...grpc.CallOption)) *MockSessionServiceClient_WhoAmI_Call {

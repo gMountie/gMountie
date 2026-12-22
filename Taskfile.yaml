@@ -8,9 +8,9 @@ vars:
   # >= 27 is required: the protos use edition 2023 (#263).
   # The checksum is updated by hand. It stays ABOVE the version: Renovate reads
   # a _SHA256 line right after a version as one it can look up.
-  PROTOC_SHA256: 3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
+  PROTOC_SHA256: 46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8
   # renovate: datasource=github-releases depName=protocolbuffers/protobuf extractVersion=^v(?<version>.+)$
-  PROTOC_VERSION: '29.3'
+  PROTOC_VERSION: '37.1'
   PROTOC_DIR: '{{.ROOT_DIR}}/.tools/protoc-{{.PROTOC_VERSION}}'
 
 tasks:
@@ -91,14 +91,14 @@ tasks:
   gen:mocks:
     cmds:
       - rm -rf internal/mocks
-      - go run github.com/vektra/mockery/v3@v3.7.0
+      - go run github.com/vektra/mockery/v3@v3.9.2
 
   lint:
     cmds:
       # Pinned (not @latest) so the Go module + build caches reliably
       # hit across runs — @latest re-resolves on every invocation.
       # Renovate bumps it (.github/renovate.json, "dev tools").
-      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2 run {{ .LINT_EXTRA_ARGS }} ./...
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run {{ .LINT_EXTRA_ARGS }} ./...
 
   test:
     cmds:
