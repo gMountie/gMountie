@@ -105,11 +105,13 @@ func (n *gMountieNode) livePath() (p string, ok bool) {
 // or (for this client's own changes) never. Addressing the server through a
 // stale name would hit whatever file now holds it, so each name is checked
 // against the inode number and the first that still names this file is used.
+// That includes a file whose newest name has no path any more because its
+// folder is gone: only when no name holds is the file orphaned.
 // Directories and single-name files (nearly every node) cost nothing extra.
 func (n *gMountieNode) resolvedPath(ctx context.Context) (string, bool) {
 	p, ok := n.livePath()
 	parents := n.Parents()
-	if !ok || len(parents) <= 1 {
+	if len(parents) <= 1 {
 		return p, ok
 	}
 	want := n.StableAttr().Ino

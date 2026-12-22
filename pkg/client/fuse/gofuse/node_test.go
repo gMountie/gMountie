@@ -737,6 +737,25 @@ func (s *NodeAdapterTestSuite) TestKeepSyntheticChild() {
 	s.False(gofusepkg.KeepSyntheticChild(fs.StableAttr{Mode: syscall.S_IFDIR, Ino: 41}, &backend.Attr{Mode: syscall.S_IFDIR, Ino: 42}), "a real inode change is not overridden")
 }
 
+// TestHardLinkedFileSurvivesItsNewestNamesFolder: a file known under two names
+// stays reachable when the newest one sat in a folder that is gone (another
+// client moved or deleted it). It used to be taken for deleted.
+func (s *NodeAdapterTestSuite) TestHardLinkedFileSurvivesItsNewestNamesFolder() {
+	root := s.root.EmbeddedInode()
+	dir := s.childNode("gone", 2).EmbeddedInode()
+	file := s.childNode("a", 3).EmbeddedInode()
+	root.AddChild("gone", dir, true)
+	root.AddChild("a", file, true)
+	dir.AddChild("x", file, true) // the newest name, the one tried first
+	root.RmChild("gone")
+
+	s.backend.EXPECT().Stat(mock.Anything, "a").Return(&backend.Attr{Ino: 3, Mode: syscall.S_IFREG | 0o644, Nlink: 1}, proto.FsError_FS_OK)
+	s.backend.EXPECT().SetXAttr(mock.Anything, "a", "user.k", []byte("v"), mock.Anything).Return(proto.FsError_FS_OK)
+
+	errno := file.Operations().(fs.NodeSetxattrer).Setxattr(context.Background(), "user.k", []byte("v"), 0)
+	s.Equal(syscall.Errno(0), errno)
+}
+
 func TestNodeAdapterTestSuite(t *testing.T) {
 	suite.Run(t, new(NodeAdapterTestSuite))
 }
