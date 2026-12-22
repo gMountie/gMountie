@@ -36,6 +36,7 @@ jobs:
       - name: Install Task
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
+          # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
           version: 3.51.1
           # Authenticate the release fetch so we don't hit the unauthenticated
           # GitHub release API rate limit on busy shared runners.
@@ -84,7 +85,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      # Non-GitHub-org mutable actions are pinned to commit SHAs (dependabot
+      # Non-GitHub-org mutable actions are pinned to commit SHAs (Renovate
       # updates SHA pins fine); the comment tracks the resolved tag.
       - uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.5.3 (current v1)
         with:
@@ -101,6 +102,7 @@ jobs:
       - name: Install Task
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
+          # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
           version: 3.51.1
           # Authenticate the release fetch so we don't hit the unauthenticated
           # GitHub release API rate limit on busy shared runners.
@@ -160,6 +162,7 @@ jobs:
       - name: Install Task
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
+          # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
           version: 3.51.1
           # Authenticate the release fetch so we don't hit the unauthenticated
           # GitHub release API rate limit on busy shared runners.
@@ -187,6 +190,7 @@ jobs:
       - name: Install Task
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
+          # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
           version: 3.51.1
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       # protoc is the one variable in proto generation outside go.mod (the Go

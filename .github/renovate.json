@@ -1,0 +1,150 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "One weekly batch of grouped PRs (Monday), each release at least 3 days old. Security updates ignore the schedule and the wait.",
+    "Every PR is typed build(deps), which cliff.toml leaves out of the changelog."
+  ],
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":semanticCommitTypeAll(build)",
+    ":semanticCommitScope(deps)",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "labels": ["dependencies"],
+  "schedule": ["* * * * 1"],
+  "prHourlyLimit": 0,
+  "minimumReleaseAge": "3 days",
+  "platformAutomerge": false,
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "postUpdateOptions": ["gomodTidy"],
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["dependencies", "security"]
+  },
+  "packageRules": [
+    {
+      "description": "Go modules: one PR for everything minor/patch",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "go modules"
+    },
+    {
+      "description": "golang.org/x modules are bumped even when indirect: their advisories fail govulncheck on every PR",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "matchPackageNames": ["golang.org/x/**"],
+      "enabled": true
+    },
+    {
+      "description": "The go directive picks CI's and the release's toolchain; it is a pin here, so bump it (standard-library security fixes arrive this way)",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "rangeStrategy": "bump",
+      "separateMinorPatch": true,
+      "groupName": "go toolchain"
+    },
+    {
+      "description": "go-fuse on its own: it is the mount path",
+      "matchPackageNames": ["github.com/hanwen/go-fuse/**"],
+      "groupName": "go-fuse"
+    },
+    {
+      "description": "Everything that generates or serves the protobuf stubs moves together",
+      "matchPackageNames": [
+        "google.golang.org/grpc",
+        "google.golang.org/grpc/**",
+        "google.golang.org/protobuf",
+        "protocolbuffers/protobuf"
+      ],
+      "groupName": "protobuf toolchain",
+      "prBodyNotes": ["If gen-drift fails: for a protoc bump update `PROTOC_SHA256` in Taskfile.yaml, then run `task gen:grpc` (and `task gen:mocks`) and push the result to this branch."]
+    },
+    {
+      "description": "Tools pinned in the Taskfile and in workflow steps",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["!protocolbuffers/protobuf"],
+      "groupName": "dev tools",
+      "prBodyNotes": ["If gen-drift fails after a mockery bump: run `task gen:mocks` and push the result to this branch."]
+    },
+    {
+      "description": "Go tools: a new major is a new module path, which a version bump can't express",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["go"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "GitHub Actions: digest and patch bumps merge themselves once every check is green",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pinDigest", "patch"],
+      "groupName": "github actions",
+      "automerge": true
+    },
+    {
+      "description": "GitHub Actions: minor bumps in one PR, merged by hand",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor"],
+      "groupName": "github actions (minor)"
+    },
+    {
+      "description": "release.yml holds the signing and publishing rights and never runs on a PR, so green checks say nothing about it: always merged by hand",
+      "matchFileNames": [".github/workflows/release.yml"],
+      "groupName": "release workflow",
+      "automerge": false
+    },
+    {
+      "description": "cosign v3 dropped the sign-blob flags goreleaser's signs block uses (see release.yml)",
+      "matchPackageNames": ["sigstore/cosign"],
+      "allowedVersions": "<3.0.0"
+    },
+    {
+      "description": "Alpine base (server image, compose init container): digest and patch bumps merge themselves",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["alpine"],
+      "groupName": "alpine"
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["alpine"],
+      "matchUpdateTypes": ["digest", "patch"],
+      "automerge": true
+    },
+    {
+      "description": "Our own server image is not a dependency",
+      "matchPackageNames": ["ghcr.io/gmountie/gmountie-server"],
+      "enabled": false
+    },
+    {
+      "description": "Docs site: monthly, one PR; it never ships in the binary",
+      "matchFileNames": ["website/**"],
+      "groupName": "website",
+      "schedule": ["* * 1-7 * 1"]
+    },
+    {
+      "description": "npm overrides hold a patched version a parent still accepts; a new major would break that parent",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["overrides"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "go run / go install pins: module[/cmd/tool]@vX.Y.Z",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Taskfile\\.yaml$/", "/^\\.github/workflows/[^/]+\\.yml$/"],
+      "matchStrings": ["go (?:run|install) (?<depName>[^\\s@]+?)(?:/cmd/[^\\s@]+)?@(?<currentValue>v\\d[^\\s]*)"],
+      "datasourceTemplate": "go"
+    },
+    {
+      "description": "Versions under a `# renovate: datasource=... depName=...` comment, with an optional SHA256 on the next line",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Taskfile\\.yaml$/", "/^\\.github/workflows/[^/]+\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\n\\s*[\\w-]+: ['\"]?(?<currentValue>v?\\d[\\w.-]*)['\"]?(?:\\n\\s*\\w+_SHA256: (?<currentDigest>[a-f0-9]{64}))?"
+      ]
+    }
+  ]
+}
