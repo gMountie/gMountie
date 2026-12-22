@@ -104,6 +104,7 @@ func (s *AppTLSSuite) TestIsLoopback_False() {
 		"0.0.0.0:9244",
 		"192.168.1.1:9244",
 		"[::]:9244",
+		":9244", // no host: every interface
 	}
 	for _, addr := range nonLoopbacks {
 		s.Assert().False(isLoopback(addr), "expected non-loopback: %s", addr)

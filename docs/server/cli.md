@@ -25,7 +25,7 @@ gmountie serve [flags]
 
 ## Configuration File
 
-If no configuration file is specified, gMountie will:
+A path given with `-c` must exist; the server never creates or overwrites it. If no configuration file is specified, gMountie will:
 
 1. Look for a config file at `~/.config/gmountie/server.yaml`
 2. If not found, generate one at that location with the following defaults:
@@ -48,6 +48,7 @@ auth:
   users:
     - username: admin
       password_hash: $argon2id$v=19$m=19456,t=2,p=1$...  # randomly generated; rotate with: gmountie genpass
+      volumes: ["*"]   # all volumes; or name them: [shared]
 volumes:
   - name: shared
     path: /home/user/.local/share/gmountie/shared

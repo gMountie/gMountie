@@ -28,6 +28,7 @@ auth:
   users:
     - username: admin
       password_hash: $argon2id$v=19$m=19456,t=2,p=1$...  # output of: gmountie genpass
+      volumes: ["*"]   # all volumes; or name them: [shared]
 volumes:
   - name: shared
     path: /srv/shared
@@ -319,10 +320,12 @@ The `auth` section configures user authentication:
 |-------------------|----------|----------|---------|--------------------------------------------------------------------------|
 | type              | string   | yes      | —       | Authentication type: `basic` or `mtls`.                                  |
 | users             | array    | yes      | —       | List of users (credentials + per-user volume allowlist).                |
-| default\_allow    | boolean  | no       | true    | Access policy for principals with no explicit `volumes` list. `false` = fail-closed. |
+| default\_allow    | boolean  | no       | false   | What someone without a `volumes` list may use. `false` = nothing. `true` = every volume, including anyone with a valid client certificate who is not listed in `users`. |
 | revoked\_serials  | array    | no       | []      | Cert-serial blocklist (mTLS). Any hex format; normalized at load. Read at startup and on reload. |
 
-Authentication is required; every server must configure at least one user.
+Authentication is required. `basic` needs at least one user.
+
+The server checks the whole file at startup and on reload and refuses to load it when something is wrong: unknown settings, a volume name in `volumes` that does not exist, a malformed hash, duplicate names. The message gives the line and, for a typo, the closest setting.
 
 Each entry in `users` supports:
 
@@ -330,7 +333,7 @@ Each entry in `users` supports:
 |------------------|----------|---------------------------------------------------------------------------------------------------|
 | username         | string   | Principal name. For `basic` this is the login; for `mtls` it must match the cert CN (or first DNS SAN). |
 | password\_hash   | string   | argon2id PHC string. Required for `basic`; must be empty/omitted for `mtls`.                      |
-| volumes          | array    | Explicit list of volume names this user may access. Unset → use `default_allow`; explicit `[]` → no access. |
+| volumes          | array    | The volumes this user may access, by name; `["*"]` means all of them and `[]` none. Required unless `default_allow: true`. |
 
 ### Basic Authentication
 
@@ -348,6 +351,7 @@ auth:
   users:
     - username: admin
       password_hash: $argon2id$v=19$m=19456,t=2,p=1$...  # output of: gmountie genpass
+      volumes: ["*"]   # all volumes; or name them: [shared]
     - username: user1
       password_hash: $argon2id$v=19$m=19456,t=2,p=1$...  # output of: gmountie genpass
       volumes: [shared]   # user1 may only access the "shared" volume
@@ -555,6 +559,7 @@ auth:
   users:
     - username: admin
       password_hash: $argon2id$v=19$m=19456,t=2,p=1$...  # output of: gmountie genpass
+      volumes: ["*"]   # all volumes; or name them: [shared]
 volumes:
   - name: shared
     path: /srv/shared

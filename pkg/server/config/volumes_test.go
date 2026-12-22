@@ -1,26 +1,24 @@
 package config
 
 import (
-	"strings"
 	"testing"
 
-	"github.com/spf13/viper"
 	"github.com/stretchr/testify/suite"
+	"gopkg.in/yaml.v3"
 )
 
 type VolumeConfigSuite struct{ suite.Suite }
 
 func TestVolumeConfigSuite(t *testing.T) { suite.Run(t, new(VolumeConfigSuite)) }
 
-func (s *VolumeConfigSuite) viperFrom(yaml string) *viper.Viper {
-	v := viper.New()
-	v.SetConfigType("yaml")
-	s.Require().NoError(v.ReadConfig(strings.NewReader(yaml)))
-	return v
+func (s *VolumeConfigSuite) volume(doc string) map[string]any {
+	var out map[string]any
+	s.Require().NoError(yaml.Unmarshal([]byte(doc), &out))
+	return out
 }
 
 func (s *VolumeConfigSuite) TestDefaultsToSquash() {
-	v := s.viperFrom("name: photos\npath: /srv/photos\n")
+	v := s.volume("name: photos\npath: /srv/photos\n")
 	c, err := NewVolumeConfig(v)
 	s.Require().NoError(err)
 	s.Equal("photos", c.Name)
@@ -28,12 +26,12 @@ func (s *VolumeConfigSuite) TestDefaultsToSquash() {
 }
 
 func (s *VolumeConfigSuite) TestDefaultSquashTargetIsNobody() {
-	c, err := NewVolumeConfig(s.viperFrom("name: photos\npath: /srv/photos\n"))
+	c, err := NewVolumeConfig(s.volume("name: photos\npath: /srv/photos\n"))
 	s.Require().NoError(err)
 	s.Equal(NobodyID, c.Mapping.Uid)
 	s.Equal(NobodyID, c.Mapping.Gid)
 
-	c, err = NewVolumeConfig(s.viperFrom("name: p\npath: /srv/p\nmapping:\n  mode: squash\n"))
+	c, err = NewVolumeConfig(s.volume("name: p\npath: /srv/p\nmapping:\n  mode: squash\n"))
 	s.Require().NoError(err)
 	s.Equal(NobodyID, c.Mapping.Uid, "squash block without uid defaults to nobody, not root")
 }
@@ -41,20 +39,20 @@ func (s *VolumeConfigSuite) TestDefaultSquashTargetIsNobody() {
 // TestRootMappingRequiresOptIn: mapping clients to uid/gid 0 gives them root
 // on the volume when the server runs as root, so it must be explicit.
 func (s *VolumeConfigSuite) TestRootMappingRequiresOptIn() {
-	_, err := NewVolumeConfig(s.viperFrom("name: r\npath: /srv/r\nmapping:\n  mode: squash\n  uid: 0\n  gid: 0\n"))
+	_, err := NewVolumeConfig(s.volume("name: r\npath: /srv/r\nmapping:\n  mode: squash\n  uid: 0\n  gid: 0\n"))
 	s.Require().Error(err)
 	s.Contains(err.Error(), "allow_root")
 
-	_, err = NewVolumeConfig(s.viperFrom("name: r\npath: /srv/r\nmapping:\n  mode: static\n  users:\n    alice: {uid: 1001}\n"))
+	_, err = NewVolumeConfig(s.volume("name: r\npath: /srv/r\nmapping:\n  mode: static\n  users:\n    alice: {uid: 1001}\n"))
 	s.Require().Error(err, "static user with omitted gid resolves to gid 0")
 
-	c, err := NewVolumeConfig(s.viperFrom("name: r\npath: /srv/r\nmapping:\n  mode: squash\n  uid: 0\n  gid: 0\n  allow_root: true\n"))
+	c, err := NewVolumeConfig(s.volume("name: r\npath: /srv/r\nmapping:\n  mode: squash\n  uid: 0\n  gid: 0\n  allow_root: true\n"))
 	s.Require().NoError(err)
 	s.Equal(uint32(0), c.Mapping.Uid)
 }
 
 func (s *VolumeConfigSuite) TestParsesStaticTable() {
-	v := s.viperFrom(`
+	v := s.volume(`
 name: appliance
 path: /srv/app
 mapping:
@@ -73,7 +71,7 @@ mapping:
 }
 
 func (s *VolumeConfigSuite) TestParsesPassthroughRootSquash() {
-	v := s.viperFrom("name: lan\npath: /srv/lan\nmapping:\n  mode: passthrough\n  root_squash: false\n")
+	v := s.volume("name: lan\npath: /srv/lan\nmapping:\n  mode: passthrough\n  root_squash: false\n")
 	c, err := NewVolumeConfig(v)
 	s.Require().NoError(err)
 	s.Equal(MappingModePassthrough, c.Mapping.Mode)
@@ -82,7 +80,7 @@ func (s *VolumeConfigSuite) TestParsesPassthroughRootSquash() {
 }
 
 func (s *VolumeConfigSuite) TestParsesSystemAdminGroups() {
-	v := s.viperFrom(`
+	v := s.volume(`
 name: team
 path: /srv/team
 mapping:
@@ -102,8 +100,8 @@ mapping:
 // block must fail config parsing instead of silently part-decoding into a
 // wrong identity mapping.
 func (s *VolumeConfigSuite) TestMappingUnmarshalErrorSurfaces() {
-	v := s.viperFrom("name: bad\npath: /srv/bad\nmapping:\n  mode: squash\n  uid: alice\n")
+	v := s.volume("name: bad\npath: /srv/bad\nmapping:\n  mode: squash\n  uid: alice\n")
 	_, err := NewVolumeConfig(v)
 	s.Require().Error(err, "non-numeric uid must fail the mapping unmarshal")
-	s.Contains(err.Error(), "mapping")
+	s.Contains(err.Error(), "Mapping.uid")
 }

@@ -32,7 +32,7 @@ as named volumes; 'gmountie mount' mounts one anywhere over TLS-secured gRPC
 
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "",
-		"path to a server.yaml or client.yaml; explicit flags override file values, which override $GMOUNTIE_* env vars")
+		"config file (default ~/.config/gmountie/server.yaml or client.yaml); flags override $GMOUNTIE_* variables, which override the file")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false,
 		"enable verbose (debug-level) logging")
 	rootCmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {

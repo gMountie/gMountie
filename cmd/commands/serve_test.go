@@ -29,6 +29,8 @@ type ServeCmdTestSuite struct {
 func (s *ServeCmdTestSuite) SetupTest() {
 	s.tempDir, _ = os.MkdirTemp("", "serveCmd_test")
 	utils.Must0(s.T(), os.Setenv("HOME", s.tempDir))
+	s.T().Setenv("XDG_CONFIG_HOME", filepath.Join(s.tempDir, ".config"))
+	configFile = ""
 	s.T().Setenv("XDG_STATE_HOME", filepath.Join(s.tempDir, ".local", "state"))
 
 	s.cmd = &cobra.Command{Use: "root"}
@@ -93,6 +95,24 @@ func (s *ServeCmdTestSuite) TestServeCmd_ExecuteWithoutConfig() {
 	fi, err := os.Stat(volDir)
 	s.Require().NoError(err)
 	s.Assert().Equal(os.FileMode(0o700), fi.Mode().Perm())
+}
+
+// TestServeCmd_MissingExplicitConfig: a mistyped --config used to generate a new
+// default config over the real one, users and volumes included.
+func (s *ServeCmdTestSuite) TestServeCmd_MissingExplicitConfig() {
+	mine := commonConfig.GetDefaultConfigPath(commonConfig.DefaultServerConfigFileName)
+	s.Require().NoError(os.MkdirAll(filepath.Dir(mine), 0o755))
+	s.Require().NoError(os.WriteFile(mine, []byte("mine"), 0o600))
+	configFile = filepath.Join(s.tempDir, "typo.yaml")
+	defer func() { configFile = "" }()
+
+	s.cmd.SetArgs([]string{"serve"})
+	s.Require().ErrorContains(s.cmd.Execute(), "typo.yaml does not exist")
+
+	s.False(s.serverStartCalled)
+	got, err := os.ReadFile(mine)
+	s.Require().NoError(err)
+	s.Equal("mine", string(got))
 }
 
 func (s *ServeCmdTestSuite) TestServeCmd_ExecuteWithInvalidConfig() {

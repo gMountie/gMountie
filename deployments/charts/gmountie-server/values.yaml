@@ -124,8 +124,8 @@ config:
     # ops auth.type: mtls if the operator hash must not sit in a ConfigMap.
     ops:
       addr: "127.0.0.1:9090"
-  # gMountie's config schema requires `auth`. Pick `none` for an open
-  # demo or `basic` with at least one user for anything real.
+  # `auth` is required: `basic` (username/password) or `mtls`. Every user
+  # needs a `volumes` list: the volume names it may use, or ["*"] for all.
   #
   # The auth block is rendered into a chart-managed Secret (never the
   # ConfigMap). To keep credentials out of Helm values entirely, set
@@ -142,6 +142,7 @@ config:
     users:
       - username: demo
         password_hash: '$argon2id$v=19$m=65536,t=3,p=4$Zu3uhLZjJNWQzIBQNevo3w$iqBrNtSWBuE6I7dCzQNRHZtPd/zUA8tTG3KnpyQAnew'
+        volumes: ["*"]   # all volumes; or name them: [data]
   # One or more volumes. `path` is the in-container path; if
   # persistence.enabled=true (below) the PVC is mounted at the FIRST
   # volume's path automatically.
@@ -159,6 +160,7 @@ auth:
   #     users:
   #       - username: alice
   #         password_hash: "$argon2id$..."
+  #         volumes: ["*"]
   #
   # When set, .Values.config.auth is ignored and the chart-managed auth
   # Secret is not created. Rotations need a manual rollout restart (the

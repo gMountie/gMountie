@@ -15,10 +15,10 @@ type ResolveSuite struct{ suite.Suite }
 
 func TestResolveSuite(t *testing.T) { suite.Run(t, new(ResolveSuite)) }
 
-// With default_allow (nil → true) and no per-user restriction, any principal
+// With default_allow and no per-user restriction, any principal
 // resolves an existing volume to the local ("") location.
 func (s *ResolveSuite) TestResolve_LocalForAccessibleVolume() {
-	svc := buildService(s.T(), authWithUsers(nil))
+	svc := buildService(s.T(), authWithUsers(boolPtr(true)))
 	loc, err := svc.Resolve(ctxFor("alice"), "photos")
 	s.Require().NoError(err)
 	s.Empty(loc) // empty = served here
@@ -38,7 +38,7 @@ func (s *ResolveSuite) TestResolve_DeniedPrincipal() {
 
 // An allowed principal asking for a volume that does not exist gets NotFound.
 func (s *ResolveSuite) TestResolve_UnknownVolume() {
-	svc := buildService(s.T(), authWithUsers(nil))
+	svc := buildService(s.T(), authWithUsers(boolPtr(true)))
 	_, err := svc.Resolve(ctxFor("alice"), "does-not-exist")
 	s.Require().Error(err)
 	s.Equal(codes.NotFound, status.Code(err))

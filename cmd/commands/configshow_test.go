@@ -14,9 +14,34 @@ type ConfigShowSuite struct{ suite.Suite }
 
 func TestConfigShowSuite(t *testing.T) { suite.Run(t, new(ConfigShowSuite)) }
 
+func (s *ConfigShowSuite) redact(in string) string {
+	out, err := redactConfigYAML(in)
+	s.Require().NoError(err)
+	return out
+}
+
+// TestRedactsEverySpelling: ways to write a secret that a line-based redactor
+// printed in full.
+func (s *ConfigShowSuite) TestRedactsEverySpelling() {
+	for _, in := range []string{
+		"auth: {username: a, password: LEAK}\n",
+		"auth:\n  \"password\": LEAK\n",
+		"auth:\n  Password: LEAK\n",
+		"auth:\n  # password: LEAK\n  username: a\n",
+		"auth:\n  username: a # password: LEAK\n",
+		"auth:\n  password: \"first\n    LEAK\"\n",
+		"x: &p LEAK\nauth:\n  password: *p\n",
+	} {
+		s.NotContains(s.redact(in), "LEAK", in)
+	}
+	_, err := redactConfigYAML("auth:\n\tpassword: LEAK\n")
+	s.Require().Error(err, "unparseable: refuse rather than print")
+	s.NotContains(err.Error(), "LEAK")
+}
+
 func (s *ConfigShowSuite) TestRedactsSecrets() {
 	in := "auth:\n  username: admin\n  password: supersecret\nserver:\n  address: 1.2.3.4\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	s.NotContains(out, "supersecret")
 	s.Contains(out, "REDACTED")
 	s.Contains(out, "admin")
@@ -25,7 +50,7 @@ func (s *ConfigShowSuite) TestRedactsSecrets() {
 
 func (s *ConfigShowSuite) TestRedactsPasswordHash() {
 	in := "auth:\n  users:\n    - username: admin\n      password_hash: $argon2id$abc\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	s.NotContains(out, "argon2id$abc")
 	s.Contains(out, "REDACTED")
 }
@@ -39,7 +64,7 @@ func (s *ConfigShowSuite) TestRedactsSecretAsFirstListItemKey() {
 		"  users:\n" +
 		"    - password_hash: $argon2id$SECRETDIGEST\n" +
 		"      username: admin\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	s.NotContains(out, "SECRETDIGEST")
 	s.Contains(out, "REDACTED")
 	s.Contains(out, "username: admin") // the list item's other fields survive
@@ -60,7 +85,7 @@ func (s *ConfigShowSuite) TestRedactsBlockScalarKeyPEM() {
 		"      -----BEGIN PRIVATE KEY-----\n" +
 		"      SUPERSECRETKEYBYTES\n" +
 		"      -----END PRIVATE KEY-----\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	// The private key and its PEM envelope must be gone.
 	s.NotContains(out, "SUPERSECRETKEYBYTES")
 	s.NotContains(out, "BEGIN PRIVATE KEY")
@@ -83,7 +108,7 @@ func (s *ConfigShowSuite) TestBlockScalarRedactionStopsAtDedent() {
 		"      -----END PRIVATE KEY-----\n" +
 		"    cert_pem: PUBLICCERT\n" +
 		"  address: 1.2.3.4\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	s.NotContains(out, "SUPERSECRETKEYBYTES")
 	// The sibling cert_pem and the dedented address must survive untouched.
 	s.Contains(out, "cert_pem: PUBLICCERT")
@@ -101,7 +126,7 @@ func (s *ConfigShowSuite) TestRedactsBlockScalarWithTrailingComment() {
 		"      STILLLEAKSBYTES\n" +
 		"      -----END PRIVATE KEY-----\n" +
 		"  address: 1.2.3.4\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	s.NotContains(out, "STILLLEAKSBYTES")
 	s.NotContains(out, "BEGIN PRIVATE KEY")
 	s.Contains(out, "address: 1.2.3.4")
@@ -110,7 +135,7 @@ func (s *ConfigShowSuite) TestRedactsBlockScalarWithTrailingComment() {
 // TestRedactsInlineKeyPEM covers a key_pem given as a single-line scalar.
 func (s *ConfigShowSuite) TestRedactsInlineKeyPEM() {
 	in := "server:\n  tls:\n    key_pem: secretinline\n  address: 1.2.3.4\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	s.NotContains(out, "secretinline")
 	s.Contains(out, "REDACTED")
 	s.Contains(out, "1.2.3.4")
@@ -170,7 +195,7 @@ func (s *ConfigShowSuite) TestRedactsRenewToken() {
 		"  endpoint: https://cp.example/v1/certs\n" +
 		"  token: gmpat_supersecretbearer\n" +
 		"  token_file: /etc/gmountie/token\n"
-	out := redactConfigYAML(in)
+	out := s.redact(in)
 	s.NotContains(out, "gmpat_supersecretbearer", "inline token must be redacted")
 	s.Contains(out, "token: REDACTED")
 	// token_file is a path, not a secret — must render verbatim.

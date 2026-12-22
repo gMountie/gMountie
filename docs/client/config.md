@@ -8,6 +8,12 @@ description: Every client.yaml field — server, RPC tuning (timeouts, retry win
 
 The client reads a YAML file with these sections: **`server`** (where to connect), **`rpc`** (per-RPC timeouts, retry window, message size, [readahead](#readahead), [write coalescing](#write-coalescing), keepalive), **`fuse`** (kernel-side mount knobs), **`cache`** (client-side cache), **`wal`** ([experimental write caching](#write-caching-wal-experimental), off by default), **`log`** ([logging](#logging)), **`renew`** ([certificate auto-renewal](#certificate-auto-renewal-renew), optional), **`auth`** (credentials), and **`mount`** (volume and path). CLI flags override the corresponding fields — see **[Client CLI](./cli.md)** for the override list.
 
+## Where the file is read from
+
+`-c <path>` or `--profile <name>` picks a file. With neither, `~/.config/gmountie/client.yaml` is used when it exists. If the command line names a different server than that default file does, only its tuning sections (`rpc`, `fuse`, `cache`, `wal`, `log`) apply, so a password saved for one server is never sent to another.
+
+The file is checked as a whole. An unknown setting or a malformed value is an error that gives the line and, for a typo, the closest setting. `~` is expanded in paths.
+
 ## Overriding values: `--set` and environment variables
 
 Any config value can be overridden without editing the file, two ways:

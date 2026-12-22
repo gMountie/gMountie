@@ -177,6 +177,8 @@ func resolveAuth(cmd *cobra.Command, v *viper.Viper, f *authFlags) error {
 	var pw string
 	if cmd.Flags().Changed("password") {
 		pw = f.password
+	} else if env := os.Getenv(passwordEnvVar); env != "" {
+		pw = env // like every other GMOUNTIE_* variable, over the file
 	} else {
 		configured, err := resolveConfiguredPassword(cmd.Context(), v)
 		if err != nil {
@@ -223,22 +225,9 @@ type mountTarget struct {
 // line, so it wins over a config file; a config file's values must not
 // be silently shadowed by flag defaults the user never set.
 func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountTarget, error) {
-	profilePath, err := resolveProfilePath()
+	v, _, explicit, err := loadClientFile()
 	if err != nil {
 		return nil, err
-	}
-	cfgPath := configFile
-	if profilePath != "" {
-		cfgPath = profilePath
-	}
-
-	v := viper.New()
-	hasConfig := cfgPath != ""
-	if hasConfig {
-		v.SetConfigFile(cfgPath)
-		if err := v.ReadInConfig(); err != nil {
-			return nil, fmt.Errorf("failed to read config file %s: %w", cfgPath, err)
-		}
 	}
 
 	// Positional forms:
@@ -253,6 +242,9 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 		spec, err := parseMountSpec(args[0])
 		if err != nil {
 			return nil, err
+		}
+		if !explicit {
+			v = forServer(v, spec.Host)
 		}
 		vol := applyMountSpec(v, spec)
 		if volume == "" {
@@ -277,10 +269,13 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 	// to supply it). Without the `!credApplied` guard the -s default
 	// (127.0.0.1:9449) would clobber the credential's endpoint.
 	// net.SplitHostPort handles IPv6 bracket notation ([::1]:9449) correctly.
-	if cmd.Flags().Changed("server") || (!hasConfig && !usedSpec && !credApplied) {
+	if cmd.Flags().Changed("server") || (v.GetString("server.address") == "" && !usedSpec && !credApplied) {
 		host, port, err := net.SplitHostPort(f.serverAddr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid server address %q: %w", f.serverAddr, err)
+			return nil, fmt.Errorf("invalid server address %q (want host:port): %w", f.serverAddr, err)
+		}
+		if !explicit && !usedSpec && !credApplied {
+			v = forServer(v, host)
 		}
 		v.Set("server.address", host)
 		v.Set("server.port", port)

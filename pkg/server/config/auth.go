@@ -43,8 +43,8 @@ type BasicAuthConfigUser struct {
 	// NewBasicAuthConfig enforces presence for type:basic only.
 	PasswordHash string `mapstructure:"password_hash"`
 	// Volumes is the explicit list of volume names this user may access.
-	// Empty/unset means use the default policy (default_allow). Explicit []
-	// means no volume access regardless of default_allow.
+	// "*" (AllVolumes) grants all of them. Unset falls back to default_allow,
+	// and is a config error unless that is on; explicit [] means none.
 	Volumes []string `mapstructure:"volumes"`
 }
 
@@ -52,8 +52,8 @@ type BasicAuthConfigUser struct {
 type BasicAuthConfig struct {
 	config.AuthConfigBase
 	Users []BasicAuthConfigUser `validate:"required,dive"`
-	// DefaultAllow controls access for principals that have no explicit volumes
-	// list. nil (unset) is treated as true for backwards compatibility.
+	// DefaultAllow lets principals without a volumes list, which for mtls
+	// includes every certificate the CA signed, use all volumes. Off by default.
 	DefaultAllow *bool `mapstructure:"default_allow"`
 	// RevokedSerials is the cert-serial blocklist (any hex format; normalized
 	// at load). Read at startup and on /ops/acl/reload — durable across restart,
@@ -61,10 +61,9 @@ type BasicAuthConfig struct {
 	RevokedSerials []string `mapstructure:"revoked_serials"`
 }
 
-// DefaultAllowOrTrue returns the effective default_allow value.
-// nil (unset in config) is treated as true for backwards compatibility.
-func (c *BasicAuthConfig) DefaultAllowOrTrue() bool {
-	return c.DefaultAllow == nil || *c.DefaultAllow
+// DefaultAllowed returns the effective default_allow value.
+func (c *BasicAuthConfig) DefaultAllowed() bool {
+	return c.DefaultAllow != nil && *c.DefaultAllow
 }
 
 // NewBasicAuthConfig creates a new BasicAuthConfig with defaults

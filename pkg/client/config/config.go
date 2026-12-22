@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"reflect"
 	"strings"
 
 	"go.gmountie.dev/gmountie/pkg/common/config"
@@ -83,11 +84,37 @@ func (c *Config) Save(path string) error {
 
 // LoadConfigFromString loads a Config from a string
 func LoadConfigFromString(cfg string) (*Config, error) {
+	if err := CheckFile(cfg); err != nil {
+		return nil, err
+	}
 	c, err := config.LoadConfigFromString(cfg, ParseConfig)
 	if err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// fileSchema is the shape of client.yaml (see config.CheckYAML).
+type fileSchema struct {
+	Server ServerConfig
+	Auth   struct {
+		config.AuthConfigBase
+		BasicAuthConfigUser
+	}
+	Mount SingleMountConfig
+	Rpc   RpcConfig
+	Fuse  FUSEConfig
+	Cache CacheConfig
+	Wal   WALConfig
+	Renew RenewConfig
+	Log   log.LogConfig
+}
+
+// CheckFile reports unknown settings and malformed values in the text of a
+// client config file. Whether the settings are complete is only known after the
+// command line is merged in (ParseConfig).
+func CheckFile(doc string) error {
+	return config.CheckYAML(doc, reflect.TypeFor[fileSchema]())
 }
 
 // mirrorEnvToSub binds each "section.key" in the parent viper so
@@ -138,7 +165,10 @@ func ParseConfig(v *viper.Viper) (*Config, error) {
 
 	// Parse auth config
 	v.SetDefault("auth", make(map[string]string))
-	if cfg, err := NewAuthFromConfig(v.Sub("auth")); err == nil {
+	// Read through the parent, not v.Sub: a sub-viper applies GMOUNTIE_AUTH_*
+	// itself, over a value the caller Set, so the variable beat --password.
+	authSub := mirrorEnvToSub(v, "auth", append(leafKeys(reflect.TypeFor[BasicAuthConfigUser]()), "type"))
+	if cfg, err := NewAuthFromConfig(authSub); err == nil {
 		result.Auth = cfg
 	} else {
 		return nil, err
@@ -213,5 +243,6 @@ func ParseConfig(v *viper.Viper) (*Config, error) {
 	if err := result.Validate(); err != nil {
 		return nil, config.FriendlyValidationError(err)
 	}
+	config.ExpandHomePaths(&result)
 	return &result, nil
 }

@@ -11,9 +11,9 @@ import (
 
 	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
 	"go.gmountie.dev/gmountie/pkg/client/config"
+	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 func newWalCmd() *cobra.Command {
@@ -73,28 +73,15 @@ func resolveCachePath(flag string) (string, error) {
 	if flag != "" {
 		return flag, nil
 	}
-	profilePath, err := resolveProfilePath()
+	v, _, _, err := loadClientFile()
 	if err != nil {
 		return "", err
 	}
-	cfgPath := configFile
-	if profilePath != "" {
-		cfgPath = profilePath
-	}
-	var sub *viper.Viper
-	if cfgPath != "" {
-		v := viper.New()
-		v.SetConfigFile(cfgPath)
-		if err := v.ReadInConfig(); err != nil {
-			return "", fmt.Errorf("failed to read config file %s: %w", cfgPath, err)
-		}
-		sub = v.Sub("cache")
-	}
-	cfg, err := config.NewCacheConfig(sub)
+	cfg, err := config.NewCacheConfig(v.Sub("cache"))
 	if err != nil {
 		return "", err
 	}
-	return cfg.Path, nil
+	return commonconfig.ExpandHome(cfg.Path), nil
 }
 
 func renderQuarantine(out io.Writer, volume, path string, entries []wal.QuarantinedOp) {

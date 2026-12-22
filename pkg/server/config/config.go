@@ -1,7 +1,7 @@
 package config
 
 import (
-	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
 )
 
 // Config is a struct that holds the configuration for the server
@@ -35,10 +36,37 @@ type Config struct {
 }
 
 func LoadConfigFromString(cfg string) (*Config, error) {
-	return config.LoadConfigFromString(cfg, ParseConfig)
+	if err := CheckFile(cfg); err != nil {
+		return nil, err
+	}
+	// The volumes are decoded from the document itself: viper lowercases map
+	// keys and splits them at dots, but the keys of a static mapping are names.
+	var doc struct {
+		Volumes []map[string]any `yaml:"volumes"`
+	}
+	if err := yaml.Unmarshal([]byte(cfg), &doc); err != nil {
+		return nil, err
+	}
+	return config.LoadConfigFromString(cfg, func(v *viper.Viper) (*Config, error) {
+		return parseConfig(v, doc.Volumes)
+	})
 }
 
-func ParseConfig(v *viper.Viper) (*Config, error) {
+// CheckFile reports unknown settings and malformed values in the text of a
+// server config file.
+func CheckFile(doc string) error {
+	return config.CheckYAML(doc, reflect.TypeFor[fileSchema]())
+}
+
+// fileSchema is the shape of server.yaml (see config.CheckYAML).
+type fileSchema struct {
+	Server  ServerConfig
+	Auth    BasicAuthConfig
+	Volumes []VolumeConfig
+	Log     log.LogConfig
+}
+
+func parseConfig(v *viper.Viper, rawVolumes []map[string]any) (*Config, error) {
 	var result Config
 
 	// Enable environment variable overrides. `GMOUNTIE_SERVER_PORT` →
@@ -104,13 +132,12 @@ func ParseConfig(v *viper.Viper) (*Config, error) {
 	// Parse the volume configuration. A bad mapping block fails the whole
 	// config load (fail-closed: identity mapping must never part-decode).
 	volumes := make([]*VolumeConfig, 0)
-	for sub, i := v.Sub("volumes.0"), 0; sub != nil; sub = v.Sub(fmt.Sprintf("volumes.%d", i)) {
-		vc, err := NewVolumeConfig(sub)
+	for i, raw := range rawVolumes {
+		vc, err := NewVolumeConfig(raw)
 		if err != nil {
 			return nil, errors.Wrapf(err, "volumes[%d]", i)
 		}
 		volumes = append(volumes, vc)
-		i++
 	}
 	result.Volumes = volumes
 
@@ -130,6 +157,10 @@ func ParseConfig(v *viper.Viper) (*Config, error) {
 	if err = validate.Struct(result); err != nil {
 		return nil, config.FriendlyValidationError(err)
 	}
+	if err := result.checkConsistency(); err != nil {
+		return nil, err
+	}
+	config.ExpandHomePaths(&result)
 
 	return &result, nil
 }

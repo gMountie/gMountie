@@ -139,7 +139,7 @@ func WithBasicAuth(username, password string) TestOptions {
 			AuthConfigBase: commonconfig.AuthConfigBase{Type: commonconfig.AuthConfigTypeBasic},
 			Users: []config.BasicAuthConfigUser{
 				{
-					Username: username, PasswordHash: h,
+					Username: username, PasswordHash: h, Volumes: []string{config.AllVolumes},
 				},
 			},
 		}

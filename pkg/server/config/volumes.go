@@ -1,8 +1,8 @@
 package config
 
 import (
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/pkg/errors"
-	"github.com/spf13/viper"
 )
 
 type MappingMode string
@@ -89,22 +89,16 @@ type VolumeConfig struct {
 // hard error: this is the identity-enforcement config — a partially-decoded
 // block (type-mismatched uid, mis-indented users table) could otherwise
 // validate and serve the volume with silently-wrong identity mapping.
-func NewVolumeConfig(v *viper.Viper) (*VolumeConfig, error) {
-	m := MappingConfig{Mode: MappingModeSquash, Uid: NobodyID, Gid: NobodyID}
-	if sub := v.Sub("mapping"); sub != nil {
-		if err := sub.Unmarshal(&m); err != nil {
-			return nil, errors.Wrap(err, "parse mapping block")
-		}
-		if m.Mode == "" {
-			m.Mode = MappingModeSquash
-		}
+func NewVolumeConfig(raw map[string]any) (*VolumeConfig, error) {
+	vc := &VolumeConfig{Mapping: MappingConfig{Mode: MappingModeSquash, Uid: NobodyID, Gid: NobodyID}}
+	if err := mapstructure.WeakDecode(raw, vc); err != nil {
+		return nil, errors.Wrap(err, "parse volume")
 	}
-	if err := m.validateRoot(); err != nil {
-		return nil, errors.Wrapf(err, "volume %q", v.GetString("name"))
+	if vc.Mapping.Mode == "" {
+		vc.Mapping.Mode = MappingModeSquash
 	}
-	return &VolumeConfig{
-		Name:    v.GetString("name"),
-		Path:    v.GetString("path"),
-		Mapping: m,
-	}, nil
+	if err := vc.Mapping.validateRoot(); err != nil {
+		return nil, errors.Wrapf(err, "volume %q", vc.Name)
+	}
+	return vc, nil
 }

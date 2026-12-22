@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/pkg/client/grpc"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 // newLsCmd constructs the ls command with its own flag state (closure
@@ -69,28 +69,19 @@ func runLs(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags,
 // overrides, in that order of precedence (last wins). It returns the config
 // and the server's host:port.
 func resolveConnectConfig(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags, serverAddr string) (*config.Config, string, error) {
-	profilePath, err := resolveProfilePath()
+	v, _, explicit, err := loadClientFile()
 	if err != nil {
 		return nil, "", err
 	}
-	cfgPath := configFile
-	if profilePath != "" {
-		cfgPath = profilePath
-	}
-
-	v := viper.New()
-	if cfgPath != "" {
-		v.SetConfigFile(cfgPath)
-		if err := v.ReadInConfig(); err != nil {
-			return nil, "", fmt.Errorf("failed to read config file %s: %w", cfgPath, err)
-		}
-	}
 	if len(args) == 1 {
-		// Reuse the spec parser for the host portion by appending a sentinel
-		// volume, which ls does not need.
-		spec, err := parseMountSpec(args[0] + "/_")
+		// Listing needs no volume: ignore one that was pasted along.
+		server, _, _ := strings.Cut(stripScheme(args[0]), "/")
+		spec, err := parseServerSpec(server)
 		if err != nil {
 			return nil, "", err
+		}
+		if !explicit {
+			v = forServer(v, spec.Host)
 		}
 		applyMountSpec(v, spec)
 	}
@@ -99,6 +90,9 @@ func resolveConnectConfig(cmd *cobra.Command, args []string, f *authFlags, tf *r
 		host, port, err := net.SplitHostPort(serverAddr)
 		if err != nil {
 			return nil, "", fmt.Errorf("invalid server address %q (want host:port): %w", serverAddr, err)
+		}
+		if !explicit && len(args) == 0 {
+			v = forServer(v, host)
 		}
 		v.Set("server.address", host)
 		v.Set("server.port", port)

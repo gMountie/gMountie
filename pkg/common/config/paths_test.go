@@ -113,24 +113,17 @@ func (s *PathsTestSuite) TestWriteDefaultConfig() {
 	s.Assert().Equal(cfg, string(content))
 }
 
-func (s *PathsTestSuite) TestWriteDefaultConfig_OverwriteExisting() {
-	// Setup
-	s.T().Setenv("XDG_CONFIG_HOME", s.tempDir)
-	err := EnsureConfigDir()
-	s.Require().NoError(err)
+func (s *PathsTestSuite) TestWriteDefaultConfigNeverOverwrites() {
+	s.T().Setenv("XDG_CONFIG_HOME", s.T().TempDir())
+	s.Require().NoError(EnsureConfigDir())
 	configPath := GetDefaultConfigPath(defaultConfigFileName)
-	err = os.WriteFile(configPath, []byte("old content"), 0644)
-	s.Require().NoError(err)
-	cfg := "test"
+	s.Require().NoError(os.WriteFile(configPath, []byte("mine"), 0o600))
 
-	// Test
-	err = WriteDefaultConfig(defaultConfigFileName, cfg)
+	s.Require().ErrorIs(WriteDefaultConfig(defaultConfigFileName, "generated"), os.ErrExist)
 
-	// Verify
-	s.Require().NoError(err)
 	content, err := os.ReadFile(configPath)
 	s.Require().NoError(err)
-	s.Assert().Equal(cfg, string(content))
+	s.Equal("mine", string(content))
 }
 
 func TestPathsTestSuite(t *testing.T) {
