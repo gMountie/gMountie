@@ -219,6 +219,7 @@ and refuse obviously hostile traffic.
 | limits.max\_concurrent\_streams   | integer  | 256      | Max in-flight streams per single connection.                                 |
 | limits.max\_connection\_idle      | duration | 5m       | Close idle connections after this duration. 0 disables.                      |
 | limits.max\_connection\_age       | duration | 0        | Hard cap on total connection lifetime. 0 = unlimited (the gMountie norm).    |
+| limits.max\_pending\_connections | integer  | 256      | Max connections that have not logged in yet. Past it the oldest of them is closed. Each may send at most 2 MiB before its login. 0 disables both. Connections that logged in are never affected. |
 
 ```yaml
 server:
@@ -229,6 +230,7 @@ server:
       max_concurrent_streams: 256
       max_connection_idle: 5m
       max_connection_age: 0
+      max_pending_connections: 256
 ```
 
 ### Ops endpoints

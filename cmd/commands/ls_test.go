@@ -58,7 +58,7 @@ func (s *LsSuite) resetLsState() {
 func (s *LsSuite) TestLsCmd_CredentialEnv_CertOnlyAuth() {
 	s.resetLsState()
 	defer s.resetLsState()
-	s.T().Setenv(credentialsEnvVar, credBlob("192.168.11.11", "9449"))
+	s.T().Setenv(credentialsEnvVar, credBlob("192.0.2.11", "9449"))
 
 	root, _ := s.newLsRoot()
 	root.SetArgs([]string{"ls"})

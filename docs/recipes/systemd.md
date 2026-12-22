@@ -167,7 +167,7 @@ RestartSec=10s
 WantedBy=multi-user.target
 ```
 
-Set `User=` to the person who needs the files: **a mount is readable only by the user who made it**, not even by root. Each mount has its own settings file:
+Set `User=` to the person who needs the files: **a mount is readable only by the user who made it**, not even by root. To let others in, see [`fuse.allow_other`](../client/config.md#fuse-options). Each mount has its own settings file:
 
 ```bash title="/etc/gmountie/shared.env"
 # Settings for one mount: gmountie-mount@NAME.service reads /etc/gmountie/NAME.env.

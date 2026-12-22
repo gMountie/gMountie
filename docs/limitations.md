@@ -19,7 +19,7 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 
 | | |
 |---|---|
-| **Who can read a mount** | Only the user who made it, not even root. Mount as the user who needs the files. |
+| **Who can read a mount** | Only the user who made it, not even root, unless you set [`fuse.allow_other`](./client/config.md#fuse-options). |
 | **Changes by other clients** | Pushed right away. |
 | **Changes made on the server itself** | Seen within 30 seconds (`cache.attr_ttl` and `cache.dir_ttl`). |
 | **File watching** (`inotify`, editors that reload) | Reports only changes made through the same mount. |
@@ -39,7 +39,7 @@ Traffic is encrypted, every request needs a login, and a user sees only the volu
 - **The server's owner can read everything.** Files are stored as ordinary files, without encryption by gMountie. The client's disk cache is not encrypted either.
 - **The first connection is trusted.** With the server's own certificate, the client remembers what it sees first, like SSH. Compare it with `gmountie fingerprint` on the server, or use a certificate from a public CA.
 - **Guessing passwords is slowed down, not blocked.** There is no lockout per user or address. Use a long password (the generated one is), or client certificates.
-- **Floods.** There is no protection from somebody who opens masses of connections. A firewall or a [reverse proxy](./recipes/caddy-reverse-proxy.md) can limit them.
+- **Floods.** Connections that haven't logged in are limited in number and in what they may send, but somebody with enough bandwidth can still slow the server down. A firewall or a [reverse proxy](./recipes/caddy-reverse-proxy.md) can limit them.
 - **A server you don't trust.** It decides which files, names and programs you see. Only mount servers you trust.
 - **Removed access and open files.** After you remove a user's access to a volume and reload, new requests are refused, but a file that is already open can stay usable until the client disconnects.
 - **Per-user permissions need a server that runs as root.** Otherwise everything happens as the server's own user, and all your users have the same rights inside a volume. In `passthrough` mode the server believes the ids that the client sends. See [Identity & ownership](./concepts/identity.mdx).

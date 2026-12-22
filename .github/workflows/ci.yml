@@ -146,6 +146,10 @@ jobs:
           # Run each binary from its package dir, like `go test` does.
           (cd pkg/server/io && sudo GMOUNTIE_E2E_VM=1 /tmp/io.test -test.count=1)
           (cd pkg/server/service && sudo GMOUNTIE_E2E_VM=1 /tmp/service.test -test.count=1)
+      - name: Mount for other users (needs a second user)
+        run: |
+          go test -c -o /tmp/fs.test ./test/e2e/fs/
+          (cd test/e2e/fs && sudo /tmp/fs.test -test.count=1 -test.run TestAllowOtherSuite -test.v)
 
   test-race:
     runs-on: ubuntu-latest

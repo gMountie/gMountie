@@ -217,6 +217,7 @@ func (i *AuthInterceptor) Unary() grpc.UnaryServerInterceptor {
 		if err != nil {
 			return nil, err
 		}
+		markLoggedIn(ctx)
 		return handler(ctx, req)
 	}
 }
@@ -241,6 +242,7 @@ func (i *AuthInterceptor) Stream() grpc.StreamServerInterceptor {
 		if err != nil {
 			return err
 		}
+		markLoggedIn(newCtx)
 		return handler(srv, &principalServerStream{ServerStream: stream, ctx: newCtx})
 	}
 }

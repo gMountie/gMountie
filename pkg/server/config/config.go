@@ -109,6 +109,7 @@ func parseConfig(v *viper.Viper, rawVolumes []map[string]any) (*Config, error) {
 		"server.grpc.limits.max_concurrent_streams",
 		"server.grpc.limits.max_connection_idle",
 		"server.grpc.limits.max_connection_age",
+		"server.grpc.limits.max_pending_connections",
 		"auth.type",
 	} {
 		_ = v.BindEnv(key)
@@ -200,10 +201,11 @@ func defaultServerConfig() *ServerConfig {
 		GRPC: GRPCConfig{
 			Reflection: DefaultReflection,
 			Limits: LimitsConfig{
-				MaxRecvMessageSize:   DefaultMaxMessageBytes,
-				MaxConcurrentStreams: DefaultMaxConcurrentStreams,
-				MaxConnectionIdle:    DefaultMaxConnectionIdle,
-				MaxConnectionAge:     DefaultMaxConnectionAge,
+				MaxRecvMessageSize:    DefaultMaxMessageBytes,
+				MaxConcurrentStreams:  DefaultMaxConcurrentStreams,
+				MaxConnectionIdle:     DefaultMaxConnectionIdle,
+				MaxConnectionAge:      DefaultMaxConnectionAge,
+				MaxPendingConnections: DefaultMaxPendingConnections,
 			},
 		},
 	}
@@ -245,6 +247,7 @@ func NewServerConfig(v *viper.Viper) (*ServerConfig, error) {
 	v.SetDefault("server.grpc.limits.max_concurrent_streams", DefaultMaxConcurrentStreams)
 	v.SetDefault("server.grpc.limits.max_connection_idle", DefaultMaxConnectionIdle)
 	v.SetDefault("server.grpc.limits.max_connection_age", DefaultMaxConnectionAge)
+	v.SetDefault("server.grpc.limits.max_pending_connections", DefaultMaxPendingConnections)
 
 	cfg.Address = v.GetString("server.address")
 	cfg.Port = v.GetUint("server.port")
@@ -284,10 +287,11 @@ func NewServerConfig(v *viper.Viper) (*ServerConfig, error) {
 	cfg.GRPC = GRPCConfig{
 		Reflection: v.GetBool("server.grpc.reflection"),
 		Limits: LimitsConfig{
-			MaxRecvMessageSize:   v.GetInt("server.grpc.limits.max_recv_message_size"),
-			MaxConcurrentStreams: uint32(v.GetUint("server.grpc.limits.max_concurrent_streams")),
-			MaxConnectionIdle:    v.GetDuration("server.grpc.limits.max_connection_idle"),
-			MaxConnectionAge:     v.GetDuration("server.grpc.limits.max_connection_age"),
+			MaxRecvMessageSize:    v.GetInt("server.grpc.limits.max_recv_message_size"),
+			MaxConcurrentStreams:  uint32(v.GetUint("server.grpc.limits.max_concurrent_streams")),
+			MaxConnectionIdle:     v.GetDuration("server.grpc.limits.max_connection_idle"),
+			MaxConnectionAge:      v.GetDuration("server.grpc.limits.max_connection_age"),
+			MaxPendingConnections: v.GetInt("server.grpc.limits.max_pending_connections"),
 		},
 	}
 	return cfg, nil
