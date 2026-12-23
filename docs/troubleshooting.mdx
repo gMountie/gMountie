@@ -52,7 +52,7 @@ gmountie unmount /mnt/shared         # stops a gMountie mount cleanly (flushes c
 fusermount3 -uz /mnt/shared          # lazy FUSE detach — last resort for a dead mount
 ```
 
-(`umount` on a FUSE mount needs root; `gmountie unmount` does not.)
+(Neither needs root for a mount you made yourself; plain `umount` works too.)
 
 ### `mountpoint /mnt/shared does not exist`
 
@@ -110,6 +110,14 @@ The server didn't accept the username and password.
 ### `no access to volume "<name>" on <host:port>`
 
 You're logged in, but the volume doesn't exist or isn't in your user's `volumes` list on the server. The server doesn't say which, on purpose. `gmountie ls <host:port>` shows the ones you can use.
+
+### `<host:port> did not understand the login`
+
+Client and server must run the same release. `gmountie version user@host:9449` prints both; upgrade the older one.
+
+### `gmountie status` says `server certificate changed`
+
+The server came back with another certificate while the volume was mounted, so the client stopped talking to it. Check it as described under [TLS errors](#tls-errors), then unmount and mount again.
 
 ### `fusermount3 was not found` / `/dev/fuse does not exist`
 
