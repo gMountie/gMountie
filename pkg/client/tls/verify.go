@@ -27,7 +27,7 @@ const (
 	// otherwise it accepts a chain that verifies against the system roots
 	// (a public-CA server — never pinned, so its renewals keep working) and
 	// falls back to trust-on-first-use for anything else (a self-signed
-	// server, e.g. the quickstart). The first pin is logged with the
+	// server, e.g. the quickstart). Once pinned, only that certificate counts. The first pin is logged with the
 	// fingerprint so it can be checked against the server's first-run banner.
 	ModeAuto = "auto"
 )
@@ -136,8 +136,12 @@ func BuildConfig(cfg Config) (*tls.Config, error) {
 		}
 		tofu := pinVerifier(cfg.ExpectedFingerprint, kh, cfg.Endpoint)
 		explicitPin := cfg.ExpectedFingerprint != ""
+		endpoint := cfg.Endpoint
 		out.VerifyPeerCertificate = func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
-			if !explicitPin && chainVerifies(rawCerts, serverName) {
+			// A pin made earlier decides alone, as with ssh: any public CA's
+			// word for the name must not silently replace it.
+			_, known := kh.Lookup(endpoint)
+			if !explicitPin && !known && chainVerifies(rawCerts, serverName) {
 				return nil
 			}
 			return tofu(rawCerts, chains)
@@ -237,6 +241,9 @@ func fingerprintChangedErr(endpoint string, kh *KnownHosts, got, want string) er
 		endpoint, khPath, got, want)
 }
 
+// publicRoots are the CAs auto mode trusts; nil means the system's.
+var publicRoots *x509.CertPool
+
 // chainVerifies reports whether rawCerts form a chain to a system root that
 // is valid for serverName.
 func chainVerifies(rawCerts [][]byte, serverName string) bool {
@@ -255,7 +262,7 @@ func chainVerifies(rawCerts [][]byte, serverName string) bool {
 	for _, c := range certs[1:] {
 		inter.AddCert(c)
 	}
-	_, err := certs[0].Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter})
+	_, err := certs[0].Verify(x509.VerifyOptions{Roots: publicRoots, DNSName: serverName, Intermediates: inter})
 	return err == nil
 }
 

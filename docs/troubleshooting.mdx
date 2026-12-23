@@ -64,7 +64,7 @@ The client verifies the server's certificate. By default (`server.tls.verify: au
 
 ### `the TLS certificate of <host> changed since it was first trusted`
 
-The server now presents a different certificate than the one pinned. Legitimate after the server was reinstalled, its state directory was lost (a container without a persistent state volume), or its certificate was rotated. Run `gmountie fingerprint` **on the server**; if it matches the new fingerprint in the error, remove the old line for that host from `known_hosts` and connect again. If you can't explain the change, don't connect.
+The server now presents a different certificate than the one pinned. Legitimate after the server was reinstalled, its state directory was lost (a container without a persistent state volume), or its certificate was replaced (also when a self-signed one gives way to one from a public CA). Run `gmountie fingerprint` **on the server**; if it matches the new fingerprint in the error, remove the old line for that host from `known_hosts` and connect again. If you can't explain the change, don't connect.
 
 ### `the TLS certificate of <host> is not signed by a trusted CA`
 

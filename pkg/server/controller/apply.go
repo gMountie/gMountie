@@ -81,7 +81,8 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 	if sessionID == "" {
 		return status.Error(codes.Unauthenticated, "apply: no session")
 	}
-	if _, err := resolveSession(ctx, r.sessions, sessionID); err != nil {
+	sess, err := resolveSession(ctx, r.sessions, sessionID)
+	if err != nil {
 		return err
 	}
 
@@ -127,6 +128,13 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 
 	for {
 		op, err := stream.Recv()
+		if err == nil {
+			select {
+			case <-sess.Done():
+				err = errSessionEnded // its user may be gone: no further ops
+			default:
+			}
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				// Normal half-close: all ops received. Persist then ack.
@@ -159,6 +167,9 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 				return bindErr
 			}
 			boundOwner = caller.GetOwner()
+			if err := checkClientID("wal_epoch", op.GetWalEpoch()); err != nil {
+				return err
+			}
 			// Namespace the dedup watermark + revoked-gen fence by the client's
 			// wal-epoch (carried on every WalOp): a fresh wal.db gets its own seq
 			// space and is never dedup-skipped against a prior epoch's watermark.

@@ -119,3 +119,94 @@ func (s *ReapSuite) TestReapIf_AfterMarkDisconnected_ReleasesOnceAndCancelsReape
 		s.FailNow("Stop blocked — ReapIf did not cancel the pending grace reaper")
 	}
 }
+
+// TestDoneClosesWithSession covers every way a session ends.
+func (s *ReapSuite) TestDoneClosesWithSession() {
+	for name, end := range map[string]func(*sessionManagerImpl){
+		"grace expiry": func(*sessionManagerImpl) {},
+		"revoked":      func(m *sessionManagerImpl) { m.ReapIf(func(string, string) bool { return true }) },
+		"shutdown":     func(m *sessionManagerImpl) { _ = m.Stop(context.Background()) },
+	} {
+		s.Run(name, func() {
+			m := NewSessionManager(SessionManagerOptions{GracePeriod: 50 * time.Millisecond}).(*sessionManagerImpl)
+			id, err := m.Create("alice", "")
+			s.Require().NoError(err)
+			sess, err := m.Get(id)
+			s.Require().NoError(err)
+			end(m)
+			select {
+			case <-sess.Done():
+			case <-time.After(2 * time.Second):
+				s.FailNow("Done never closed")
+			}
+		})
+	}
+}
+
+// TestSessionsPerUser: one user's sessions leave room for the others, and an
+// ended session gives its place back.
+func (s *ReapSuite) TestSessionsPerUser() {
+	m := NewSessionManager(SessionManagerOptions{MaxSessionsPerUser: 2})
+	for range 2 {
+		_, err := m.Create("alice", "")
+		s.Require().NoError(err)
+	}
+	_, err := m.Create("alice", "")
+	s.Require().ErrorIs(err, ErrTooManySessions)
+	_, err = m.Create("bob", "")
+	s.Require().NoError(err)
+
+	m.ReapIf(func(p, _ string) bool { return p == "alice" })
+	_, err = m.Create("alice", "")
+	s.NoError(err)
+}
+
+// TestOpenFilesPerUser: the cap counts all sessions of a user together, and
+// every way to lose a file gives its place back.
+func (s *ReapSuite) TestOpenFilesPerUser() {
+	m := NewSessionManager(SessionManagerOptions{MaxOpenFilesPerUser: 2})
+	open := func(user string) (Session, uint64) {
+		id, err := m.Create(user, user)
+		s.Require().NoError(err)
+		sess, err := m.Get(id)
+		s.Require().NoError(err)
+		return sess, sess.RegisterFile("v", "p", vfs.DefaultFile{})
+	}
+	first, fd := open("alice")
+	s.NotZero(fd)
+	second, fd2 := open("alice")
+	s.NotZero(fd2)
+	s.Zero(first.RegisterFile("v", "p", vfs.DefaultFile{}), "over the limit")
+	_, bobs := open("bob")
+	s.NotZero(bobs)
+
+	second.ReleaseFile(fd2)
+	second.ReleaseFile(fd2) // a retried Release must not free a second place
+	s.NotZero(first.RegisterFile("v", "p", vfs.DefaultFile{}))
+	s.Zero(first.RegisterFile("v", "p", vfs.DefaultFile{}))
+
+	m.ReapIf(func(p, _ string) bool { return p == "alice" })
+	_, fd = open("alice")
+	s.NotZero(fd)
+}
+
+func (s *ReapSuite) TestStreamsPerSession() {
+	m := s.newManager()
+	id, _ := m.Create("alice", "")
+	sess, err := m.Get(id)
+	s.Require().NoError(err)
+	var closed func()
+	for range maxStreamsPerSession {
+		var ok bool
+		closed, ok = sess.OpenStream()
+		s.Require().True(ok)
+	}
+	_, ok := sess.OpenStream()
+	s.False(ok)
+	closed()
+	closed() // counts once
+	_, ok = sess.OpenStream()
+	s.True(ok)
+	_, ok = sess.OpenStream()
+	s.False(ok)
+}

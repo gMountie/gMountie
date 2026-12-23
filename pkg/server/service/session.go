@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/common"
@@ -102,6 +104,13 @@ type Session interface {
 	// Serial returns the canonical cert SerialKey bound at Create (empty for
 	// basic-auth). Used by the reaper to match a blocked serial out of band.
 	Serial() string
+	// Done is closed when the session ends (grace expiry, revocation, shutdown).
+	// Whatever outlives a single request must stop then: authorization is
+	// checked when a stream opens, not while it runs.
+	Done() <-chan struct{}
+	// OpenStream counts a mount-lifetime stream against the session until the
+	// returned func is called; ok=false when the session has too many.
+	OpenStream() (closed func(), ok bool)
 	// RegisterFile records an open file under a fresh fd, bound to the volume
 	// it was opened on. The binding is what lets fd-based RPCs reject a
 	// client-supplied volume that doesn't match the fd's volume.
@@ -121,7 +130,8 @@ type Session interface {
 // SessionManager is the per-server registry of sessions.
 type SessionManager interface {
 	// Create creates a new session bound to principal and the canonical cert
-	// SerialKey (empty for basic-auth), returning the session id.
+	// SerialKey (empty for basic-auth), returning the session id. It fails with
+	// ErrTooManySessions when the principal is at its limit.
 	Create(principal, serial string) (string, error)
 	Get(id string) (Session, error)
 	// Resume cancels a pending reap timer for the given session if there is
@@ -203,6 +213,38 @@ type SessionManagerOptions struct {
 	// client could otherwise Open without Release until the server process
 	// hits EMFILE for EVERY client). 0 uses DefaultMaxOpenFilesPerSession.
 	MaxOpenFiles int
+	// MaxOpenFilesPerUser caps the fds of all sessions of one principal. 0 uses
+	// half of what the process may open, so no user can take them all.
+	MaxOpenFilesPerUser int
+	// MaxSessionsPerUser caps the sessions of one principal. 0 uses
+	// DefaultMaxSessionsPerUser.
+	MaxSessionsPerUser int
+}
+
+// DefaultMaxSessionsPerUser is the per-principal session cap. A mount is one
+// session, plus one for up to the grace period after an unclean end.
+const DefaultMaxSessionsPerUser = 256
+
+// maxStreamsPerSession caps the mount-lifetime streams of one session. A mount
+// has three; after a bad connection the old ones linger until it times out.
+const maxStreamsPerSession = 64
+
+// ErrTooManySessions is Create's error for a principal at its session limit.
+var ErrTooManySessions = errors.New("too many sessions for this user")
+
+// defaultMaxOpenFilesPerUser is half of the process's own limit.
+func defaultMaxOpenFilesPerUser() int64 {
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil || lim.Cur == 0 {
+		return DefaultMaxOpenFilesPerSession
+	}
+	return int64(min(lim.Cur, math.MaxInt32) / 2) //nolint:gosec // bounded above
+}
+
+// userUsage is what all sessions of one principal hold together.
+type userUsage struct {
+	sessions atomic.Int64
+	files    atomic.Int64
 }
 
 // DefaultMaxOpenFilesPerSession is the per-session open-fd cap. Generous for
@@ -234,6 +276,10 @@ type sessionImpl struct {
 	sf        singleflight.Group
 	metrics   SessionMetrics // never nil; manager injects its sink
 	maxFiles  int            // per-session open-fd cap (> 0)
+	user      *userUsage     // shared by all sessions of principal
+	maxUser   int64          // open-fd cap across them (> 0)
+	streams   atomic.Int32
+	done      chan struct{} // closed by end
 	// reaped is set true by whichever claim site wins the authoritative
 	// sessions.LoadAndDelete (grace expiry, ReapIf, Stop) BEFORE it drains the
 	// fd table. RegisterFile checks it so an in-flight handler that grabbed this
@@ -247,6 +293,30 @@ type sessionImpl struct {
 func (s *sessionImpl) ID() string        { return s.id }
 func (s *sessionImpl) Principal() string { return s.principal }
 func (s *sessionImpl) Serial() string    { return s.serial }
+
+func (s *sessionImpl) Done() <-chan struct{} { return s.done }
+
+func (s *sessionImpl) OpenStream() (func(), bool) {
+	if s.streams.Add(1) > maxStreamsPerSession {
+		s.streams.Add(-1)
+		return nil, false
+	}
+	return sync.OnceFunc(func() { s.streams.Add(-1) }), true
+}
+
+// end closes the door on RegisterFile and tells the session's streams. Only the
+// winner of the sessions claim calls it, before it drains the fd table (CQ-M1).
+func (s *sessionImpl) end() {
+	s.reaped.Store(true)
+	close(s.done)
+}
+
+// dropFile gives back what RegisterFile took for a table entry.
+func (s *sessionImpl) dropFile(e *FileEntry) {
+	e.ReleaseRef()
+	s.user.files.Add(-1)
+	s.metrics.OpenFilesDec(e.Volume)
+}
 
 func (s *sessionImpl) RegisterFile(volume, path string, file vfs.File) uint64 {
 	// A handler can hold this *sessionImpl (via Get) while a concurrent reap
@@ -267,10 +337,12 @@ func (s *sessionImpl) RegisterFile(volume, path string, file vfs.File) uint64 {
 	//
 	// fd 0 is the sentinel for "rejected": real fds start at 1 (fdNum.Add(1)),
 	// and the controller maps fd 0 to EBADF on the next fd-op (CQ-M1).
-	if s.reaped.Load() || s.files.Size() >= s.maxFiles {
-		// Reaped, or at the per-session fd cap (approximate under concurrency
-		// — it bounds the table, it is not an exact quota). The controller
-		// maps fd 0 to EMFILE for a successful open.
+	full := s.user.files.Add(1) > s.maxUser // counted first, so that opens racing here cannot pass together
+	if full || s.reaped.Load() || s.files.Size() >= s.maxFiles {
+		// Reaped, or at a cap (the per-session one is approximate under
+		// concurrency — it bounds the table, it is not an exact quota). The
+		// controller maps fd 0 to EMFILE for a successful open.
+		s.user.files.Add(-1)
 		if file != nil {
 			file.Release()
 		}
@@ -287,8 +359,7 @@ func (s *sessionImpl) RegisterFile(volume, path string, file vfs.File) uint64 {
 		// LoadAndDelete, drop the table ref and compensate the Inc above; if
 		// ReleaseAll won it, it already did the matching ReleaseRef + Dec.
 		if e, ok := s.files.LoadAndDelete(fd); ok {
-			e.ReleaseRef()
-			s.metrics.OpenFilesDec(volume)
+			s.dropFile(e)
 		}
 		return 0
 	}
@@ -311,8 +382,7 @@ func (s *sessionImpl) ReleaseFile(fd uint64) {
 	// in-flight op finishes (possibly right here, if none is running). The
 	// gauge therefore counts table membership, not actually-open OS fds: it
 	// can decrement up to one op-duration before the real close(2).
-	entry.ReleaseRef()
-	s.metrics.OpenFilesDec(entry.Volume)
+	s.dropFile(entry)
 }
 
 func (s *sessionImpl) DoOnce(requestID string, fn func() (any, error)) (any, error) {
@@ -343,8 +413,7 @@ func (s *sessionImpl) ReleaseAll() int {
 		if e, ok := s.files.LoadAndDelete(fd); ok {
 			// Same contract as ReleaseFile: drop the table ref; an in-flight op
 			// holding its own ref defers the actual close until it finishes.
-			e.ReleaseRef()
-			s.metrics.OpenFilesDec(e.Volume)
+			s.dropFile(e)
 			released++
 		}
 		return true
@@ -366,6 +435,9 @@ type sessionManagerImpl struct {
 	shuttingDown         atomic.Bool // BeginShutdown: reaps skip onReap
 	wg                   sync.WaitGroup
 	maxFiles             int
+	users                *xsync.Map[string, *userUsage] // as many entries as there are users
+	maxFilesPerUser      int64
+	maxSessionsPerUser   int64
 }
 
 func NewSessionManager(opts SessionManagerOptions) SessionManager {
@@ -385,8 +457,19 @@ func NewSessionManager(opts SessionManagerOptions) SessionManager {
 	if maxFiles <= 0 {
 		maxFiles = DefaultMaxOpenFilesPerSession
 	}
+	maxFilesPerUser := int64(opts.MaxOpenFilesPerUser)
+	if maxFilesPerUser <= 0 {
+		maxFilesPerUser = defaultMaxOpenFilesPerUser()
+	}
+	maxSessions := int64(opts.MaxSessionsPerUser)
+	if maxSessions <= 0 {
+		maxSessions = DefaultMaxSessionsPerUser
+	}
 	return &sessionManagerImpl{
 		maxFiles:             maxFiles,
+		users:                xsync.NewMap[string, *userUsage](),
+		maxFilesPerUser:      maxFilesPerUser,
+		maxSessionsPerUser:   maxSessions,
 		sessions:             xsync.NewMap[string, *sessionImpl](),
 		reapers:              xsync.NewMap[string, *pendingReap](),
 		grace:                grace,
@@ -398,8 +481,14 @@ func NewSessionManager(opts SessionManagerOptions) SessionManager {
 
 func (m *sessionManagerImpl) Create(principal, serial string) (string, error) {
 	id := uuid.NewString()
+	user, _ := m.users.LoadOrStore(principal, &userUsage{})
+	if user.sessions.Add(1) > m.maxSessionsPerUser {
+		user.sessions.Add(-1)
+		return "", ErrTooManySessions
+	}
 	replies, err := lru.New[string, any](m.idempotencyCacheSize)
 	if err != nil {
+		user.sessions.Add(-1)
 		return "", errors.Wrap(err, "create idempotency cache")
 	}
 	sess := &sessionImpl{
@@ -410,6 +499,9 @@ func (m *sessionManagerImpl) Create(principal, serial string) (string, error) {
 		replies:   replies,
 		metrics:   m.metrics,
 		maxFiles:  m.maxFiles,
+		user:      user,
+		maxUser:   m.maxFilesPerUser,
+		done:      make(chan struct{}),
 	}
 	m.sessions.Store(id, sess)
 	m.metrics.SessionsActiveInc()
@@ -499,9 +591,7 @@ func (m *sessionManagerImpl) MarkDisconnected(id string) {
 			// concurrent ReapIf (which also claims via sessions) could
 			// double-ReleaseAll the same session and double-close its fds.
 			if _, ok := m.sessions.LoadAndDelete(sess.id); ok {
-				// Slam the door on a concurrent RegisterFile before draining the
-				// fd table (CQ-M1).
-				sess.reaped.Store(true)
+				sess.end()
 				m.reap(sess, "grace_expired")
 			}
 		}
@@ -522,7 +612,7 @@ func (m *sessionManagerImpl) ReapIf(pred func(principal, serial string) bool) in
 			if r, had := m.reapers.LoadAndDelete(id); had {
 				r.cancel()
 			}
-			sess.reaped.Store(true) // close RegisterFile before draining (CQ-M1)
+			sess.end()
 			m.reap(sess, "revoked")
 			reaped++
 		}
@@ -557,7 +647,7 @@ func (m *sessionManagerImpl) Stop(ctx context.Context) error {
 	// Claim each remaining session before releasing.
 	m.sessions.Range(func(id string, sess *sessionImpl) bool {
 		if _, ok := m.sessions.LoadAndDelete(id); ok {
-			sess.reaped.Store(true) // close RegisterFile before draining (CQ-M1)
+			sess.end()
 			m.release(sess, "shutdown")
 		}
 		return true
@@ -595,6 +685,7 @@ func (m *sessionManagerImpl) release(sess *sessionImpl, reason string) {
 	m.metrics.SessionsActiveDec()
 	m.metrics.SessionsReapedInc(reason)
 	released := sess.ReleaseAll()
+	sess.user.sessions.Add(-1)
 	log.Log.Info("session reaped",
 		zap.String("session_fp", common.FingerprintID(sess.id)),
 		zap.String("principal", sess.principal),

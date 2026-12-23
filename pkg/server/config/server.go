@@ -142,6 +142,12 @@ type SessionConfig struct {
 	// MaxOpenFiles caps the fds one client session may hold open; opens past
 	// it fail with EMFILE. 0 (or omitted) uses the service default (16384).
 	MaxOpenFiles int `mapstructure:"max_open_files" validate:"min=0"`
+	// MaxOpenFilesPerUser caps the fds of all sessions of one user together. 0
+	// (or omitted) is half of what the server process may open.
+	MaxOpenFilesPerUser int `mapstructure:"max_open_files_per_user" validate:"min=0"`
+	// MaxPerUser caps one user's sessions (a mount is one session). 0 (or
+	// omitted) uses the service default (256).
+	MaxPerUser int `mapstructure:"max_per_user" validate:"min=0"`
 }
 
 // ServerKeepaliveConfig holds the gRPC server-side keepalive parameters

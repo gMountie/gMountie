@@ -5,6 +5,7 @@ import (
 	"net"
 
 	"go.gmountie.dev/gmountie/pkg/client/config"
+	clienttls "go.gmountie.dev/gmountie/pkg/client/tls"
 	"go.gmountie.dev/gmountie/pkg/proto"
 
 	"github.com/pkg/errors"
@@ -40,8 +41,9 @@ func resolveLocation(ctx context.Context, client Client, volume string) (string,
 
 // tlsConfigForReferral clones cfg with TLS retargeted at the referred host:
 // ServerName becomes the location's host (SNI + cert verification target) and
-// any pinned ExpectedFingerprint is dropped (a host-specific pin can't transfer
-// to a different host; rely on CA chain validation or TOFU of the new host).
+// any pinned ExpectedFingerprint is dropped, as it belongs to the first host.
+// Who pins a certificate does not want a new one trusted on first use, so the
+// new host must then have one that a CA vouches for.
 // The dial endpoint is the caller's responsibility — pass the raw location
 // string to newUnconnectedClient, since ServerConfig.Address is IP-validated
 // and a referral host is usually a name.
@@ -54,7 +56,12 @@ func tlsConfigForReferral(cfg *config.Config, location string) (*config.Config, 
 	server := *cfg.Server
 	server.TLS = cfg.Server.TLS
 	server.TLS.ServerName = host
-	server.TLS.ExpectedFingerprint = ""
+	if server.TLS.ExpectedFingerprint != "" {
+		server.TLS.ExpectedFingerprint = ""
+		if server.TLS.Verify != clienttls.ModeInsecure {
+			server.TLS.Verify = clienttls.ModeVerify
+		}
+	}
 	clone.Server = &server
 	return &clone, nil
 }

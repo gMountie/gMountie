@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/encoding"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -181,4 +182,10 @@ func (s *LoginGuardSuite) waiting(n int) {
 		defer s.server.guard.mu.Unlock()
 		return s.server.guard.waiting.Len() == n
 	}, 5*time.Second, time.Millisecond)
+}
+
+// TestNoGzip: snappy is the only compression we offer. grpc registers gzip for
+// the whole process as soon as anything imports it.
+func (s *LoginGuardSuite) TestNoGzip() {
+	s.Nil(encoding.GetCompressor("gzip"))
 }

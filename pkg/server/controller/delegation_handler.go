@@ -31,7 +31,8 @@ func arbitrateContention(ctx context.Context, arb *delegation.Arbiter, sessionID
 }
 
 // grantFor evaluates a piggybacked delegation request (nil-safe).
-// Returns nil when arb is nil or the request carries no root.
+// Returns nil when arb is nil, or the request carries no root or an epoch that
+// is too long.
 //
 // The grant is keyed by the WAL identity (principal, volume, wal_epoch). The
 // principal is the AUTHENTICATED principal of the request (walPrincipal) —
@@ -40,7 +41,7 @@ func arbitrateContention(ctx context.Context, arb *delegation.Arbiter, sessionID
 // (Handlers used to pass the bound identity's principal, which is empty on a
 // non-root server's best-effort identity path.)
 func grantFor(ctx context.Context, arb *delegation.Arbiter, sessionID, volume string, req *proto.DelegationRequest) *proto.DelegationGrant {
-	if arb == nil || req.GetRoot() == "" {
+	if arb == nil || req.GetRoot() == "" || checkClientID("wal_epoch", req.GetWalEpoch()) != nil {
 		return nil
 	}
 	return arb.Request(sessionID, req.GetRoot(), walPrincipal(ctx), volume, req.GetWalEpoch())

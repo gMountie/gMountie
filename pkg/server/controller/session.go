@@ -11,6 +11,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
+	"github.com/pkg/errors"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -50,6 +51,10 @@ func (c *SessionController) Create(ctx context.Context, _ *proto.SessionCreateRe
 	p, _ := principal.FromContext(ctx)
 	serial, _ := service.VerifiedCertSerial(ctx)
 	id, err := c.sessions.Create(p, serial)
+	if errors.Is(err, service.ErrTooManySessions) {
+		log.Log.Warn("session refused: the user is at server.session.max_per_user", zap.String("principal", p))
+		return nil, status.Error(codes.ResourceExhausted, "too many mounts for this user (server.session.max_per_user)")
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to create session: %v", err)
 	}
@@ -135,6 +140,11 @@ func (c *SessionController) Keepalive(req *proto.KeepaliveRequest, stream proto.
 	if sess.Principal() != "" && ctxP != sess.Principal() {
 		return status.Error(codes.PermissionDenied, "session does not belong to the caller")
 	}
+	closed, ok := sess.OpenStream()
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "too many streams for this session")
+	}
+	defer closed()
 
 	// An attached Keepalive is what keeps a session alive: Attach cancels the
 	// grace reaper armed at Create (or by an earlier stream's close); the last
@@ -156,6 +166,10 @@ func (c *SessionController) Keepalive(req *proto.KeepaliveRequest, stream proto.
 		select {
 		case <-stream.Context().Done():
 			return nil
+		case <-sess.Done():
+			// The client must hear of it: with this stream open it would go on
+			// using a session that no longer exists.
+			return errSessionEnded
 		case <-ticker.C:
 			if err := stream.Send(&proto.KeepalivePing{}); err != nil {
 				return err

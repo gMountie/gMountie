@@ -23,6 +23,11 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 	// is a long-lived goroutine without per-op ctx; identity-refresh-on-
 	// resume is deferred (spec §11). BindIdentity also validates the volume.
 	ctx := stream.Context()
+	sess, closed, err := openStream(ctx, r.sessions, sessionIDFromContext(ctx))
+	if err != nil {
+		return err
+	}
+	defer closed()
 	boundFS, _, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
 	if err != nil {
 		return err
@@ -32,10 +37,8 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 		defer r.metrics.SubscribeSubscribersDec(request.Volume)
 	}
 	// Bind the subscriber to its client session so the bus can skip echoing the
-	// client its own mutations (Event.OriginSession). The session-id rides in
-	// the stream's metadata (sessionIDStreamInterceptor stamps it on Subscribe);
-	// an empty value (no metadata) simply disables the skip for this stream.
-	events, busDone, cancel := r.bus.Subscribe(request.Volume, sessionIDFromContext(ctx))
+	// client its own mutations (Event.OriginSession).
+	events, busDone, cancel := r.bus.Subscribe(request.Volume, sess.ID())
 	defer cancel()
 	// Immediate heartbeat: the subscription is registered, so every mutation
 	// from here on will be delivered. Telling the client now (instead of at
@@ -55,7 +58,14 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 			// overflow drop). The event channel is never closed — done is the
 			// termination signal (SS-M1).
 			return nil
+		case <-sess.Done():
+			return errSessionEnded
 		case ev := <-events:
+			// A reload may have taken this volume from the user while the
+			// session goes on for another one.
+			if err := r.fsService.PrincipalCanAccess(ctx, request.Volume); err != nil {
+				return err
+			}
 			if !accessibleToPrincipal(ctx, boundFS, ev, fctx) {
 				continue
 			}

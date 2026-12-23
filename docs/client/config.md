@@ -68,7 +68,7 @@ var or a mounted Secret). Setting both the inline PEM and the file path for the
 same item is an error; cert and key must be supplied together.
 
 **Verification modes:**
-- `auto` (default) — with a `tls.ca_file`/`ca_pem`, same as `verify`. Otherwise a certificate that chains to the system roots is accepted (and never pinned, so renewals keep working); anything else — a self-signed server — is trusted on first use like `tofu`, and the pinned fingerprint is logged once.
+- `auto` (default) — with a `tls.ca_file`/`ca_pem`, same as `verify`. Otherwise a certificate that chains to the system roots is accepted (and never pinned, so renewals keep working); anything else — a self-signed server — is trusted on first use like `tofu`, and the pinned fingerprint is logged once. Once pinned, only that certificate is accepted, even if the server later gets one from a public CA.
 - `verify` — full chain validation against `tls.ca_file` or system roots; add `tls.expected_fingerprint` to also pin the leaf cert.
 - `tofu` — trust on first use; pins the server's leaf-cert SHA-256 to `$XDG_STATE_HOME/gmountie/known_hosts` on first connect, and refuses on any later mismatch.
 - `insecure` — skip verification; for local development only.

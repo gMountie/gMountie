@@ -140,6 +140,24 @@ choose_bindir() {
   printf '%s/.local/bin' "$HOME"
 }
 
+# verify_signature <release url> <dir with checksums.txt>: dies unless the
+# release workflow signed the checksums. A missing signature is a failure too:
+# whoever can swap the files can also delete it.
+verify_signature() {
+  { http_body "$1/checksums.txt.pem" > "$2/checksums.txt.pem" 2>/dev/null \
+    && http_body "$1/checksums.txt.sig" > "$2/checksums.txt.sig" 2>/dev/null; } \
+    || die "this release has no signature, so cosign cannot verify it"
+  # $2/checksums.txt already holds the exact signed bytes — do NOT rewrite it.
+  # Only the release workflow on master may sign, not any workflow or branch.
+  cosign verify-blob \
+    --certificate "$2/checksums.txt.pem" \
+    --signature "$2/checksums.txt.sig" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/heads/master" \
+    "$2/checksums.txt" >/dev/null 2>&1 \
+    || die "cosign signature verification failed"
+}
+
 main() {
   have tar || die "tar is required"
   { have curl || have wget; } || die "curl or wget is required"
@@ -171,22 +189,8 @@ main() {
   [ "$got" = "$want" ] || die "checksum mismatch for $archive (got $got, want $want)"
 
   if have cosign; then
-    if http_body "$base/checksums.txt.pem" > "$tmp/checksums.txt.pem" 2>/dev/null \
-       && http_body "$base/checksums.txt.sig" > "$tmp/checksums.txt.sig" 2>/dev/null; then
-      # $tmp/checksums.txt already holds the exact signed bytes — do NOT rewrite it.
-      # Pin the issuer to GitHub Actions' OIDC and scope the signer identity to this
-      # repo, so a valid signature from some other Fulcio identity is not accepted.
-      cosign verify-blob \
-        --certificate "$tmp/checksums.txt.pem" \
-        --signature "$tmp/checksums.txt.sig" \
-        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-        --certificate-identity-regexp "^https://github.com/gMountie/gMountie/" \
-        "$tmp/checksums.txt" >/dev/null 2>&1 \
-        || die "cosign signature verification failed"
-      printf 'install: cosign signature verified\n' >&2
-    else
-      printf 'install: warning: cosign present but signature files not found; skipping signature verification\n' >&2
-    fi
+    verify_signature "$base" "$tmp"
+    printf 'install: cosign signature verified\n' >&2
   else
     printf 'install: cosign not found; skipping signature verification (checksum verified)\n' >&2
   fi

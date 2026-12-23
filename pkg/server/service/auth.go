@@ -3,11 +3,10 @@ package service
 import (
 	"context"
 	"crypto/x509"
-	"runtime"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"go.gmountie.dev/gmountie/pkg/common"
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
@@ -108,25 +107,13 @@ func (denyAllAuthService) ReloadUsers(commonconfig.AuthConfig) {}
 // BEFORE the caller is authenticated, on a server exposed to the internet by
 // design. verifySlots bounds how many verifications run at once so a flood of
 // login attempts cannot pin all cores and gigabytes of RAM; an attempt that
-// cannot get a slot within authQueueWait is answered Unavailable (clients
+// cannot get a slot in time is answered Unavailable (clients
 // retry transient errors). Unknown usernames verify against a dummy hash so
 // they cost the same as a wrong password — no username-enumeration timing
 // oracle, and no cheap path that bypasses the bound.
 type BasicAuthService struct {
 	users       atomic.Pointer[map[string]string]
-	verifySlots chan struct{}
-}
-
-// authQueueWait is how long an authentication attempt waits for a free
-// verification slot before being rejected as Unavailable.
-const authQueueWait = 5 * time.Second
-
-// verifyConcurrency is the number of concurrent argon2id verifications: half
-// the usable CPUs (each verification is itself multi-threaded), at least 2 and
-// at most 8 (8 × 64 MiB = 512 MiB worst-case verification memory).
-func verifyConcurrency() int {
-	n := runtime.GOMAXPROCS(0) / 2
-	return min(max(n, 2), 8)
+	verifySlots passhash.Limiter
 }
 
 // dummyHash is a fixed argon2id hash (production parameters) that unknown
@@ -141,24 +128,21 @@ var dummyHash = sync.OnceValue(func() string {
 
 // NewBasicAuthService creates a new BasicAuthService
 func NewBasicAuthService(users map[string]string) *BasicAuthService {
-	s := &BasicAuthService{verifySlots: make(chan struct{}, verifyConcurrency())}
+	s := &BasicAuthService{verifySlots: passhash.NewLimiter()}
 	s.users.Store(&users)
 	return s
 }
 
 // verify runs passhash.Verify inside a bounded verification slot.
 func (a *BasicAuthService) verify(ctx context.Context, hash, password string) (bool, error) {
-	timer := time.NewTimer(authQueueWait)
-	defer timer.Stop()
-	select {
-	case a.verifySlots <- struct{}{}:
-	case <-ctx.Done():
-		return false, status.FromContextError(ctx.Err()).Err()
-	case <-timer.C:
+	ok, err := a.verifySlots.Verify(ctx, hash, password)
+	switch {
+	case errors.Is(err, passhash.ErrBusy):
 		return false, status.Errorf(codes.Unavailable, "authentication is busy; retry")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return false, status.FromContextError(err).Err()
 	}
-	defer func() { <-a.verifySlots }()
-	return passhash.Verify(hash, password)
+	return ok, err
 }
 
 // ReloadUsers rebuilds and atomically swaps the credential map from cfg.

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"go.gmountie.dev/gmountie/pkg/server/service"
@@ -33,6 +34,22 @@ func (s *ResolveSessionOwnershipSuite) TestOwnSession_Allowed() {
 	sess, err := resolveSession(testAuthedCtx("alice"), s.mgr, id)
 	s.Require().NoError(err)
 	s.Require().NotNil(sess)
+}
+
+// TestLongRequestIDRefused: the server keeps thousands of ids per session.
+func (s *ResolveSessionOwnershipSuite) TestLongRequestIDRefused() {
+	id, err := s.mgr.Create("alice", "")
+	s.Require().NoError(err)
+	sess, err := s.mgr.Get(id)
+	s.Require().NoError(err)
+	ran := false
+	do := func() (int, error) { ran = true; return 1, nil }
+	_, err = withIdempotency(sess, strings.Repeat("x", maxClientID+1), do)
+	s.Equal(codes.InvalidArgument, status.Code(err))
+	s.False(ran)
+	_, err = withIdempotency(sess, strings.Repeat("x", maxClientID), do)
+	s.Require().NoError(err)
+	s.True(ran)
 }
 
 func (s *ResolveSessionOwnershipSuite) TestCrossUser_Denied() {
