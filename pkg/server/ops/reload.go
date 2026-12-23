@@ -85,11 +85,14 @@ func (r *Reloader) Reload() (ReloadResponse, error) {
 	r.users.ReloadUsers(next.Auth)
 	r.revoked.Set(revokedSerials(next))
 	reaped := r.sessions.ReapIf(reapPredicate(r.auth, next, r.volumes, r.revoked))
+	closed := r.sessions.ReleaseFilesIf(func(principalName, volume string) bool {
+		return r.volumes.PrincipalCanAccess(principal.WithPrincipal(context.Background(), principalName), volume) != nil
+	})
 	r.auth = next.Auth
 
 	res := ReloadResponse{ConfigPath: r.path, Reaped: reaped, RevokedSerials: r.revoked.Serials(), RestartRequired: r.restartRequired(next)}
 	log.Log.Info("config reloaded",
-		zap.Int("sessions_ended", reaped), zap.Strings("restart_required_for", res.RestartRequired))
+		zap.Int("sessions_ended", reaped), zap.Int("files_closed", closed), zap.Strings("restart_required_for", res.RestartRequired))
 	return res, nil
 }
 

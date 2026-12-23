@@ -202,7 +202,7 @@ func (s *VerifyTestSuite) TestTLSVersionIsAtLeast13() {
 }
 
 // TestClientCertPresentedWhenConfigured — when CertFile and KeyFile are set,
-// BuildConfig populates Certificates with exactly one entry.
+// BuildConfig serves that certificate.
 func (s *VerifyTestSuite) TestClientCertPresentedWhenConfigured() {
 	certPEM, keyPEM, err := servertls.Generate("client.example")
 	s.Require().NoError(err)
@@ -211,7 +211,9 @@ func (s *VerifyTestSuite) TestClientCertPresentedWhenConfigured() {
 
 	cfg, err := BuildConfig(Config{Mode: ModeInsecure, Endpoint: "x:1", CertFile: certPath, KeyFile: keyPath})
 	s.Require().NoError(err)
-	s.Len(cfg.Certificates, 1, "expected exactly one client certificate")
+	cert, err := cfg.GetClientCertificate(nil)
+	s.Require().NoError(err)
+	s.Len(cert.Certificate, 1, "expected exactly one client certificate")
 }
 
 // TestNoClientCertByDefault — when CertFile/KeyFile are not set, Certificates
@@ -296,7 +298,9 @@ func (s *VerifyTestSuite) TestClientCertComposesWithTOFU() {
 	s.Require().NoError(err)
 	s.True(cfg.InsecureSkipVerify, "TOFU sets InsecureSkipVerify")
 	s.NotNil(cfg.VerifyPeerCertificate, "TOFU installs VerifyPeerCertificate callback")
-	s.Len(cfg.Certificates, 1, "client cert must be present alongside TOFU")
+	cert, err := cfg.GetClientCertificate(nil)
+	s.Require().NoError(err)
+	s.Len(cert.Certificate, 1, "client cert must be present alongside TOFU")
 }
 
 func (s *VerifyTestSuite) TestClientCertSourceInstallsCallback() {

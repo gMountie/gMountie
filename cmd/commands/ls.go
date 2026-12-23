@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 
 	"go.gmountie.dev/gmountie/pkg/client/config"
@@ -127,6 +128,15 @@ func resolveConnectConfig(cmd *cobra.Command, args []string, f *authFlags, tf *r
 	return cfg, addr, nil
 }
 
+// printable returns name as it is, or quoted if it holds characters that could
+// act on the terminal: the name comes from the server.
+func printable(name string) string {
+	if strings.ContainsFunc(name, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		return strconv.Quote(name)
+	}
+	return name
+}
+
 // renderVolumes prints one volume name per line, or a friendly note if empty.
 func renderVolumes(out io.Writer, names []string) {
 	if len(names) == 0 {
@@ -134,6 +144,6 @@ func renderVolumes(out io.Writer, names []string) {
 		return
 	}
 	for _, name := range names {
-		_, _ = fmt.Fprintln(out, name)
+		_, _ = fmt.Fprintln(out, printable(name))
 	}
 }

@@ -21,6 +21,7 @@ import (
 
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 	"go.gmountie.dev/gmountie/pkg/common/passhash"
+	commontls "go.gmountie.dev/gmountie/pkg/common/tls"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/controller"
 	"go.gmountie.dev/gmountie/pkg/server/delegation"
@@ -498,6 +499,13 @@ func reloadOnHangup(reload *ops.Reloader) (stop func()) {
 // so the banner can show the fingerprint.
 func EnsureCertificate(cfg *config.Config) (string, error) {
 	certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
+	if ownCertificate(cfg.Server.TLS) {
+		_, certPEM, err := servertls.Load(certPath, keyPath)
+		if err != nil {
+			return "", errors.Wrap(err, "load the certificate named by server.tls")
+		}
+		return commontls.Fingerprint(certPEM)
+	}
 	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
 		return "", errors.Wrap(err, "ensure cert dir")
 	}
@@ -508,11 +516,16 @@ func EnsureCertificate(cfg *config.Config) (string, error) {
 	return fp, nil
 }
 
+// ownCertificate reports whether the config names the operator's certificate. That
+// one is only ever read: a mistyped path is an error, not a reason to make a new
+// pair in its place.
+func ownCertificate(cfg config.TLSConfig) bool { return cfg.CertFile != "" || cfg.KeyFile != "" }
+
 // resolveCertPaths returns the cert + key paths to use. When config is unset
 // they default to $XDG_STATE_HOME/gmountie/server.{crt,key}. Pure resolution —
 // no I/O. Matches the path the `gmountie fingerprint` subcommand reads.
 func resolveCertPaths(cfg config.TLSConfig) (certPath, keyPath string) {
-	if cfg.CertFile != "" || cfg.KeyFile != "" {
+	if ownCertificate(cfg) {
 		return cfg.CertFile, cfg.KeyFile
 	}
 	base := filepath.Join(commonconfig.XDG().StateHome, "gmountie")

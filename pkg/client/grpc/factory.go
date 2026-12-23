@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"strconv"
-	"strings"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/config"
@@ -428,7 +427,7 @@ func NewClientForVolume(cfg *config.Config, volume string) (Client, string, erro
 			return nil, "", errors.New("no volumes available for this credential")
 		default:
 			_ = resolver.Close()
-			return nil, "", errors.Errorf("multiple volumes available, pass --volume: %s", strings.Join(names, ", "))
+			return nil, "", errors.Errorf("multiple volumes available, pass --volume: %q", names)
 		}
 	}
 

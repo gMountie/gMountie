@@ -9,8 +9,10 @@ import (
 
 	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
+	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/spf13/viper"
+	"go.uber.org/zap"
 )
 
 // loadClientFile returns the client config file selected on the command line
@@ -49,6 +51,11 @@ func readClientFile(path string) (*viper.Viper, error) {
 	v.SetConfigType("yaml")
 	if err := v.ReadConfig(strings.NewReader(string(data))); err != nil {
 		return nil, fmt.Errorf("failed to read config file %s: %w", path, err)
+	}
+	if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 &&
+		(v.GetString("auth.password") != "" || v.GetString("server.tls.key_pem") != "") {
+		log.Log.Warn("other users of this machine can read the secret in the config file; run chmod 600 on it",
+			zap.String("file", path))
 	}
 	return v, nil
 }

@@ -335,7 +335,18 @@ func (r *RpcFileServerImpl) Flush(ctx context.Context, request *proto.FlushReque
 	return &proto.FlushReply{Status: fserr.FromErrno(entry.File.Flush())}, nil
 }
 
+func lockFromProto(lk *proto.FileLock) (*fuse.FileLock, error) {
+	if lk == nil {
+		return nil, status.Error(codes.InvalidArgument, "lk is required")
+	}
+	return &fuse.FileLock{Start: lk.Start, End: lk.End, Typ: fsconv.LockTypeFromProto(lk.Typ), Pid: lk.Pid}, nil
+}
+
 func (r *RpcFileServerImpl) GetLk(ctx context.Context, request *proto.GetLkRequest) (*proto.GetLkReply, error) {
+	lock, err := lockFromProto(request.Lk)
+	if err != nil {
+		return nil, err
+	}
 	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
 	if err != nil {
 		return nil, err
@@ -345,7 +356,6 @@ func (r *RpcFileServerImpl) GetLk(ctx context.Context, request *proto.GetLkReque
 		return nil, status.Errorf(codes.NotFound, "fd %d not found in session", request.Fd)
 	}
 	defer entry.ReleaseRef()
-	lock := &fuse.FileLock{Start: request.Lk.Start, End: request.Lk.End, Typ: fsconv.LockTypeFromProto(request.Lk.Typ), Pid: request.Lk.Pid}
 	out := &fuse.FileLock{}
 	s := entry.File.GetLk(request.Owner, lock, request.Flags, out)
 	return &proto.GetLkReply{
@@ -355,6 +365,10 @@ func (r *RpcFileServerImpl) GetLk(ctx context.Context, request *proto.GetLkReque
 }
 
 func (r *RpcFileServerImpl) SetLk(ctx context.Context, request *proto.SetLkRequest) (*proto.SetLkReply, error) {
+	lock, err := lockFromProto(request.Lk)
+	if err != nil {
+		return nil, err
+	}
 	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
 	if err != nil {
 		return nil, err
@@ -364,11 +378,14 @@ func (r *RpcFileServerImpl) SetLk(ctx context.Context, request *proto.SetLkReque
 		return nil, status.Errorf(codes.NotFound, "fd %d not found in session", request.Fd)
 	}
 	defer entry.ReleaseRef()
-	lock := &fuse.FileLock{Start: request.Lk.Start, End: request.Lk.End, Typ: fsconv.LockTypeFromProto(request.Lk.Typ), Pid: request.Lk.Pid}
 	return &proto.SetLkReply{Status: fserr.FromErrno(entry.File.SetLk(request.Owner, lock, request.Flags))}, nil
 }
 
 func (r *RpcFileServerImpl) SetLkw(ctx context.Context, request *proto.SetLkwRequest) (*proto.SetLkwReply, error) {
+	lock, err := lockFromProto(request.Lk)
+	if err != nil {
+		return nil, err
+	}
 	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
 	if err != nil {
 		return nil, err
@@ -378,7 +395,6 @@ func (r *RpcFileServerImpl) SetLkw(ctx context.Context, request *proto.SetLkwReq
 		return nil, status.Errorf(codes.NotFound, "fd %d not found in session", request.Fd)
 	}
 	defer entry.ReleaseRef()
-	lock := &fuse.FileLock{Start: request.Lk.Start, End: request.Lk.End, Typ: fsconv.LockTypeFromProto(request.Lk.Typ), Pid: request.Lk.Pid}
 	return &proto.SetLkwReply{Status: fserr.FromErrno(entry.File.SetLkw(ctx, request.Owner, lock, request.Flags))}, nil
 }
 

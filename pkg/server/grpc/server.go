@@ -237,6 +237,7 @@ func (s *Server) getOptions() []grpc.ServerOption {
 
 	unaryInterceptors := append(
 		[]grpc.UnaryServerInterceptor{
+			recoverUnary,                  // 0. a panic fails one request, not the server.
 			grpc2.ServerUnaryRequestID(),  // 1. request_id (also injects log field).
 			grpc2.ServerUnaryLogContext(), // 2. session_id, volume from request getters.
 			authInterceptor.Unary(),       // 3. user (already injects).
@@ -247,6 +248,7 @@ func (s *Server) getOptions() []grpc.ServerOption {
 
 	streamInterceptors := append(
 		[]grpc.StreamServerInterceptor{
+			recoverStream,                         // 0. see recoverUnary.
 			grpc2.ServerStreamRequestID(),         // 1. request_id from metadata (also injects log field).
 			grpc2.ServerStreamLogContext(),        // 2. session_fp/volume holder, filled by the first message.
 			authInterceptor.Stream(),              // 3. user (already injects).

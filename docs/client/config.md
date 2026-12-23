@@ -55,7 +55,7 @@ The `server` section configures the connection to the gMountie server:
 | tls.ca_file      | string  | _(system roots)_ | Path to a CA cert to validate the server against  |
 | tls.expected_fingerprint | string | _(none)_ | Static SHA-256 pin (`SHA256:…`); verified on top of chain check in `verify` mode, or replaces TOFU pin in `tofu` mode |
 | tls.server_name  | string  | _(from endpoint)_ | Override the TLS server name (SNI)               |
-| tls.cert_file    | string  | _(none)_  | mTLS client cert                                         |
+| tls.cert_file    | string  | _(none)_  | mTLS client cert; read again at each connect, so a renewed one needs no new mount |
 | tls.key_file     | string  | _(none)_  | mTLS client key                                          |
 | tls.ca_pem       | string  | _(none)_  | Inline CA cert PEM — alternative to `tls.ca_file`        |
 | tls.cert_pem     | string  | _(none)_  | Inline mTLS client cert PEM — alternative to `tls.cert_file` |
@@ -459,6 +459,9 @@ auth:
   username: admin
   password: ""   # omit or leave empty to use $GMOUNTIE_AUTH_PASSWORD or an interactive prompt
 ```
+
+If you do write the password (or `key_pem`) in the file, run `chmod 600` on it: every
+user of the machine can read it otherwise, and the client warns about that.
 
 To retrieve the password from a password manager:
 

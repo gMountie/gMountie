@@ -154,6 +154,10 @@ type SessionManager interface {
 	// evict revoked principals/serials without a restart. pred receives the
 	// session's principal and cert SerialKey.
 	ReapIf(pred func(principal, serial string) bool) int
+	// ReleaseFilesIf closes every open file for which pred returns true, and
+	// returns how many. The reload path calls it when a principal loses a volume
+	// but keeps the session: an open file is not checked again otherwise.
+	ReleaseFilesIf(pred func(principal, volume string) bool) int
 	// RenameOpenFiles re-points every open fd (of any session) on volume
 	// whose path is oldPath or lies beneath it, after a successful rename of
 	// oldPath to newPath.
@@ -619,6 +623,21 @@ func (m *sessionManagerImpl) ReapIf(pred func(principal, serial string) bool) in
 		return true
 	})
 	return reaped
+}
+
+func (m *sessionManagerImpl) ReleaseFilesIf(pred func(principal, volume string) bool) int {
+	released := 0
+	m.sessions.Range(func(_ string, sess *sessionImpl) bool {
+		sess.files.Range(func(fd uint64, e *FileEntry) bool {
+			if pred(sess.principal, e.Volume) {
+				sess.ReleaseFile(fd)
+				released++
+			}
+			return true
+		})
+		return true
+	})
+	return released
 }
 
 func (m *sessionManagerImpl) Stop(ctx context.Context) error {
