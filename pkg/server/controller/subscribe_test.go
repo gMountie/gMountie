@@ -6,6 +6,7 @@ import (
 	"time"
 
 	mockservice "go.gmountie.dev/gmountie/internal/mocks/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/common"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
@@ -15,7 +16,9 @@ import (
 	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // stubSubscribeStream implements proto.RpcFs_SubscribeServer for tests.
@@ -51,12 +54,23 @@ func newRpcServerWithBus(t *testing.T, bus serverio.EventBus) *RpcServerImpl {
 	t.Helper()
 	fsService := new(mockservice.MockVolumeService)
 	mockFs := new(vfsmock.MockFileSystem)
+	fsService.On("PrincipalCanAccess", mock.Anything, mock.Anything).Return(nil).Maybe()
 	fsService.On("BindIdentity", mock.Anything, "vol-test", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	fsService.On("BindIdentity", mock.Anything, "v", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	// Access always OK — this helper is for tests that don't care about filtering.
 	mockFs.EXPECT().Access(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(fuse.OK).Maybe()
 	sessionMgr := service.NewSessionManager(service.SessionManagerOptions{})
 	return NewGrpcServer(fsService, sessionMgr, bus, nil, nil, nil, nil)
+}
+
+// subscriberCtx is the context of a stream that belongs to a new session.
+func subscriberCtx(srv *RpcServerImpl) (context.Context, context.CancelFunc) {
+	id, err := srv.sessions.Create("", "")
+	if err != nil {
+		panic(err)
+	}
+	return context.WithCancel(metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs(common.MetadataSessionID, id)))
 }
 
 type SubscribeStreamSuite struct {
@@ -97,7 +111,7 @@ func (s *SubscribeStreamSuite) TestEmittedEventsReachStream() {
 	defer bus.Close()
 	srv := newRpcServerWithBus(s.T(), bus)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 
 	done := make(chan error, 1)
@@ -122,7 +136,7 @@ func (s *SubscribeStreamSuite) TestCtxCancelTearsDownStream() {
 	defer bus.Close()
 	srv := newRpcServerWithBus(s.T(), bus)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 
 	done := make(chan error, 1)
@@ -144,6 +158,7 @@ func newRpcServerWithAccessFilter(t *testing.T, bus serverio.EventBus, allowedPa
 	t.Helper()
 	fsService := new(mockservice.MockVolumeService)
 	mockFs := new(vfsmock.MockFileSystem)
+	fsService.On("PrincipalCanAccess", mock.Anything, mock.Anything).Return(nil).Maybe()
 	fsService.On("BindIdentity", mock.Anything, "vol-test", mock.Anything).Return(mockFs, service.Identity{}, nil).Maybe()
 	mockFs.EXPECT().Access(mock.Anything, mock.MatchedBy(func(p string) bool { return allowedPaths[p] }),
 		mock.Anything, mock.Anything).Return(fuse.OK).Maybe()
@@ -170,7 +185,7 @@ func (s *SubscribeStreamSuite) TestDeniedPathIsFiltered() {
 	// /secret is not.
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/public": true})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 	done := make(chan error, 1)
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
@@ -203,7 +218,7 @@ func (s *SubscribeStreamSuite) TestHeartbeatBypassesFilter() {
 	defer bus.Close()
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{}) // nothing allowed
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 	done := make(chan error, 1)
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
@@ -231,7 +246,7 @@ func (s *SubscribeStreamSuite) TestRenameRequiresBothPathsAccessible() {
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/visible": true})
 	// /hidden (old side's parent) is not searchable, /visible is.
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 	done := make(chan error, 1)
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
@@ -271,7 +286,7 @@ func (s *SubscribeStreamSuite) TestDeleteAndRenameOfVanishedPathsReachSubscriber
 	defer bus.Close()
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/dir": true, "/dir/new": true})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 	done := make(chan error, 1)
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
@@ -298,7 +313,7 @@ func (s *SubscribeStreamSuite) TestDeleteInHiddenDirIsFiltered() {
 	defer bus.Close()
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 	done := make(chan error, 1)
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
@@ -332,7 +347,7 @@ func (s *SubscribeStreamSuite) TestDanglingSymlinkEventReachesSubscriber() {
 	defer bus.Close()
 	srv := newRpcServerWithAccessFilter(s.T(), bus, map[string]bool{"/dir": true})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := subscriberCtx(srv)
 	stream := newStubSubscribeStream(ctx)
 	done := make(chan error, 1)
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
@@ -348,4 +363,62 @@ func (s *SubscribeStreamSuite) TestDanglingSymlinkEventReachesSubscriber() {
 		return false
 	}, 2*time.Second, 5*time.Millisecond, "the dangling symlink's event must be delivered")
 	s.joinSubscribe(cancel, done)
+}
+
+// TestSubscribeNeedsASession: without one nothing would end the stream when its
+// user is removed.
+func (s *SubscribeStreamSuite) TestSubscribeNeedsASession() {
+	bus, _ := s.newSignallingBus()
+	defer bus.Close()
+	srv := newRpcServerWithBus(s.T(), bus)
+	err := srv.Subscribe(&proto.SubscribeRequest{Volume: "v"}, newStubSubscribeStream(context.Background()))
+	s.Equal(codes.InvalidArgument, status.Code(err))
+}
+
+// TestStreamEndsWithSession: a removed user must not go on reading file names.
+func (s *SubscribeStreamSuite) TestStreamEndsWithSession() {
+	bus, waitRegistered := s.newSignallingBus()
+	defer bus.Close()
+	srv := newRpcServerWithBus(s.T(), bus)
+	ctx, cancel := subscriberCtx(srv)
+	defer cancel()
+	stream := newStubSubscribeStream(ctx)
+	done := make(chan error, 1)
+	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "v"}, stream) }()
+	waitRegistered()
+
+	s.Equal(1, srv.sessions.ReapIf(func(string, string) bool { return true }))
+	select {
+	case err := <-done:
+		s.Equal(codes.Aborted, status.Code(err))
+	case <-time.After(2 * time.Second):
+		s.FailNow("the stream outlived its session")
+	}
+}
+
+// TestStreamEndsWithVolumeAccess: the session goes on for another volume.
+func (s *SubscribeStreamSuite) TestStreamEndsWithVolumeAccess() {
+	bus, waitRegistered := s.newSignallingBus()
+	defer bus.Close()
+	fsService := new(mockservice.MockVolumeService)
+	fsService.On("BindIdentity", mock.Anything, "v", mock.Anything).Return(new(vfsmock.MockFileSystem), service.Identity{}, nil)
+	fsService.On("PrincipalCanAccess", mock.Anything, "v").Return(status.Error(codes.PermissionDenied, "no"))
+	srv := NewGrpcServer(fsService, service.NewSessionManager(service.SessionManagerOptions{}), bus, nil, nil, nil, nil)
+	ctx, cancel := subscriberCtx(srv)
+	defer cancel()
+	stream := newStubSubscribeStream(ctx)
+	done := make(chan error, 1)
+	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "v"}, stream) }()
+	waitRegistered()
+
+	bus.Emit("v", "secret", 1, serverio.KindMutated, "")
+	select {
+	case err := <-done:
+		s.Equal(codes.PermissionDenied, status.Code(err))
+	case <-time.After(2 * time.Second):
+		s.FailNow("the stream outlived the access")
+	}
+	for _, ev := range snapshotSent(stream) {
+		s.Empty(ev.Path)
+	}
 }

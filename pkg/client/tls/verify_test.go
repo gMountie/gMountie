@@ -2,6 +2,7 @@ package tls
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -316,6 +317,27 @@ func (s *VerifyTestSuite) TestClientCertSourceRejectsStaticCertCombo() {
 	})
 	s.Require().Error(err)
 	s.Contains(err.Error(), "mutually exclusive")
+}
+
+// TestAutoPinOutranksPublicCA: a public CA's certificate is accepted for a new
+// host, but it does not replace a pin made earlier.
+func (s *VerifyTestSuite) TestAutoPinOutranksPublicCA() {
+	alt, err := x509.ParseCertificate(s.altCertDER)
+	s.Require().NoError(err)
+	publicRoots = x509.NewCertPool()
+	publicRoots.AddCert(alt)
+	defer func() { publicRoots = nil }()
+
+	kh := filepath.Join(s.T().TempDir(), "known_hosts")
+	cfg, err := BuildConfig(Config{Endpoint: "althost:1", KnownHostsPath: kh})
+	s.Require().NoError(err)
+	s.Require().NoError(cfg.VerifyPeerCertificate([][]byte{s.altCertDER}, nil))
+	s.NoFileExists(kh, "a certificate that a CA vouches for is not pinned")
+
+	s.Require().NoError(cfg.VerifyPeerCertificate([][]byte{s.certDER}, nil)) // self-signed: pinned
+	err = cfg.VerifyPeerCertificate([][]byte{s.altCertDER}, nil)
+	s.Require().Error(err)
+	s.Contains(err.Error(), "fingerprint changed")
 }
 
 func TestVerifyTestSuite(t *testing.T) {

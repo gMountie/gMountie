@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -110,4 +111,25 @@ func (s *BasicAuthSuite) TestUnknownUserReturns401() {
 	h.ServeHTTP(rec, req)
 
 	s.Equal(http.StatusUnauthorized, rec.Code)
+}
+
+// TestLoginsAreBounded: each check takes 64 MiB, for anyone who asks.
+func (s *BasicAuthSuite) TestLoginsAreBounded() {
+	a := NewBasicAuth([]config.BasicAuthConfigUser{{Username: "admin", PasswordHash: mustHash(s.T(), "pw")}})
+	for range cap(a.slots) {
+		a.slots <- struct{}{} // every slot busy
+	}
+	reached := false
+	login := func(ctx context.Context) int {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/metrics", nil)
+		req.SetBasicAuth("admin", "pw")
+		rec := httptest.NewRecorder()
+		a.Wrap(okHandler(&reached)).ServeHTTP(rec, req)
+		return rec.Code
+	}
+	s.Equal(http.StatusServiceUnavailable, login(context.Background()))
+	s.False(reached)
+	<-a.slots
+	s.Equal(http.StatusOK, login(context.Background()))
+	s.True(reached)
 }

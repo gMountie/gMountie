@@ -105,6 +105,25 @@ func (s *ReferralSuite) TestTLSConfigForReferral_RetargetsHostAndClearsPin() {
 	s.Equal("AA:BB", cfg.Server.TLS.ExpectedFingerprint)
 }
 
+// TestTLSConfigForReferral_PinNeedsCA: who pinned the first server must not end
+// up trusting whatever certificate the second one shows.
+func (s *ReferralSuite) TestTLSConfigForReferral_PinNeedsCA() {
+	for _, tc := range []struct{ verify, pin, want string }{
+		{"", "AA:BB", "verify"},
+		{"auto", "AA:BB", "verify"},
+		{"tofu", "AA:BB", "verify"},
+		{"insecure", "AA:BB", "insecure"},
+		{"tofu", "", "tofu"},
+		{"auto", "", "auto"},
+	} {
+		cfg := baseConfig()
+		cfg.Server.TLS.Verify, cfg.Server.TLS.ExpectedFingerprint = tc.verify, tc.pin
+		out, err := tlsConfigForReferral(cfg, "other.example.com:443")
+		s.Require().NoError(err)
+		s.Equal(tc.want, out.Server.TLS.Verify, "%+v", tc)
+	}
+}
+
 func (s *ReferralSuite) TestTLSConfigForReferral_RejectsBadLocation() {
 	_, err := tlsConfigForReferral(baseConfig(), "not-a-host-port")
 	s.Require().Error(err)

@@ -148,7 +148,10 @@ every mutating RPC, is scoped to a session id.
    alive). A client that never attaches — or `Resume`s and then dies — is
    reaped after the grace period. Each session may hold at most
    `server.session.max_open_files` fds (default 16384; further opens fail
-   with `EMFILE`).
+   with `EMFILE`). All sessions of one user share a second limit
+   (`max_open_files_per_user`, by default half of the process's own), and a user
+   has at most `max_per_user` sessions (256), so that one user can't use up the
+   server for the others.
 4. While the timer is running, the session is still resolvable: the
    client calls `Resume(session_id)` (which reports whether the session
    still exists) and re-attaches a Keepalive stream, which cancels the
@@ -339,8 +342,8 @@ live at the next handshake (leaf live-reload) — no restart.
 ## 8. Compression
 
 Compression is **opt-in and off by default** (`rpc.compression: none`).
-A custom Snappy codec is registered server-side (gzip is registered as
-well); a client sets `rpc.compression: snappy` to compress every RPC on
+A custom Snappy codec is registered server-side and is the only one the
+server accepts; a client sets `rpc.compression: snappy` to compress every RPC on
 the connection. Snappy is chosen for speed-over-ratio: it pays off on
 slow WAN links, while on a fast link the compressor itself becomes the
 bottleneck — see [performance.md §2.7](performance.md) for the

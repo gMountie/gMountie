@@ -105,6 +105,8 @@ issuing fresh `Open` calls.
 | grace\_period              | duration | 60s     | How long a disconnected session (fds + idempotency cache) is retained before reaping. Must be >= 1s.    |
 | idempotency\_cache\_size   | int      | 4096    | Per-session LRU capacity for request-id deduplication. 0 uses the default. Raise if sustained write concurrency — in-flight plus retried mutations — approaches a few thousand. |
 | max\_open\_files           | int      | 16384   | Maximum fds one client session may hold open; further opens fail with `EMFILE`. Bounds what a single client can pin. 0 uses the default. |
+| max\_open\_files\_per\_user | int | _(half)_ | The same limit for all sessions of one user together. 0 is half of what the server process may open (`LimitNOFILE`). |
+| max\_per\_user            | int      | 256     | Sessions one user may have at once. A mount is one session; a further one fails with "too many mounts for this user". Raise it when many machines share one user. |
 
 `grace_period` should be **>= the client's `rpc.retry_window`** (default
 60 s) so that a disconnect which the client is retrying transparently

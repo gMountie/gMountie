@@ -34,10 +34,11 @@ func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
 	}
 	// Ownership check: reject if the stream's authenticated principal does not
 	// own the session (prevents cert-CN=bob from hijacking alice's recall stream).
-	sess, err := resolveSession(stream.Context(), r.sessions, sessionID)
+	sess, closed, err := openStream(stream.Context(), r.sessions, sessionID)
 	if err != nil {
 		return err
 	}
+	defer closed()
 	// gRPC forbids concurrent Send on one stream: recalls (the registry) and
 	// the hello reply (below) both go through this serialized send.
 	var sendMu sync.Mutex
@@ -75,6 +76,8 @@ func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
 		select {
 		case <-ctx.Done():
 			return status.FromContextError(ctx.Err()).Err() // cancelled: client gone or server shutting down
+		case <-sess.Done():
+			return errSessionEnded
 		case res := <-acks:
 			if res.err != nil {
 				return res.err // EOF / cancel -> defer release() deregisters
@@ -86,6 +89,9 @@ func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
 			// (dormant after a reap or a server restart) to this session so the
 			// returning holder is not a contender of its own grant. Reclaim only
 			// matches grants of this session's own principal.
+			if err := checkClientID("wal_epoch", ack.GetWalEpoch()); err != nil {
+				return err
+			}
 			if ack.GetWalEpoch() != "" && r.arbiter != nil {
 				p := walPrincipal(stream.Context())
 				r.arbiter.Reclaim(sess.ID(), p, ack.GetVolume(), ack.GetWalEpoch())

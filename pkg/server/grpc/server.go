@@ -21,7 +21,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	_ "google.golang.org/grpc/encoding/gzip" // Installing the gzip encoding as an available compressor.
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 )

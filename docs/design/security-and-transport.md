@@ -236,6 +236,19 @@ not a max-age that would break active mounts.
   client. A known session id in a request's headers counts as a login, before
   the body is read. Dropped connections show up in
   `gmountie_server_prelogin_drops_total` (`pkg/server/grpc/loginguard.go`).
+- **After the login**, limits are per user, not per connection: sessions
+  (`server.session.max_per_user`) and open files (`max_open_files_per_user`).
+  A session has at most 64 long-lived streams, and identifiers that a client
+  makes up (`request_id`, `wal_epoch`) at most 128 bytes, since the server
+  stores them.
+- **Password checks** (argon2id, 64 MiB each) run in a few slots, for gRPC logins
+  and the ops endpoint alike (`passhash.Limiter`); without a free slot the caller
+  is told to retry.
+- **Streams end with their session.** A stream is authorized when it opens, but
+  lives as long as the mount. `Subscribe`, `Keepalive`, `Recall` and `Apply`
+  therefore end when the session does, e.g. when a reload removes its user, and
+  `Subscribe` checks the access to its volume again for every event. The client
+  then logs in again, which works only if it still may.
 
 ## 6. mTLS
 
@@ -248,6 +261,11 @@ is empty**. The client presents its cert via `cert_file`/`key_file`
 (loaded into `tls.Config.Certificates`, orthogonal to how it verifies the
 *server*). mTLS users carry only `volumes:` (no `password_hash`). mTLS is
 incompatible with `tls.disabled`.
+
+TLS checks a certificate's dates only during the handshake, so the server closes
+a connection when the client certificate behind it expires
+(`pkg/server/grpc/certexpiry.go`). A client with a renewed certificate reconnects
+with it and keeps its session.
 
 ### 6.1 Client cert auto-renewal (token mode)
 

@@ -159,6 +159,8 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 		GracePeriod:          cfg.Server.Session.GracePeriod,
 		IdempotencyCacheSize: cfg.Server.Session.IdempotencyCacheSize,
 		MaxOpenFiles:         cfg.Server.Session.MaxOpenFiles,
+		MaxOpenFilesPerUser:  cfg.Server.Session.MaxOpenFilesPerUser,
+		MaxSessionsPerUser:   cfg.Server.Session.MaxPerUser,
 		OnReap:               onReap,
 	})
 	revocation := service.NewRevocationStore()
@@ -331,7 +333,7 @@ func Start(ctx context.Context, cfg *config.Config) error {
 			log.Log.Info("mTLS client authentication enabled",
 				zap.String("client_ca_file", cfg.Server.TLS.ClientCAFile))
 		}
-		serverCreds = credentials.NewTLS(tlsCfg)
+		serverCreds = grpc.CloseOnCertExpiry(credentials.NewTLS(tlsCfg))
 		log.Log.Info("server TLS enabled",
 			zap.String("cert_path", certPath),
 			zap.String("fingerprint", fp))
@@ -413,6 +415,11 @@ func Start(ctx context.Context, cfg *config.Config) error {
 		}
 		cancel()
 	}
+
+	// Clients send the final mode of a new file: their kernel has applied the
+	// user's umask already, and this process's own must not cut it further.
+	// Files of the server itself are all created with explicit modes.
+	syscall.Umask(0)
 
 	serveErr := make(chan error, 1)
 	go func() {

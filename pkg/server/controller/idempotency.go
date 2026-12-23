@@ -41,6 +41,36 @@ func resolveSession(ctx context.Context, sessions service.SessionManager, sessio
 	return sess, nil
 }
 
+// openStream resolves the session of a mount-lifetime stream and counts the
+// stream against it; the caller defers closed. A stream must also end on
+// sess.Done(), with errSessionEnded.
+func openStream(ctx context.Context, sessions service.SessionManager, sessionID string) (sess service.Session, closed func(), err error) {
+	sess, err = resolveSession(ctx, sessions, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	closed, ok := sess.OpenStream()
+	if !ok {
+		return nil, nil, status.Error(codes.ResourceExhausted, "too many streams for this session")
+	}
+	return sess, closed, nil
+}
+
+// errSessionEnded ends a stream whose session is gone. Aborted, as resolveSession
+// says it: the client gets a new session, if it may, and opens the stream again.
+var errSessionEnded = status.Error(codes.Aborted, "the session has ended")
+
+// maxClientID bounds the identifiers a client makes up (request_id, wal_epoch).
+// The server keeps them, thousands per session; clients send UUIDs.
+const maxClientID = 128
+
+func checkClientID(name, id string) error {
+	if len(id) > maxClientID {
+		return status.Errorf(codes.InvalidArgument, "%s is longer than %d bytes", name, maxClientID)
+	}
+	return nil
+}
+
 // withIdempotency wraps do with the session's request_id dedup cache. An
 // empty requestID is rejected with InvalidArgument — every mutating RPC
 // must carry one. The generic parameter T is the concrete reply type so
@@ -49,6 +79,9 @@ func withIdempotency[T any](sess service.Session, requestID string, do func() (T
 	var zero T
 	if requestID == "" {
 		return zero, status.Error(codes.InvalidArgument, "request_id is required")
+	}
+	if err := checkClientID("request_id", requestID); err != nil {
+		return zero, err
 	}
 	raw, err := sess.DoOnce(requestID, func() (any, error) {
 		v, err := do()

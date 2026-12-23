@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"errors"
 	"net/http"
 
 	"go.gmountie.dev/gmountie/pkg/common/passhash"
@@ -11,6 +12,7 @@ import (
 // hashes. A nil-receiver BasicAuth is a no-op (auth.type: none).
 type BasicAuth struct {
 	users map[string]string // username -> password_hash
+	slots passhash.Limiter
 }
 
 // NewBasicAuth builds a BasicAuth from a slice of users. Returns nil when
@@ -23,7 +25,7 @@ func NewBasicAuth(users []config.BasicAuthConfigUser) *BasicAuth {
 	for _, u := range users {
 		m[u.Username] = u.PasswordHash
 	}
-	return &BasicAuth{users: m}
+	return &BasicAuth{users: m, slots: passhash.NewLimiter()}
 }
 
 // Wrap returns next gated by basic-auth. If a is nil, next is returned
@@ -43,12 +45,14 @@ func (a *BasicAuth) Wrap(next http.Handler) http.Handler {
 		// hash to keep verify latency constant per request — avoids leaking
 		// user existence via timing.
 		if !exists {
-			_, _ = passhash.Verify(sentinelHash, pass)
-			a.deny(w)
+			hash = sentinelHash
+		}
+		match, err := a.slots.Verify(r.Context(), hash, pass)
+		if errors.Is(err, passhash.ErrBusy) {
+			http.Error(w, "too many logins at once; try again", http.StatusServiceUnavailable)
 			return
 		}
-		match, err := passhash.Verify(hash, pass)
-		if err != nil || !match {
+		if err != nil || !match || !exists {
 			a.deny(w)
 			return
 		}

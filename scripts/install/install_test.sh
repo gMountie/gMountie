@@ -97,6 +97,20 @@ assert_eq "choose_bindir writable usrlocal" "/usr/local/bin" "$(choose_bindir ''
 assert_eq "choose_bindir sudo path" "sudo:/usr/local/bin" "$(choose_bindir '' 0 1)"
 assert_eq "choose_bindir user fallback" "$HOME/.local/bin" "$(choose_bindir '' 0 0)"
 
+# verify_signature: only the release workflow's signature will do.
+sigdir=$(mktemp -d)
+http_body() { printf 'x'; }
+cosign() { printf '%s\n' "$*" > "$sigdir/args"; }
+verify_signature "https://example.invalid" "$sigdir"
+assert_eq "verify_signature pins the release workflow" 1 \
+  "$(grep -c -- '--certificate-identity https://github.com/gMountie/gMountie/.github/workflows/release.yml@refs/heads/master ' "$sigdir/args")"
+cosign() { return 1; }
+assert_fails "verify_signature rejects a bad signature" verify_signature "https://example.invalid" "$sigdir"
+cosign() { return 0; }
+http_body() { return 1; }
+assert_fails "verify_signature rejects a missing signature" verify_signature "https://example.invalid" "$sigdir"
+rm -rf "$sigdir"
+
 # ---- END TESTS ----
 
 if [ "$fails" -gt 0 ]; then

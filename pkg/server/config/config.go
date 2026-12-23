@@ -93,6 +93,8 @@ func parseConfig(v *viper.Viper, rawVolumes []map[string]any) (*Config, error) {
 		"server.session.grace_period",
 		"server.session.idempotency_cache_size",
 		"server.session.max_open_files",
+		"server.session.max_open_files_per_user",
+		"server.session.max_per_user",
 		"server.identity.executor_workers",
 		"server.delegation.policy",
 		"server.delegation.reclaim_wait",
@@ -265,6 +267,8 @@ func NewServerConfig(v *viper.Viper) (*ServerConfig, error) {
 		GracePeriod:          v.GetDuration("server.session.grace_period"),
 		IdempotencyCacheSize: v.GetInt("server.session.idempotency_cache_size"),
 		MaxOpenFiles:         v.GetInt("server.session.max_open_files"),
+		MaxOpenFilesPerUser:  v.GetInt("server.session.max_open_files_per_user"),
+		MaxPerUser:           v.GetInt("server.session.max_per_user"),
 	}
 	cfg.Identity = IdentityConfig{
 		ExecutorWorkers: v.GetInt("server.identity.executor_workers"),

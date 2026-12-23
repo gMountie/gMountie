@@ -152,6 +152,41 @@ func (s *SessionControllerTestSuite) TestResumeEmptyVolumeReturnsZero() {
 	s.Assert().EqualValues(0, resumeReply.Watermark)
 }
 
+type keepaliveStream struct {
+	proto.SessionService_KeepaliveServer
+	ctx context.Context
+}
+
+func (k keepaliveStream) Context() context.Context { return k.ctx }
+
+// TestKeepaliveEndsWithSession: an open Keepalive tells the client that all is
+// well, so it would use the dead session for good.
+func (s *SessionControllerTestSuite) TestKeepaliveEndsWithSession() {
+	mgr := service.NewSessionManager(service.SessionManagerOptions{})
+	id, err := mgr.Create("", "")
+	s.Require().NoError(err)
+	c := NewSessionController(mgr, nil, "boot", nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Keepalive(&proto.KeepaliveRequest{SessionId: id}, keepaliveStream{ctx: s.T().Context()})
+	}()
+	mgr.ReapIf(func(string, string) bool { return true })
+	select {
+	case err := <-done:
+		s.Require().Error(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Keepalive outlived its session")
+	}
+}
+
+func (s *SessionControllerTestSuite) TestCreateAtTheUsersLimit() {
+	c := NewSessionController(service.NewSessionManager(service.SessionManagerOptions{MaxSessionsPerUser: 1}), nil, "boot", nil)
+	_, err := c.Create(context.Background(), &proto.SessionCreateRequest{})
+	s.Require().NoError(err)
+	_, err = c.Create(context.Background(), &proto.SessionCreateRequest{})
+	s.Equal(codes.ResourceExhausted, status.Code(err))
+}
+
 func TestSessionControllerTestSuite(t *testing.T) {
 	suite.Run(t, new(SessionControllerTestSuite))
 }
