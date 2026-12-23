@@ -34,10 +34,19 @@ func remediate(err error, addr, volume, user string) error {
 		// Every request to log in carries a name, so a server that finds none
 		// expects it in another place: it is from another release.
 		if strings.Contains(cause, "user or password is not provided") {
+			if user == "" {
+				return fmt.Errorf("%s wants a username and password, but this client logs in with a certificate "+
+					"(auth.type: mtls) — use auth.type: basic with the name and password the server's admin gave you", addr)
+			}
 			return fmt.Errorf("%s did not understand the login — it probably runs another version than this client (%s). "+
 				"Run `gmountie version` on both machines and install the same release", addr, pkg.GetBuildInfo().Version)
 		}
 		return fmt.Errorf("login refused by %s — check the username and password: %s", addr, cause)
+	case codes.ResourceExhausted:
+		if strings.Contains(cause, "too many mounts for this user") {
+			return fmt.Errorf("%s refused another mount: your user has as many as the server allows — unmount one "+
+				"(`gmountie status` lists those on this machine), or ask the server's admin to raise server.session.max_per_user", addr)
+		}
 	case codes.PermissionDenied:
 		if volume == "" {
 			return fmt.Errorf("access denied by %s: %s", addr, cause)
@@ -66,6 +75,9 @@ func refusesClientCert(cause string) bool {
 func tlsRemediation(addr, cause string) error {
 	low := strings.ToLower(cause)
 	switch {
+	case strings.Contains(low, "certificate required"):
+		return fmt.Errorf("%s accepts only clients with a certificate — set auth.type: mtls and server.tls.cert_file "+
+			"and key_file to the certificate its admin gave you: %s", addr, cause)
 	case refusesClientCert(cause):
 		return fmt.Errorf("%s did not accept the client certificate (server.tls.cert_file) — check that it has not "+
 			"expired and is signed by the CA the server trusts: %s", addr, cause)
@@ -111,15 +123,18 @@ func rootCause(err error) string {
 	if errors.As(err, &se) {
 		msg = se.GRPCStatus().Message()
 	}
+	msg = strings.TrimPrefix(msg, "connection error: desc = ")
+	// Only a quote that belongs to the wrapping: the message may end in its own.
+	if quoted, ok := strings.CutPrefix(msg, "\""); ok {
+		msg = strings.TrimSuffix(quoted, "\"")
+	}
 	for _, p := range []string{
-		"connection error: desc = ",
-		"\"",
 		"transport: Error while dialing: ",
 		"transport: authentication handshake failed: ",
 	} {
 		msg = strings.TrimPrefix(msg, p)
 	}
-	return strings.TrimSuffix(msg, "\"")
+	return msg
 }
 
 func isUnreachable(err error) bool {

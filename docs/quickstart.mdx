@@ -14,7 +14,8 @@ description: Serve a folder from one machine and mount it on another in about 90
 - **Client:** Linux *or* macOS. FUSE on the client:
   - Linux: `fuse3` (`apt install fuse3` on Debian/Ubuntu).
   - macOS: [macFUSE](https://macfuse.io).
-- A folder you want to share on the server, plus an empty mount point on the client.
+- Port **9449** (TCP) open from the client to the server: allow it in the server's firewall, and forward it on the router if the server is at home.
+- A folder you want to share on the server, plus an empty folder on the client.
 :::
 
 ## 1 · Install
@@ -34,13 +35,15 @@ go build -o gmountie ./cmd
 
 ## 2 · Start the server
 
-**Zero-config first run:** just run `gmountie serve` with no arguments. On first start it auto-generates `~/.config/gmountie/server.yaml`, creates a `shared` volume at `$XDG_DATA_HOME/gmountie/shared`, generates a random admin password, and prints it **once**. Save it: the config keeps only a hash. If you lose it, `gmountie user passwd admin` sets a new one.
+**Zero-config first run:** just run `gmountie serve` with no arguments. On first start it auto-generates `~/.config/gmountie/server.yaml`, shares the new folder `~/.local/share/gmountie/shared` as the volume `shared`, generates a random admin password, and prints it **once**. Save it: the config keeps only a hash. If you lose it, `gmountie user passwd admin` sets a new one.
 
 ```bash
 gmountie serve
 # First run: generated config at ~/.config/gmountie/server.yaml
 # Admin password (save this — shown once): <random>
 ```
+
+That folder is empty, so the mount will be too: put a file in it to see something. **To share a folder you already have**, change `path:` under `volumes:` in the generated file and restart the server. It reads and writes as the user who runs it.
 
 Or write your own `server.yaml` from the start:
 
@@ -84,12 +87,14 @@ gmountie mount admin@your-server.example:9449/shared ~/mnt/shared
 # Password: (enter the password printed on first server run)
 ```
 
-`~/mnt/shared` now behaves like a local folder — every read, write, and `stat` flows to the server over a TLS-wrapped gRPC stream:
+`~/mnt/shared` now behaves like a local folder — every read, write, and `stat` flows to the server over a TLS-wrapped gRPC stream. Try it from another terminal:
 
 ```bash
-ls ~/mnt/shared          # listing comes from /srv/shared on the server
-cat ~/mnt/shared/file    # bytes stream over the wire
+echo hello > ~/mnt/shared/hello.txt    # is now in the shared folder on the server
+ls ~/mnt/shared
 ```
+
+If it says `server unreachable`, the port is usually closed: `nc -zv your-server.example 9449` tells.
 
 To see what volumes a server exposes before mounting:
 
@@ -97,7 +102,7 @@ To see what volumes a server exposes before mounting:
 gmountie ls admin@your-server.example:9449
 ```
 
-Press `Ctrl-C` in the `gmountie mount` terminal to unmount cleanly, or run `umount ~/mnt/shared` from another shell. To mount in the background, add `--daemon` — the process detaches once the mount is ready and logs go to `~/.local/state/gmountie/logs/`.
+Press `Ctrl-C` in the `gmountie mount` terminal to unmount cleanly, or run `umount ~/mnt/shared` from another shell. To mount in the background, add `--daemon` — the process detaches once the mount is ready and logs go to `~/.local/state/gmountie/logs/`. To mount it whenever you log in, see [Mount at login](./recipes/mount-at-login.md).
 
 ## What's next
 

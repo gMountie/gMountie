@@ -172,7 +172,12 @@ func (r *fsErrorReporter) observe(m *metrics.Metrics, volume, op string, msg any
 	r.pending[k] = 0
 	r.last[k] = now
 	r.mu.Unlock()
-	log.Log.Warn("filesystem error on a volume's storage — check the server's disk",
+	msgText := "filesystem error on a volume's storage — check the server's disk"
+	if st == proto.FsError_FS_EMFILE || st == proto.FsError_FS_ENFILE {
+		msgText = "a client could not open a file: too many open files — see server.session.max_open_files_per_user, " +
+			"max_open_files and the server's own limit (ulimit -n)"
+	}
+	log.Log.Warn(msgText,
 		zap.String("volume", volume), zap.String("errno", errno), zap.String("last_op", op),
 		zap.Int("count_since_last_report", n))
 }

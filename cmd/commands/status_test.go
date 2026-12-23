@@ -173,3 +173,16 @@ func (s *StatusSuite) TestRenderShowsCacheWritesAndLogs() {
 	s.Contains(out, "direct")
 	s.Contains(out, "/state/logs/mount-mnt_a.log")
 }
+
+// TestRenderWarnsAboutAnotherServerVersion: a --daemon mount's own warning is
+// only in its log.
+func (s *StatusSuite) TestRenderWarnsAboutAnotherServerVersion() {
+	render := func(server string) string {
+		var buf bytes.Buffer
+		renderMountStates(&buf, []mountState{{Mountpoint: "/mnt/a", Version: "0.38.0", ServerVersion: server}})
+		return buf.String()
+	}
+	s.Contains(render("v0.37.0"), "/mnt/a: this mount runs gmountie 0.38.0 and its server v0.37.0")
+	s.NotContains(render("v0.38.0"), "warning")
+	s.NotContains(render(""), "warning")
+}

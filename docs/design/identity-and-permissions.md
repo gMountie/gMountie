@@ -198,8 +198,9 @@ emit shape.
 - **POSIX advisory locks** (`SetLk`/`GetLk`) — needs a reconnect
   recovery story.
 - **Readdirplus** — independent perf win; ships separately.
-- **Multi-user mounts (`allow_other`)** — single-user is the only
-  supported mode for the first release.
+- **One mount, several identities** — `fuse.allow_other` lets other local
+  users into a mount, but on the server everything happens as the identity
+  that the mount logged in with.
 - **Identity refresh on resume** — currently the client captures
   identity at mount time; long sessions don't see server-side group
   changes until remount.

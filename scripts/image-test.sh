@@ -21,15 +21,23 @@ compose up -d --wait --wait-timeout 60 || { compose logs server; exit 1; }
 
 echo "== a client can log in and sees the volume"
 export XDG_STATE_HOME=$tmp/x XDG_CONFIG_HOME=$tmp/x XDG_CACHE_HOME=$tmp/x
-GMOUNTIE_AUTH_PASSWORD=demo "$tmp/linux/$arch/gmountie" ls "demo@localhost:$GRPC_PORT" | tee "$tmp/ls"
-grep -q data "$tmp/ls"
+GMOUNTIE_AUTH_PASSWORD=demo "$tmp/linux/$arch/gmountie" ls "admin@localhost:$GRPC_PORT" | tee "$tmp/ls"
+grep -q shared "$tmp/ls"
 
 echo "== a user added as the docs show can log in after a reload"
 cp -r deployments/compose/config "$tmp/config"
 docker run -d --name "$COMPOSE_PROJECT_NAME-run" -p 127.0.0.1:19450:9449 -v "$tmp/config:/config:ro" \
   "ghcr.io/gmountie/gmountie-server:$GMOUNTIE_IMAGE_TAG" >/dev/null
 printf 'a-long-password\na-long-password\n' | docker run --rm -i --user "$(id -u):$(id -g)" -v "$tmp/config:/config" \
-  "ghcr.io/gmountie/gmountie-server:$GMOUNTIE_IMAGE_TAG" user add alice --volumes data -c /config/server.yaml
+  "ghcr.io/gmountie/gmountie-server:$GMOUNTIE_IMAGE_TAG" user add alice --volumes shared -c /config/server.yaml
 docker exec "$COMPOSE_PROJECT_NAME-run" gmountie reload -c /config/server.yaml
-GMOUNTIE_AUTH_PASSWORD=a-long-password "$tmp/linux/$arch/gmountie" ls alice@localhost:19450 | grep -q data
+GMOUNTIE_AUTH_PASSWORD=a-long-password "$tmp/linux/$arch/gmountie" ls alice@localhost:19450 | grep -q shared
+
+echo "== a folder of the host, served as its owner"
+mkdir "$tmp/shared" "$tmp/state"
+compose down --volumes >/dev/null 2>&1
+GMOUNTIE_UID=$(id -u) GMOUNTIE_GID=$(id -g) DATA_DIR=$tmp/shared STATE_DIR=$tmp/state \
+  compose up -d --wait --wait-timeout 60 || { compose logs server; exit 1; }
+[ -n "$(ls -A "$tmp/state")" ] || { echo "nothing in the state folder" >&2; exit 1; }
+if compose logs server | grep -i 'may not write'; then exit 1; fi
 echo "image OK"

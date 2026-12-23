@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -48,6 +49,13 @@ var userAddCmd = &cobra.Command{
 			}
 			if len(userAddVolumes) == 0 {
 				return fmt.Errorf("say what %s may use with --volumes (volumes: %s; '*' for all)", name, strings.Join(u.volumes, ", "))
+			}
+			for _, v := range u.mapped {
+				_, ok := v.Mapping.Users[name]
+				if !ok && slices.Contains(userAddVolumes, v.Name) {
+					return fmt.Errorf("volume %q gives each user their own uid and gid: first add %s to its mapping.users "+
+						"in the config file, then run this command again", v.Name, name)
+				}
 			}
 			return nil
 		}
@@ -258,7 +266,8 @@ type userList struct {
 	lines   []string
 	users   []*yaml.Node // the entries, in file order
 	basic   bool
-	volumes []string // the configured volume names
+	volumes []string                     // the configured volume names
+	mapped  []*serverConfig.VolumeConfig // those with a static mapping
 }
 
 var errByHand = errors.New("auth.users is written in a form this command cannot edit; please edit the file by hand")
@@ -286,6 +295,9 @@ func parseUserList(doc string) (*userList, error) {
 	}
 	for _, v := range cfg.Volumes {
 		u.volumes = append(u.volumes, v.Name)
+		if v.Mapping.Mode == serverConfig.MappingModeStatic {
+			u.mapped = append(u.mapped, v)
+		}
 	}
 	for _, entry := range u.users {
 		if entry.Kind != yaml.MappingNode || !strings.HasPrefix(strings.TrimSpace(u.lines[entry.Line-1]), "- ") {

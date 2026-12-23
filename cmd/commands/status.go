@@ -80,6 +80,11 @@ func renderMountStates(out io.Writer, states []mountState) {
 		}
 	}
 	_ = tw.Flush()
+	for _, st := range states {
+		if note := st.versionNote(); note != "" {
+			_, _ = fmt.Fprintf(out, "\nwarning: %s\n", note)
+		}
+	}
 	if len(logs) > 0 {
 		_, _ = fmt.Fprintln(out, "\nLogs:")
 		for _, l := range logs {

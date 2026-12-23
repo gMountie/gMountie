@@ -138,6 +138,12 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 65535
+        },
+        "loadBalancerIP": {
+          "type": "string"
+        },
+        "loadBalancerClass": {
+          "type": "string"
         }
       },
       "additionalProperties": false

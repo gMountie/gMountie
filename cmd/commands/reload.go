@@ -79,9 +79,10 @@ func requestReload(cmd *cobra.Command, opsCfg serverConfig.OpsConfig) error {
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("another program answered on %s (server.ops.addr), so the server could not use that port; "+
-			"send the server a SIGHUP instead, e.g. `systemctl reload gmountie`", addr)
+	if resp.Header.Get(ops.VersionHeader) == "" {
+		return fmt.Errorf("what answered on %s (server.ops.addr) is not a server of this version. If the server was not "+
+			"restarted after an upgrade, restart it. If another program uses that port, change server.ops.addr and restart, "+
+			"or send the server a SIGHUP, e.g. `systemctl reload gmountie`", addr)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("the server answered: %s", strings.TrimSpace(string(body)))

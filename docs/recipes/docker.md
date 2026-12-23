@@ -55,7 +55,7 @@ Then mount it from a client: `mkdir -p ~/shared && gmountie mount admin@<host>:9
 
 ## Docker Compose
 
-The files are in [`deployments/compose/`](https://github.com/gMountie/gMountie/tree/master/deployments/compose):
+Take the folder [`deployments/compose/`](https://github.com/gMountie/gMountie/tree/master/deployments/compose) of the repository. It has the compose file, `config/server.yaml` and an example `.env`. The compose file, without its comments:
 
 ```yaml title="docker-compose.yaml"
 name: gmountie
@@ -63,15 +63,15 @@ name: gmountie
 services:
   server:
     image: ghcr.io/gmountie/gmountie-server:${GMOUNTIE_IMAGE_TAG:-latest}
-    user: "1000:1000"
+    user: "${GMOUNTIE_UID:-1000}:${GMOUNTIE_GID:-1000}"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     read_only: true
     tmpfs: [/tmp]
     restart: unless-stopped
     volumes:
-      - data-volume:/data
-      - state-volume:/state      # TLS certificate and session state
+      - ${DATA_DIR:-data-volume}:/data
+      - ${STATE_DIR:-state-volume}:/state      # TLS certificate and session state
       - ./config:/config:ro      # the folder, so that edits are seen
     ports:
       - "${GRPC_BIND:-127.0.0.1}:${GRPC_PORT:-9449}:9449"
@@ -81,18 +81,47 @@ volumes:
   state-volume:
 ```
 
+```yaml title="config/server.yaml"
+server:
+  address: 0.0.0.0
+  port: 9449
+auth:
+  type: basic
+  users:
+    - username: admin
+      password_hash: '$argon2id$...'   # of the password "demo": replace it
+      volumes: ["*"]
+volumes:
+  - name: shared
+    path: /data
+```
+
 ```bash
 docker compose up -d
 docker compose ps            # "healthy" after a few seconds
+mkdir -p ~/shared && gmountie mount admin@localhost:9449/shared ~/shared
 ```
 
-As shipped, `config/server.yaml` has the login `demo` / `demo`, and the port accepts connections from this machine only. To open it to other hosts:
+As shipped, the login is `admin` / `demo`, and the port accepts connections from this machine only. To open it to other hosts:
 
 1. Run `docker compose run --rm server genpass` and put the hash into `config/server.yaml`.
 2. Set `GRPC_BIND=0.0.0.0` in a `.env` file next to the compose file.
 3. `docker compose up -d --force-recreate`
 
-To share a folder of the host, replace `data-volume:/data` with `/srv/shared:/data` and set `user:` to its owner. `docker compose down` keeps both volumes; `docker compose down --volumes` deletes them, **with the files in them**.
+To share a folder of the host, name it in `.env` together with its owner. `/state` then needs a folder of that owner too, because the Docker volume belongs to uid 1000:
+
+```bash
+mkdir state                      # as the owner of /srv/shared
+cat >> .env <<END
+DATA_DIR=/srv/shared
+STATE_DIR=./state
+GMOUNTIE_UID=$(stat -c %u /srv/shared)
+GMOUNTIE_GID=$(stat -c %g /srv/shared)
+END
+docker compose up -d
+```
+
+`docker compose down` keeps both volumes; `docker compose down --volumes` deletes them, **with the files in them**.
 
 ## Change users
 
@@ -118,7 +147,7 @@ To let Prometheus scrape it, set [`server.plain_metrics_addr`](../server/config.
 
 ## Good to know
 
-- **Server only.** Mounting needs the host's FUSE, so run the client on the host.
+- **Server only.** Mounting needs the host's FUSE, so run the client on the host. Other containers can then [use the mount](./mount-in-containers.md).
 - **Per-user identities** (`static`, `system` or `passthrough` [mapping](../concepts/identity.mdx)) need a server that runs as root: `--user 0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN`. The image's default user can't do that; every file belongs to the container's user.
 - **A certificate that browsers and clients trust** needs a [reverse proxy](./caddy-reverse-proxy.md), or your own `server.tls.cert_file`.
 

@@ -2,7 +2,7 @@
 title: Recipes
 sidebar_label: Recipes
 slug: /recipes
-description: Concrete, copy-paste-runnable walkthroughs for common gMountie setups — systemd, Docker, reverse proxy.
+description: Concrete, copy-paste-runnable walkthroughs for common gMountie setups — systemd, Docker, mounting at login, reverse proxy.
 ---
 
 # Recipes
@@ -13,6 +13,8 @@ Concrete walkthroughs. Each one starts with what you'll end up with, lists what 
 
 - **[Run the server as a systemd unit](./systemd.md)** — managed by the host, restarts on crash, logs go to the journal. The recommended path for a long-lived server on a Linux host.
 - **[Run the server in Docker or Compose](./docker.md)** — using the published `ghcr.io/gmountie/gmountie-server` image, single command or full `docker-compose.yaml`.
+- **[Mount a volume when you log in](./mount-at-login.md)** — for your own user, on Linux and macOS, without root.
+- **[Use a mount in a Docker container](./mount-in-containers.md)** — for a media server or a backup job on the client.
 - **[Upgrade, back up, uninstall](./upgrade-and-backup.md)** — what to do before a new version, and what to save.
 
 ## Networking

@@ -181,6 +181,6 @@ func (s *VersionsMismatchSuite) TestVersionsMismatch() {
 		{"unknown", "0.35.0", false}, // local build
 		{"0.35.0", "", false},        // server too old to report one
 	} {
-		s.Equal(tc.want, versionsMismatch(tc.client, tc.server), "%q vs %q", tc.client, tc.server)
+		s.Equal(tc.want, VersionsMismatch(tc.client, tc.server), "%q vs %q", tc.client, tc.server)
 	}
 }

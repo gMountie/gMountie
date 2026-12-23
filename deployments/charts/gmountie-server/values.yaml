@@ -193,6 +193,10 @@ service:
   # Kubernetes choose one.
   nodePort: 0
   # externalTrafficPolicy: Local
+  # With type: LoadBalancer, a fixed address and the controller to use, if yours
+  # reads them from here. Some want an annotation instead.
+  loadBalancerIP: ""
+  loadBalancerClass: ""
   annotations: {}
   # appProtocol on the grpc port. Empty (default) suits a TLS gRPC backend
   # behind a GRPCRoute + BackendTLSPolicy (Envoy negotiates h2 over TLS via

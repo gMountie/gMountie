@@ -65,7 +65,7 @@ func Check(cfg *config.Config) (warnings []string, err error) {
 			}
 		}
 	}
-	return volumeWarnings(cfg), nil
+	return append(cfg.UnusedMappings(), volumeWarnings(cfg)...), nil
 }
 
 // bindAddress is the host:port the server listens on.

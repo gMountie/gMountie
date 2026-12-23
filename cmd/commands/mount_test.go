@@ -600,6 +600,19 @@ func (s *MountCmdTestSuite) TestStartClientMetrics_NoopWhenUnset() {
 	s.NotPanics(startClientMetricsIfEnabled)
 }
 
+// TestExpandHome: a profile's mount.path is not read by a shell.
+func (s *MountCmdTestSuite) TestExpandHome() {
+	s.T().Setenv("HOME", "/home/alice")
+	for path, want := range map[string]string{
+		"~/mnt/shared": "/home/alice/mnt/shared",
+		"/mnt/~/x":     "/mnt/~/x",
+		"~bob/x":       "~bob/x",
+		"":             "",
+	} {
+		s.Equal(want, expandHome(path), path)
+	}
+}
+
 func TestMountCmdSuite(t *testing.T) {
 	suite.Run(t, new(MountCmdTestSuite))
 }

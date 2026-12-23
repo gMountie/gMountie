@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -17,10 +18,12 @@ import (
 	"syscall"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg"
 	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/client/mount"
+	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -297,7 +300,7 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 	// Validate the mountpoint BEFORE resolveAuth may prompt for a password:
 	// typing a password only to learn the directory is missing (or was never
 	// given) is the wrong order.
-	if early := firstNonEmpty(mountpoint, v.GetString("mount.path")); early == "" {
+	if early := firstNonEmpty(mountpoint, expandHome(v.GetString("mount.path"))); early == "" {
 		return nil, fmt.Errorf("mountpoint is required (pass it as an argument or set mount.path in the profile)")
 	} else if err := checkMountpoint(early); err != nil {
 		return nil, err
@@ -329,7 +332,7 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 			volume = sm.Volume
 		}
 		if mountpoint == "" {
-			mountpoint = sm.Path
+			mountpoint = expandHome(sm.Path)
 		}
 		// raw IDs are enabled by either the --raw-ids flag or `mount.raw_ids`
 		// in the config file (it's opt-in; either source turns it on).
@@ -428,6 +431,20 @@ func checkMountpoint(p string) error {
 	return nil
 }
 
+// expandHome replaces a leading ~/ of a path from a config file, where no shell
+// does it.
+func expandHome(p string) string {
+	rest, ok := strings.CutPrefix(p, "~/")
+	if !ok {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	return filepath.Join(home, rest)
+}
+
 func firstNonEmpty(a, b string) string {
 	if a != "" {
 		return a
@@ -495,7 +512,13 @@ func runMount(t *mountTarget) error {
 		Healthy:    c.SessionLive(),
 		Cache:      t.cfg.Cache != nil && t.cfg.Cache.Enabled,
 		LogPath:    os.Getenv(daemonLogEnv),
+		Version:    pkg.GetBuildInfo().Version,
 	}
+	versionCtx, cancel := context.WithTimeout(context.Background(), c.MetaTimeout())
+	if reply, err := c.Version().Get(versionCtx, &proto.VersionRequest{}); err == nil {
+		baseState.ServerVersion = reply.GetVersion()
+	}
+	cancel()
 	if err := writeMountState(baseState); err != nil {
 		log.Log.Warn("could not record mount state", zap.Error(err))
 	}
@@ -648,7 +671,14 @@ func newMountCmd() *cobra.Command {
 			// password over the password pipe (NOT the environment, which would
 			// linger in the child's /proc/<pid>/environ for the mount lifetime).
 			if f.daemon {
-				return daemonize(execDaemonizer{}, os.Args, t.password, t.mountpoint)
+				if err := daemonize(execDaemonizer{}, os.Args, t.password, t.mountpoint); err != nil {
+					return err
+				}
+				// The child's own warning is in its log, where nobody looks.
+				if st, ok, err := findMountState(t.mountpoint); err == nil && ok && st.versionNote() != "" {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", st.versionNote())
+				}
+				return nil
 			}
 
 			// In the detached child, a mount failure before the mount is up

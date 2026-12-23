@@ -96,6 +96,29 @@ func (s *ClientErrSuite) TestAnotherReleaseIsNotAWrongPassword() {
 	s.NotContains(err.Error(), "check the username and password")
 }
 
+// TestLoginOfTheWrongKind: the server wants a password and the client has a
+// certificate, or the other way round.
+func (s *ClientErrSuite) TestLoginOfTheWrongKind() {
+	err := remediate(status.Error(codes.Unauthenticated, "user or password is not provided"), "h:9449", "", "")
+	s.Contains(err.Error(), "wants a username and password")
+	err = remediate(status.Error(codes.Unavailable,
+		`connection error: desc = "error reading server preface: remote error: tls: certificate required"`), "h:9449", "", "alice")
+	s.Contains(err.Error(), "accepts only clients with a certificate")
+}
+
+func (s *ClientErrSuite) TestTooManyMounts() {
+	err := remediate(status.Error(codes.ResourceExhausted,
+		"too many mounts for this user (server.session.max_per_user)"), "h:9449", "shared", "alice")
+	s.Contains(err.Error(), "unmount one")
+	s.NotContains(err.Error(), "rpc error")
+}
+
+func (s *ClientErrSuite) TestCauseKeepsItsOwnQuote() {
+	s.Equal(`no volume "x"`, rootCause(status.Error(codes.NotFound, `no volume "x"`)))
+	s.Equal(`dial tcp: lookup "h"`, rootCause(status.Error(codes.Unavailable,
+		`connection error: desc = "transport: Error while dialing: dial tcp: lookup "h""`)))
+}
+
 func (s *ClientErrSuite) TestStatusNamesACertificateProblem() {
 	tlsErr := func(cause string) error {
 		return status.Error(codes.Unavailable, `connection error: desc = "transport: authentication handshake failed: `+cause+`"`)

@@ -157,7 +157,7 @@ Mounted clients wait and reconnect. Read [Upgrade, back up, uninstall](./upgrade
 
 ## Mount a volume at boot
 
-On a client, this unit keeps a volume mounted across reboots, and keeps trying while the server is unreachable. It ships as `packaging/systemd/gmountie-mount@.service`:
+For your own user and without root, see [Mount at login](./mount-at-login.md). On a client, this unit keeps a volume mounted across reboots, and keeps trying while the server is unreachable. It ships as `packaging/systemd/gmountie-mount@.service`:
 
 ```ini title="/etc/systemd/system/gmountie-mount@.service"
 [Unit]

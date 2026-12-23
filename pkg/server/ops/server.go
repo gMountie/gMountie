@@ -24,9 +24,11 @@ import (
 // handlers and the readiness service. The same type also backs the optional
 // plain metrics listener (NewMetricsServer); name distinguishes them in logs.
 type Server struct {
-	name   string
-	server *http.Server
-	tls    *tls.Config
+	name    string
+	setting string // the config key of the address
+	lost    string // what does not work without this listener
+	server  *http.Server
+	tls     *tls.Config
 }
 
 // NewServer constructs an ops server bound to addr that delegates
@@ -64,7 +66,7 @@ func NewServer(
 		mux.HandleFunc("/debug/pprof/", pprof.Index)
 	}
 	return &Server{
-		name: "ops",
+		name: "ops", setting: "server.ops.addr", lost: "health checks and `gmountie reload`",
 		// Timeouts guard the argon2-backed /ops/acl/reload (and the rest of the
 		// surface) against Slowloris. WriteTimeout is deliberately generous so a
 		// long pprof profile/trace capture (off by default) isn't truncated;
@@ -93,7 +95,7 @@ func NewMetricsServer(addr string) *Server {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 	return &Server{
-		name: "metrics",
+		name: "metrics", setting: "server.plain_metrics_addr", lost: "collecting metrics from it",
 		// Slowloris guards for the unauthenticated scrape listener (CQ-M3).
 		server: &http.Server{
 			Addr:              addr,
@@ -175,8 +177,9 @@ func (s *Server) Start() {
 		err = s.server.ListenAndServe()
 	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Log.Error("ops server stopped",
-			zap.String("listener", s.name), zap.Error(err))
+		log.Log.Error("the "+s.name+" listener is not running; files are still served, but "+s.lost+" will not work. "+
+			"If another program uses the address, change "+s.setting,
+			zap.String("listener", s.name), zap.String("addr", s.server.Addr), zap.Error(err))
 	}
 }
 

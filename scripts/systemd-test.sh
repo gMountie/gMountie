@@ -87,6 +87,18 @@ sudo systemctl kill -s KILL gmountie-mount@shared
 sleep 1
 wait_for "the mount after a crash" sh -c 'mountpoint -q /mnt/shared && grep -q again /mnt/shared/file'
 
+echo "== a container uses the mount (docs/recipes/mount-in-containers.md)"
+echo user_allow_other | sudo tee -a /etc/fuse.conf >/dev/null
+echo GMOUNTIE_FUSE_ALLOW_OTHER=true | sudo tee -a /etc/gmountie/shared.env >/dev/null
+sudo systemctl restart gmountie-mount@shared
+wait_for "the mount with allow_other" mountpoint -q /mnt/shared
+docker run -d --name mount-user --user "$(id -u):$(id -g)" -v /mnt:/data:rslave alpine sleep 600 >/dev/null
+trap 'docker rm -f mount-user >/dev/null' EXIT
+docker exec mount-user sh -c 'grep -q again /data/shared/file && echo container >> /data/shared/file' ||
+  fail "the container cannot use the mount"
+sudo systemctl restart gmountie-mount@shared
+wait_for "the container to see the new mount" docker exec mount-user grep -q container /data/shared/file
+
 echo "== stop"
 sudo systemctl stop gmountie-mount@shared
 if mountpoint -q /mnt/shared; then fail "stopping the unit left the folder mounted"; fi

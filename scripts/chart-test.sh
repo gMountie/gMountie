@@ -58,6 +58,11 @@ refuses "an unknown volume in an access rule" --set 'config.auth.users[0].userna
 refuses "a user without volumes" --set 'config.auth.users[0].username=a'
 has "$(render --set service.type=NodePort --set service.nodePort=30949 --set 'config.auth.users[0].username=a' --set 'config.auth.users[0].volumes[0]=data')" \
   'nodePort: 30949' "service.nodePort is used"
+out=$(render --set service.type=LoadBalancer --set service.loadBalancerIP=192.0.2.7 --set service.loadBalancerClass=example.com/lb \
+  --set 'config.auth.users[0].username=a' --set 'config.auth.users[0].volumes[0]=data')
+has "$out" 'loadBalancerIP: "192.0.2.7"' "service.loadBalancerIP is used"
+has "$out" 'loadBalancerClass: "example.com/lb"' "service.loadBalancerClass is used"
+hasnt "$(render)" 'loadBalancer(IP|Class)' "default: no load balancer settings"
 
 # Artifact Hub stamping (release.yml): the stamped chart must still lint and
 # carry the newest CHANGELOG section as structured changes.

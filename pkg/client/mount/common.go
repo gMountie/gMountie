@@ -251,17 +251,17 @@ func logServerVersion(clientVersion string, reply *proto.VersionReply) {
 	log.Log.Info("server version",
 		zap.String("server_version", serverVersion),
 		zap.String("client_version", clientVersion))
-	if versionsMismatch(clientVersion, serverVersion) {
+	if VersionsMismatch(clientVersion, serverVersion) {
 		log.Log.Warn("client and server versions differ; upgrade them together",
 			zap.String("server_version", serverVersion),
 			zap.String("client_version", clientVersion))
 	}
 }
 
-// versionsMismatch reports whether two release versions differ, ignoring a
+// VersionsMismatch reports whether two release versions differ, ignoring a
 // leading "v". An empty or "unknown" version (a non-release build) never
 // mismatches.
-func versionsMismatch(a, b string) bool {
+func VersionsMismatch(a, b string) bool {
 	norm := func(v string) string { return strings.TrimPrefix(v, "v") }
 	a, b = norm(a), norm(b)
 	if a == "" || b == "" || a == "unknown" || b == "unknown" {
