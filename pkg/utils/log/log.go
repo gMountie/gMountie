@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
@@ -31,17 +32,44 @@ type LogConfig struct {
 	Level string `mapstructure:"level"`
 }
 
-var Log *zap.Logger
+// Log is the project logger. Reconfigure changes what it does and not the
+// variable, so it is safe while other goroutines log.
+var Log = zap.New(&current, zap.AddCaller()).Named("gMountie")
+
+// current is the core behind Log.
+var current swapCore
+
+// swapCore passes everything to a core that can be replaced at any time.
+type swapCore struct{ core atomic.Pointer[zapcore.Core] }
+
+func (c *swapCore) set(core zapcore.Core) { c.core.Store(&core) }
+
+func (c *swapCore) get() zapcore.Core {
+	if core := c.core.Load(); core != nil {
+		return *core
+	}
+	return zapcore.NewNopCore()
+}
+
+func (c *swapCore) Enabled(l zapcore.Level) bool { return c.get().Enabled(l) }
+
+// With binds to the present core: such a logger keeps its settings.
+func (c *swapCore) With(fields []zapcore.Field) zapcore.Core { return c.get().With(fields) }
+
+func (c *swapCore) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	return c.get().Check(e, ce)
+}
+func (c *swapCore) Write(e zapcore.Entry, fields []zapcore.Field) error {
+	return c.get().Write(e, fields)
+}
+func (c *swapCore) Sync() error { return c.get().Sync() }
 
 // globalsHijacked records the HijackGlobals opt-in so subsequent Reconfigure
 // calls keep the process globals pointing at the rebuilt logger.
 var globalsHijacked bool
 
 func init() {
-	if err := Reconfigure(LogConfig{}, os.Stderr); err != nil {
-		Log = zap.NewNop()
-		return
-	}
+	_ = Reconfigure(LogConfig{}, os.Stderr) // cannot fail with an empty config
 }
 
 // chooseFormat resolves the encoder name from config + TTY state.
@@ -70,7 +98,7 @@ func parseLevel(s string) (zapcore.Level, error) {
 // output goes; in production callers pass os.Stderr. Tests can pass
 // a *bytes.Buffer.
 //
-// Reconfigure only swaps the package-level Log. Process globals (zap's
+// Reconfigure only changes the package-level Log. Process globals (zap's
 // global loggers, the stdlib `log` output) are left alone unless the binary
 // previously opted in via HijackGlobals, in which case they are re-pointed
 // at the new logger so the opt-in stays in effect across reconfigurations.
@@ -96,8 +124,7 @@ func Reconfigure(cfg LogConfig, sink io.Writer) error {
 		encCfg.EncodeTime = zapcore.ISO8601TimeEncoder
 		enc = zapcore.NewJSONEncoder(encCfg)
 	}
-	core := zapcore.NewCore(enc, zapcore.AddSync(sink), lvl)
-	Log = zap.New(core, zap.AddCaller()).Named("gMountie")
+	current.set(zapcore.NewCore(enc, zapcore.AddSync(sink), lvl))
 
 	if globalsHijacked {
 		return applyGlobalHijack()

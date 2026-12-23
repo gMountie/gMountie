@@ -33,6 +33,30 @@ func (s *LogTestSuite) TestReconfigureSwitchesEncoder() {
 	s.Assert().Contains(buf.String(), `"k":"v"`, "fields should be present in JSON")
 }
 
+// TestReconfigureWhileLogging: an embedded server configures the logger at its
+// start, when other goroutines already use it. Needs -race to mean anything.
+func (s *LogTestSuite) TestReconfigureWhileLogging() {
+	defer func() { _ = Reconfigure(LogConfig{}, os.Stderr) }()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				Log.Debug("busy")
+			}
+		}
+	}()
+	for range 100 {
+		s.Require().NoError(Reconfigure(LogConfig{Level: "error"}, os.Stderr))
+	}
+	close(stop)
+	<-done
+	s.False(Log.Core().Enabled(zap.WarnLevel))
+}
+
 func (s *LogTestSuite) TestReconfigureRejectsUnknownLevel() {
 	err := Reconfigure(LogConfig{Format: "json", Level: "shouty"}, os.Stderr)
 	s.Require().Error(err)
