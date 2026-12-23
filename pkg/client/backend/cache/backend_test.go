@@ -608,7 +608,7 @@ type inodeHandle struct{ ino uint64 }
 
 func (inodeHandle) Path() string                 { return "/f" }
 func (h inodeHandle) Unwrap() backend.FileHandle { return h }
-func (h inodeHandle) Ino() uint64                { return h.ino }
+func (h inodeHandle) FileID() backend.FileID     { return backend.FileID{Ino: h.ino} }
 
 // TestReplacedFileBypassesCache: another client replaced /f while it was open
 // here. The old file's bytes must not be cached as the new file's, nor the new

@@ -365,7 +365,7 @@ func (s *RetryOpSuite) TestStepsShareAShortWindow() {
 					<-ctx.Done() // swallows the request
 					return 0, status.FromContextError(ctx.Err()).Err()
 				})
-			s.Error(err)
+			s.Require().Error(err)
 		}
 		// The first step finds out; the two after it make one short try each.
 		s.LessOrEqual(time.Since(start), 10*time.Second+2*(outageGrace+time.Second))

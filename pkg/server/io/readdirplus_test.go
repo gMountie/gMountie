@@ -17,22 +17,22 @@ import (
 )
 
 // StatFailureSuite tests the per-entry stat-failure branch in ReadDirPlus:
-// when fstatatFn returns an error for one entry, the listing continues with
+// when statxAtFn returns an error for one entry, the listing continues with
 // all entries present, the poisoned entry carries nil Attr and a d_type-derived
 // Mode, and the healthy entries carry full attrs.
 type StatFailureSuite struct {
 	suite.Suite
-	origFstatat func(dirfd int, path string, stat *unix.Stat_t, flags int) error
+	origFstatat func(dirfd int, path string, a *fuse.Attr) error
 }
 
 func TestStatFailureSuite(t *testing.T) { suite.Run(t, new(StatFailureSuite)) }
 
 func (s *StatFailureSuite) SetupTest() {
-	s.origFstatat = fstatatFn
+	s.origFstatat = statxAtFn
 }
 
 func (s *StatFailureSuite) TearDownTest() {
-	fstatatFn = s.origFstatat
+	statxAtFn = s.origFstatat
 }
 
 // TestStatFailureContinues: a 3-entry directory where the middle entry's stat
@@ -50,11 +50,11 @@ func (s *StatFailureSuite) TestStatFailureContinues() {
 	defer unix.Close(fs.rootFd)
 
 	// Stub: bravo.txt's stat returns ENOENT; all others use the real syscall.
-	fstatatFn = func(dirfd int, path string, stat *unix.Stat_t, flags int) error {
+	statxAtFn = func(dirfd int, path string, a *fuse.Attr) error {
 		if path == "bravo.txt" {
 			return unix.ENOENT
 		}
-		return unix.Fstatat(dirfd, path, stat, flags)
+		return statxAt(dirfd, path, a)
 	}
 
 	entries, st := listDirPlus(fs, context.Background(), "", false, nil)

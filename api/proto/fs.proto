@@ -119,7 +119,7 @@ message Attr {
   uint32 gid = 14;
   uint32 rdev = 15;
   uint32 blksize = 16;
-  uint32 padding = 17;
+  uint32 generation = 17;  // tells files apart that had the same ino one after the other; 0 if the file system records no birth time
   uint64 version = 18;  // Sub-spec D: VersionFromAttr(mtime, size, ctime). Zero from older clients.
 }
 

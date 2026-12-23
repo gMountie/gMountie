@@ -200,15 +200,10 @@ func (a rawAttr) Chown(uid, gid int) syscall.Errno {
 }
 
 func (r *RawFdFile) GetAttr(a *fuse.Attr) syscall.Errno {
-	st := syscall.Stat_t{}
 	r.mu.Lock()
-	err := syscall.Fstat(int(r.Raw.Fd()), &st)
+	err := statxAt(int(r.Raw.Fd()), "", a)
 	r.mu.Unlock()
-	if err != nil {
-		return fuse.ToErrno(err)
-	}
-	a.FromStat(&st)
-	return fuse.OK
+	return fuse.ToErrno(err)
 }
 
 // Utimens sets atime/mtime on the fd; a nil time is left unchanged

@@ -5,16 +5,15 @@ import (
 	"io"
 	"os"
 	"syscall"
-	"unsafe"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"golang.org/x/sys/unix"
 )
 
-// fstatatFn is the syscall seam for per-entry stat in ReadDirPlus. Tests swap
+// statxAtFn is the syscall seam for per-entry stat in ReadDirPlus. Tests swap
 // it to inject failures for specific entry names; production never reassigns it.
-var fstatatFn = unix.Fstatat
+var statxAtFn = statxAt
 
 // ReadDir lists a directory beneath the volume root in batches. The
 // directory is opened with one resolveBeneath + openat2, and its fd stays open
@@ -70,17 +69,13 @@ func (c *ConfinedLoopbackFileSystem) ReadDir(ctx context.Context, name string, o
 // attrs); with withXattr, its xattr names (best-effort).
 func (c *ConfinedLoopbackFileSystem) direntPlus(dirFd int, e os.DirEntry, plus, withXattr bool) vfs.DirEntryPlus {
 	d := vfs.DirEntryPlus{Entry: fuse.DirEntry{Name: e.Name()}}
-	var stat unix.Stat_t
-	if serr := fstatatFn(dirFd, e.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); serr == nil {
-		// Same conversion as GetAttr: fuse.Attr.FromStat over the raw
-		// kernel stat — entry Mode/Ino come from the same struct.
+	a := &fuse.Attr{}
+	if serr := statxAtFn(dirFd, e.Name(), a); serr == nil {
 		if plus {
-			a := &fuse.Attr{}
-			a.FromStat((*syscall.Stat_t)(unsafe.Pointer(&stat)))
 			d.Attr = a
 		}
-		d.Entry.Mode = stat.Mode
-		d.Entry.Ino = stat.Ino
+		d.Entry.Mode = a.Mode
+		d.Entry.Ino = a.Ino
 	} else {
 		d.Entry.Mode = direntTypeToMode(e.Type())
 	}

@@ -260,12 +260,10 @@ func (c *ConfinedLoopbackFileSystem) GetAttr(ctx context.Context, name string, _
 		return nil, errnoToStatus(err)
 	}
 	defer func() { _ = unix.Close(parentFd) }()
-	var st unix.Stat_t
-	if err := unix.Fstatat(parentFd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	a := &fuse.Attr{}
+	if err := statxAt(parentFd, leaf, a); err != nil {
 		return nil, errnoToStatus(err)
 	}
-	a := &fuse.Attr{}
-	a.FromStat((*syscall.Stat_t)(unsafe.Pointer(&st)))
 	return a, fuse.OK
 }
 

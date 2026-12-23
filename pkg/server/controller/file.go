@@ -157,7 +157,7 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 			}
 			var attr fuse.Attr
 			if file.GetAttr(&attr) == fuse.OK {
-				reply.Ino = attr.Ino
+				reply.Ino, reply.Generation = attr.Ino, attr.Flags
 			}
 		}
 		return reply, nil

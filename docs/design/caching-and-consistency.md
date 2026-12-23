@@ -88,20 +88,23 @@ and drops a name another client deleted or renamed something over
 (`KernelNotifier`). Otherwise an op could reach whatever file now holds a
 stale name.
 
-**A file replaced by a rename** (how most programs save) puts another inode
-behind the same path, so a path alone does not say which file a handle reads.
-The server returns the inode with every open (`OpenReply.ino`), and it is
-compared in three places:
+**A file replaced by a rename** (how most programs save) puts another file
+under a name that is cached or being opened. An inode number does not tell the
+two apart: file systems such as ext4 give the number of a deleted file to the
+next new one. So the server sends a **generation** next to it (`Attr.generation`,
+`OpenReply.generation`), a hash of the file's birth time, 0 where the file system
+records none. Inode number and generation together are the `backend.FileID`:
 
-- *Cache:* a read through a handle whose inode is not the cached attr's goes to
-  the server; its chunks belong to the other file.
-- *FUSE adapter:* if an open by path reaches another inode than the one the
-  kernel looked up, it fails with `ESTALE`, and Linux repeats the lookup once.
-  Without this, one kernel inode would hold pages of both files. A file
-  replaced again during that retry gives the program the `ESTALE`. Other kernels
-  do not retry, so there the check is off.
-- *Reconnect:* a handle is reopened by path; if that finds another file, the
-  handle becomes stale instead of moving to it.
+- *Cache:* a read through a handle whose file is not the cached attr's goes to
+  the server and is not cached; an open that finds another file drops the path's
+  entries.
+- *FUSE adapter:* the generation is part of the go-fuse inode, so the new file
+  gets a kernel inode of its own. If an open by path reaches another file than
+  the one the kernel looked up, it answers `ESTALE` and the kernel looks the name
+  up again. The kernel does that once. If the file was replaced yet again
+  meanwhile, the open succeeds without the page cache (`FOPEN_DIRECT_IO`), and
+  `fstat` asks the open handle and not the path. Otherwise the new content would
+  be cut at the old file's size.
 
 ### 2.2 Directory cache
 

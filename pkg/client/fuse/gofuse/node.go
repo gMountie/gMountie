@@ -121,7 +121,7 @@ func (n *gMountieNode) resolvedPath(ctx context.Context) (string, bool) {
 	if len(parents) <= 1 {
 		return p, ok
 	}
-	want := n.StableAttr().Ino
+	want := n.fileID()
 	for _, ip := range parents {
 		dir, ok := ip.Parent.Operations().(*gMountieNode)
 		if !ok {
@@ -132,7 +132,7 @@ func (n *gMountieNode) resolvedPath(ctx context.Context) (string, bool) {
 			continue
 		}
 		cand := childPath(dp, ip.Name)
-		if a, st := n.backend.Stat(ctx, cand); st == proto.FsError_FS_OK && a != nil && a.Ino == want {
+		if a, st := n.backend.Stat(ctx, cand); st == proto.FsError_FS_OK && a != nil && a.ID() == want {
 			return cand, true
 		}
 	}
@@ -179,7 +179,14 @@ func (n *gMountieNode) newChild(ctx context.Context, a *backend.Attr) *fs.Inode 
 	}, fs.StableAttr{
 		Mode: a.Mode,
 		Ino:  a.Ino,
+		Gen:  uint64(a.Gen),
 	})
+}
+
+// fileID is the file this inode stands for.
+func (n *gMountieNode) fileID() backend.FileID {
+	sa := n.StableAttr()
+	return backend.FileID{Ino: sa.Ino, Gen: uint32(sa.Gen)}
 }
 
 // gMountieFile is the open-file adapter satisfying fs.FileReader,
@@ -367,6 +374,14 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		}
 		return goneIsStale(st)
 	}
+	// Another file has the name by now, and this one is still open.
+	if want := n.fileID(); a.ID() != want && want.Ino < backend.SyntheticInoBase {
+		if f := n.orphanHandle(fh); f != nil {
+			if own, st := n.backend.FGetAttr(ctx, f.fh); st == proto.FsError_FS_OK {
+				a = own
+			}
+		}
+	}
 	setAttrFromBackend(&out.Attr, a)
 	return 0
 }
@@ -534,8 +549,8 @@ const staleRetryWindow = 5 * time.Second
 // the kernel knows as this inode: someone renamed a new file onto the name since
 // the lookup. Its data must not mix with the old file's cached pages and size.
 func (n *gMountieNode) otherFile(h backend.FileHandle) bool {
-	ino, want := backend.HandleIno(h), n.StableAttr().Ino
-	return retriesStale && ino != 0 && ino != want && want < backend.SyntheticInoBase
+	id, want := backend.HandleID(h), n.fileID()
+	return retriesStale && id.Ino != 0 && id != want && want.Ino < backend.SyntheticInoBase
 }
 
 // lookUpAgain decides what to do about an otherFile: true sends the kernel to

@@ -767,7 +767,7 @@ type inodeHandle struct {
 	ino uint64
 }
 
-func (h *inodeHandle) Ino() uint64                { return h.ino }
+func (h *inodeHandle) FileID() backend.FileID     { return backend.FileID{Ino: h.ino} }
 func (h *inodeHandle) Unwrap() backend.FileHandle { return nil }
 
 // openChild opens child, getting a handle on inode opened.
