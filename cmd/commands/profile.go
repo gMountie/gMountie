@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"net"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -58,7 +59,7 @@ func profileSummary(name string) string {
 	}
 	summary := addr
 	if port != 0 {
-		summary = fmt.Sprintf("%s:%d", addr, port)
+		summary = net.JoinHostPort(addr, fmt.Sprint(port))
 	}
 	if vol != "" {
 		summary += "/" + vol

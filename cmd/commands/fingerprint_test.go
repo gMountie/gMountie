@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/suite"
+	"gopkg.in/yaml.v3"
 )
 
 type FingerprintCmdSuite struct {
@@ -134,8 +135,31 @@ func (s *FingerprintCmdSuite) TestMissingXdgCertReturnsError() {
 	s.Contains(err.Error(), "run 'gmountie serve' once to auto-generate, or set server.tls.cert_file")
 }
 
+// TestFindsTheCertificateOfTheSystemService: an admin's own state folder is not
+// the one the service writes to.
+func (s *FingerprintCmdSuite) TestFindsTheCertificateOfTheSystemService() {
+	cfgPath, want := s.writeCertConfig("service.example")
+	data, err := os.ReadFile(cfgPath)
+	s.Require().NoError(err)
+	var doc struct {
+		Server struct {
+			TLS struct {
+				CertFile string `yaml:"cert_file"`
+			}
+		}
+	}
+	s.Require().NoError(yaml.Unmarshal(data, &doc))
+	defer func(p string) { serviceCertPath = p }(serviceCertPath)
+	serviceCertPath = doc.Server.TLS.CertFile
+
+	out, err := s.runCmd()
+	s.Require().NoError(err)
+	s.Contains(out, want)
+	s.Contains(out, "From "+serviceCertPath)
+}
+
 func (s *FingerprintCmdSuite) TestNonVerbosePrintsPasteSnippet() {
-	out := renderFingerprint("SHA256:abc123")
+	out := renderFingerprint("SHA256:abc123", "/x/server.crt")
 	s.Contains(out, "SHA256:abc123")
 	s.Contains(out, "expected_fingerprint: SHA256:abc123")
 }
@@ -144,7 +168,7 @@ func (s *FingerprintCmdSuite) TestNonVerbosePrintsPasteSnippet() {
 // client TLS config so the emitted `verify:` value can't drift to something the
 // validator rejects (e.g. `verify: true`, which is not in the oneof enum).
 func (s *FingerprintCmdSuite) TestSnippetIsValidClientTLS() {
-	out := renderFingerprint("SHA256:abc123")
+	out := renderFingerprint("SHA256:abc123", "/x/server.crt")
 
 	var verify, fp string
 	for _, line := range strings.Split(out, "\n") {

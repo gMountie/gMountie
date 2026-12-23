@@ -436,3 +436,7 @@ func (s *ReferralSuite) TestServerVersion_TimeoutIsActionable() {
 		s.True(client.closed)
 	})
 }
+
+func (s *ReferralSuite) TestEndpointOfAnIPv6Address() {
+	s.Equal("[::1]:9449", createEndpoint(&config.ServerConfig{Address: "::1", Port: 9449}))
+}

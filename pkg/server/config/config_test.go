@@ -484,7 +484,7 @@ server:
 auth:
   type: basic
   users:
-    - username: a
+    - username: John.Doe
       password_hash: ` + testAdminPHC + `
       volumes: [test]
 volumes:

@@ -50,6 +50,15 @@ has "$out" 'proxy-body-size: "0"' "ingress: no upload limit"
 has "$out" 'secretName: "gmountie-ingress-tls"' "ingress: certificate"
 ! render -f "$C/ci/two-volumes-ingress-values.yaml" --set ingress.tls.enabled=false >/dev/null 2>&1 || fail "ingress without TLS must not render"
 
+refuses() { ! render "${@:2}" >/dev/null 2>&1 || fail "$1 must not render"; }
+refuses "a misspelt value" --set persistance.enabled=false
+refuses "two replicas" --set replicaCount=2
+refuses "no storage for the volumes" --set persistence.enabled=false
+refuses "an unknown volume in an access rule" --set 'config.auth.users[0].username=a' --set 'config.auth.users[0].volumes[0]=nope'
+refuses "a user without volumes" --set 'config.auth.users[0].username=a'
+has "$(render --set service.type=NodePort --set service.nodePort=30949 --set 'config.auth.users[0].username=a' --set 'config.auth.users[0].volumes[0]=data')" \
+  'nodePort: 30949' "service.nodePort is used"
+
 # Artifact Hub stamping (release.yml): the stamped chart must still lint and
 # carry the newest CHANGELOG section as structured changes.
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

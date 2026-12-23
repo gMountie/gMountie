@@ -44,4 +44,6 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 
 # `docker run IMAGE genpass` works too.
 ENTRYPOINT ["/opt/gmountie/gmountie"]
-CMD ["serve", "--config", "/config.yaml"]
+# Mount the folder, not the file: `gmountie user` and most editors replace the
+# file, and a container that has the single file mounted keeps the old one.
+CMD ["serve", "--config", "/config/server.yaml"]

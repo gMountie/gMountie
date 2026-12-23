@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"reflect"
 	"strings"
 
@@ -37,6 +38,9 @@ type Config struct {
 
 func LoadConfigFromString(cfg string) (*Config, error) {
 	if err := CheckFile(cfg); err != nil {
+		return nil, err
+	}
+	if err := config.CheckEnv(reflect.TypeFor[fileSchema](), os.LookupEnv); err != nil {
 		return nil, err
 	}
 	// The volumes are decoded from the document itself: viper lowercases map

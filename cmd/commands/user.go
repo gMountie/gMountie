@@ -41,19 +41,25 @@ var userAddCmd = &cobra.Command{
 		if err := validateUsername(name); err != nil {
 			return err
 		}
-		return editUsers(cmd, func(u *userList) error {
+		hash := ""
+		check := func(u *userList) error {
 			if u.find(name) != nil {
 				return fmt.Errorf("user %q already exists; use `gmountie user passwd %s` to change the password", name, name)
 			}
 			if len(userAddVolumes) == 0 {
 				return fmt.Errorf("say what %s may use with --volumes (volumes: %s; '*' for all)", name, strings.Join(u.volumes, ", "))
 			}
-			hash := ""
-			if u.basic {
-				var err error
-				if hash, err = readNewPasswordHash(cmd); err != nil {
-					return err
-				}
+			return nil
+		}
+		return editUsers(cmd, func(u *userList) (err error) {
+			if err := check(u); err != nil || !u.basic {
+				return err
+			}
+			hash, err = readNewPasswordHash(cmd)
+			return err
+		}, func(u *userList) error {
+			if err := check(u); err != nil {
+				return err
 			}
 			return u.add(name, hash, userAddVolumes)
 		})
@@ -65,16 +71,19 @@ var userPasswdCmd = &cobra.Command{
 	Short: "Change a user's password",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return editUsers(cmd, func(u *userList) error {
+		var hash string
+		return editUsers(cmd, func(u *userList) (err error) {
 			if !u.basic {
 				return errors.New("auth.type is mtls: users log in with a certificate and have no password")
 			}
 			if u.find(args[0]) == nil {
 				return u.unknown(args[0])
 			}
-			hash, err := readNewPasswordHash(cmd)
-			if err != nil {
-				return err
+			hash, err = readNewPasswordHash(cmd)
+			return err
+		}, func(u *userList) error {
+			if u.find(args[0]) == nil {
+				return u.unknown(args[0])
 			}
 			return u.setHash(args[0], hash)
 		})
@@ -87,7 +96,7 @@ var userRemoveCmd = &cobra.Command{
 	Short:   "Remove a user",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return editUsers(cmd, func(u *userList) error { return u.remove(args[0]) })
+		return editUsers(cmd, nil, func(u *userList) error { return u.remove(args[0]) })
 	},
 }
 
@@ -135,20 +144,33 @@ func validateUsername(name string) error {
 	return nil
 }
 
-// editUsers applies edit to the server config file. The result is checked before
-// it replaces the file, so a failed edit leaves the config as it was.
-func editUsers(cmd *cobra.Command, edit func(*userList) error) error {
+// editUsers applies edit to the server config file. prepare, if any, runs first
+// on what the file holds now: it may refuse, and may take its time asking for a
+// password. edit then gets the file as it is at that moment, so changes made
+// meanwhile survive. The result is checked before it replaces the file, so a
+// failed edit leaves the config as it was.
+func editUsers(cmd *cobra.Command, prepare, edit func(*userList) error) error {
 	path, err := filepath.EvalSymlinks(serverConfigPath())
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	if prepare != nil {
+		users, err := readUserList(path)
+		if err != nil {
+			return err
+		}
+		if err := prepare(users); err != nil {
+			return err
+		}
+	}
+	unlock, err := lockFile(path)
 	if err != nil {
 		return err
 	}
-	users, err := parseUserList(string(data))
+	defer unlock()
+	users, err := readUserList(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return err
 	}
 	if err := edit(users); err != nil {
 		return err
@@ -160,8 +182,49 @@ func editUsers(cmd *cobra.Command, edit func(*userList) error) error {
 	if err := replaceFile(path, []byte(doc)); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated %s. Run `gmountie reload` to apply it to a running server.\n", path)
+	reload := "gmountie reload"
+	if configFile != "" {
+		reload += " -c " + configFile
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated %s. Run `%s` to apply it to a running server.\n", path, reload)
 	return nil
+}
+
+func readUserList(path string) (*userList, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	users, err := parseUserList(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return users, nil
+}
+
+// lockFile keeps other `gmountie user` commands from editing path until the
+// returned func is called. Each edit replaces the file, so a lock that was
+// waited for may be on a file that is gone; then it is taken again.
+func lockFile(path string) (unlock func(), err error) {
+	for {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("lock %s: %w", path, err)
+		}
+		held, errHeld := f.Stat()
+		now, errNow := os.Stat(path)
+		if errHeld == nil && errNow == nil && os.SameFile(held, now) {
+			return func() { _ = f.Close() }, nil
+		}
+		_ = f.Close()
+		if err := errors.Join(errHeld, errNow); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // replaceFile writes data to path in one step, keeping its owner and mode.
