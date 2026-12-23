@@ -53,21 +53,21 @@ func (s *BackendClientTestSuite) TestRead_PassesWaitForReady() {
 	s.Require().Equal(proto.FsError_FS_OK, st)
 }
 
-// TestWrite_PassesWaitForReady asserts that streamingWrite opens the
-// client-streaming Write RPC with grpc.WaitForReady(true).
+// TestWrite_PassesWaitForReady asserts that writeImpl opens the
+// Write RPC with grpc.WaitForReady(true).
 //
 // The positional waitForReadyOpt matcher IS the assertion: testify fails the
 // test immediately if the mock receives a call that does not match, so no
 // additional Contains check is needed.
 func (s *BackendClientTestSuite) TestWrite_PassesWaitForReady() {
-	writeStub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{
+	writeStub := newWriteStub(&proto.WriteReply{
 		Written: 5,
 		Status:  proto.FsError_FS_OK,
 	}, nil)
 
 	// positional waitForReadyOpt: an unmatched call fails the test immediately.
-	s.fileClient.EXPECT().Write(mock.Anything, waitForReadyOpt).
-		Return(writeStub, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, waitForReadyOpt).
+		RunAndReturn(writeStub.call)
 
 	h := s.newHandle(grpcclient.PerFileConfig{})
 	_, st := s.backend.Write(context.Background(), h, 0, []byte("hello"))

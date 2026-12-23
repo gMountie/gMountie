@@ -133,7 +133,7 @@ type RpcConfig struct {
 	// Writes >= this size pass through directly; smaller contiguous writes
 	// accumulate until the buffer reaches this size or Flush/Release
 	// drains it. 0 disables coalescing.
-	WriteCoalesceBytes int `mapstructure:"write_coalesce_bytes" validate:"min=0,max=16777216"`
+	WriteCoalesceBytes int `mapstructure:"write_coalesce_bytes" validate:"min=0,max=4194304"`
 	// MaxMessageBytes caps both inbound and outbound gRPC message sizes on
 	// the client. Mirror of the server-side cap; same [64 KiB, 64 MiB] range.
 	MaxMessageBytes int `mapstructure:"max_message_bytes" validate:"min=65536,max=67108864"`

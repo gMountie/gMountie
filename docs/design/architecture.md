@@ -115,9 +115,8 @@ on paths and is stateless on the server beyond the volume's filesystem;
 `RpcFile` operates on file descriptors that the server allocates and
 tracks per session.
 
-Several RPCs stream on the wire. `RpcFile.Read` is server-streaming and
-`RpcFile.Write` is client-streaming, so a single RPC frames many
-in-flight chunks without per-chunk round-trips. `RpcFs.ReadDir` is
+Several RPCs stream on the wire. `RpcFile.Read` is server-streaming, so a
+single RPC frames many in-flight chunks without per-chunk round-trips. `RpcFs.ReadDir` is
 server-streaming so a directory listing of any size never hits the unary
 message cap. `RpcFs.Subscribe` is a server-stream the client holds open
 to receive push invalidations. `SessionService.Keepalive` is a
@@ -173,7 +172,8 @@ The client treats the keepalive stream as its disconnect detector. If
    new session id, and reopens the keepalive stream. **Previously open
    fds are now invalid**: after a server *restart* the client reopens them
    by path (session reclaim); after a same-process *reap* the next
-   read/write against one fails `ESTALE` and the app can reopen the file.
+   write against one fails `ESTALE` and the app can reopen the file. One that
+   only reads is reopened if its name still leads to the same file.
    A request that still carries the old session id is refused with
    `Aborted` ("session not found" — not executed) and retried on the
    re-established session.
@@ -260,9 +260,14 @@ Two rules keep a dead server from hanging the user's shell:
   its process is signalled, so Ctrl-C works. Earlier signals are ignored: most
   are the Go runtime preempting its own threads.
 
-Neither applies to ops that carry the application's data (write, flush, fsync,
-release, truncate, copy): giving those up early would lose what the application
-already wrote.
+Ops that carry the application's data are different: giving them up early would
+lose what it already wrote.
+
+- A write, close or fsync also ends with `EINTR` on a signal, or when its
+  process is exiting, but only the *waiting* ends: bytes that were acknowledged
+  before stay buffered and are sent in the background.
+- They keep a retry window of their own, except a write that needs room in a
+  full buffer, and a close right after a write that has already failed.
 
 ### 6.3 Idempotency on the server
 

@@ -101,7 +101,7 @@ func (s *ReclaimStaleSuite) TestReopensWhenStale() {
 
 	// openerCaller is the identity captured at Open/Create time and stored on the
 	// handle. The reopen must use this, not callerFromCtx(ctx) — the bug being
-	// fixed: a detached context (e.g. streamingWrite) carries no FUSE caller.
+	// fixed: a detached context (e.g. writeImpl) carries no FUSE caller.
 	openerCaller := &proto.Caller{Owner: &proto.Owner{Uid: 1000, Gid: 2000}, Pid: 42}
 
 	fileClient.EXPECT().Open(

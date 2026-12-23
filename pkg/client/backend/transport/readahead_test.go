@@ -47,7 +47,7 @@ func (s *ReadaheadTestSuite) TestServe_PartialConsumeRetainsChunk() {
 	r.Observe(4096, 4096)
 	arm := r.Observe(8192, 4096)
 	s.Require().Equal([]int64{12288}, arm)
-	r.Store(12288, stored)
+	r.Store(r.Gen(), 12288, stored)
 
 	dest := make([]byte, 1024)
 	n, hit := r.Serve(dest, 12288)
@@ -75,7 +75,7 @@ func (s *ReadaheadTestSuite) TestServe_OutOfRangeMisses() {
 	r.Observe(0, 4096)
 	r.Observe(4096, 4096)
 	r.Observe(8192, 4096)
-	r.Store(12288, stored)
+	r.Store(r.Gen(), 12288, stored)
 
 	// Offset below the ring.
 	dest := make([]byte, 1024)
@@ -103,7 +103,7 @@ func (s *ReadaheadTestSuite) TestObserve_NonSequentialDropsRing() {
 	r.Observe(0, 4096)
 	r.Observe(4096, 4096)
 	r.Observe(8192, 4096)
-	r.Store(12288, stored)
+	r.Store(r.Gen(), 12288, stored)
 
 	// Non-sequential observation should evict the chunk behind the new cursor.
 	r.Observe(99999, 4096)
@@ -121,7 +121,7 @@ func (s *ReadaheadTestSuite) TestWindowFillsAheadAndSlides() {
 	arm := r.Observe(0, 100)
 	s.Require().Equal([]int64{100, 200, 300, 400}, arm)
 	for _, off := range arm {
-		r.Store(off, make([]byte, 100))
+		r.Store(r.Gen(), off, make([]byte, 100))
 	}
 	n, hit := r.Serve(make([]byte, 100), 100)
 	s.Require().True(hit)
@@ -133,14 +133,14 @@ func (s *ReadaheadTestSuite) TestWindowFillsAheadAndSlides() {
 func (s *ReadaheadTestSuite) TestWindowOneEqualsLegacy() {
 	r := NewReadahead(100, 1, 1)
 	s.Require().Equal([]int64{100}, r.Observe(0, 100))
-	r.Store(100, make([]byte, 100))
+	r.Store(r.Gen(), 100, make([]byte, 100))
 	s.Assert().Empty(r.Observe(0, 100))
 }
 
 func (s *ReadaheadTestSuite) TestNonSequentialDropsWindow() {
 	r := NewReadahead(100, 1, 4)
 	for _, off := range r.Observe(0, 100) {
-		r.Store(off, make([]byte, 100))
+		r.Store(r.Gen(), off, make([]byte, 100))
 	}
 	s.Assert().Equal([]int64{1100, 1200, 1300, 1400}, r.Observe(1000, 100))
 	_, hit := r.Serve(make([]byte, 100), 100)
@@ -153,7 +153,7 @@ func (s *ReadaheadTestSuite) TestServePartialWhenDestLargerThanChunk() {
 	// the caller's live fetch.
 	r := NewReadahead(100, 1, 1)
 	for _, off := range r.Observe(0, 100) {
-		r.Store(off, make([]byte, 100))
+		r.Store(r.Gen(), off, make([]byte, 100))
 	}
 	n, full := r.Serve(make([]byte, 150), 100)
 	s.Require().False(full)
@@ -212,8 +212,8 @@ func (s *ReadaheadTestSuite) TestServe_CrossChunkHitSpansContiguousChunks() {
 		c0[i] = byte(i % 251)
 		c1[i] = byte((i + 7) % 251)
 	}
-	r.Store(4096, c0)
-	r.Store(8192, c1)
+	r.Store(r.Gen(), 4096, c0)
+	r.Store(r.Gen(), 8192, c1)
 
 	dest := make([]byte, 4096)
 	n, hit := r.Serve(dest, 6144)
@@ -233,7 +233,7 @@ func (s *ReadaheadTestSuite) TestServe_PrefixStopsAtInFlightChunk() {
 		stored[i] = byte(i % 251)
 	}
 	r.Observe(0, 4096)
-	r.Store(4096, stored)
+	r.Store(r.Gen(), 4096, stored)
 
 	dest := make([]byte, 4096+10)
 	n, full := r.Serve(dest, 4096)
@@ -245,7 +245,7 @@ func (s *ReadaheadTestSuite) TestServe_PrefixStopsAtInFlightChunk() {
 	// still complete and serve later.
 	_, full = r.Serve(make([]byte, 1), 4096)
 	s.Require().False(full, "drained chunk must be gone")
-	r.Store(8192, make([]byte, 4096))
+	r.Store(r.Gen(), 8192, make([]byte, 4096))
 	n, full = r.Serve(make([]byte, 4096), 8192)
 	s.Require().True(full, "in-flight chunk must survive a partial serve and serve once stored")
 	s.Assert().Equal(4096, n)
@@ -262,9 +262,9 @@ func (s *ReadaheadTestSuite) TestServe_PartialPrefixThreeOfFourChunks() {
 	for i := range want {
 		want[i] = byte(i % 249)
 	}
-	r.Store(1024, want[0:1024])
-	r.Store(2048, want[1024:2048])
-	r.Store(3072, want[2048:3072])
+	r.Store(r.Gen(), 1024, want[0:1024])
+	r.Store(r.Gen(), 2048, want[1024:2048])
+	r.Store(r.Gen(), 3072, want[2048:3072])
 	// Chunk at 4096 remains in flight.
 
 	dest := make([]byte, 4096)
@@ -282,7 +282,7 @@ func (s *ReadaheadTestSuite) TestServe_PartialPrefixThreeOfFourChunks() {
 func (s *ReadaheadTestSuite) TestServe_ZeroCoverageNoSideEffects() {
 	r := NewReadahead(1024, 1, 4)
 	r.Observe(0, 1024)
-	r.Store(1024, make([]byte, 1024))
+	r.Store(r.Gen(), 1024, make([]byte, 1024))
 	// Half-consume the ready chunk so the consumed cursor is non-trivial.
 	_, full := r.Serve(make([]byte, 512), 1024)
 	s.Require().True(full)
@@ -309,7 +309,7 @@ func (s *ReadaheadTestSuite) TestServe_PartialServeHitsRetainedChunkTail() {
 		stored[i] = byte(i % 247)
 	}
 	r.Observe(0, 4096)
-	r.Store(4096, stored)
+	r.Store(r.Gen(), 4096, stored)
 
 	n, full := r.Serve(make([]byte, 2048), 4096)
 	s.Require().True(full)

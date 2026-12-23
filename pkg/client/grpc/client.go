@@ -107,7 +107,7 @@ type PerFileConfig struct {
 	ReadaheadWindow int
 	// WriteCoalesceBytes is the per-fd small-write coalescing threshold.
 	// Zero disables coalescing; small contiguous writes flow straight
-	// through to the streaming Write RPC.
+	// through to the Write RPC.
 	WriteCoalesceBytes int
 }
 

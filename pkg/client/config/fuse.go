@@ -92,10 +92,10 @@ const (
 // leaves it at the kernel default.)
 type FUSEConfig struct {
 	// MaxWriteBytes bounds each FUSE WRITE (and effectively each READ —
-	// see note above) the kernel issues. Pinned to [4 KiB, 16 MiB] so
-	// values below a page size or above gRPC's default ceiling are
+	// see note above) the kernel issues. Pinned to [4 KiB, 4 MiB] so
+	// values below a page size, or that would not fit in one gRPC message, are
 	// rejected up-front.
-	MaxWriteBytes int `validate:"min=4096,max=16777216" mapstructure:"max_write_bytes"`
+	MaxWriteBytes int `validate:"min=4096,max=4194304" mapstructure:"max_write_bytes"`
 	// MaxBackground caps async background requests in flight. Pinned to
 	// [1, 1024]; the upper bound is a sanity ceiling, not a tuned value.
 	MaxBackground int `validate:"min=1,max=1024" mapstructure:"max_background"`

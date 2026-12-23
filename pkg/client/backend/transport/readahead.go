@@ -38,6 +38,7 @@ type Readahead struct {
 	lastOff   int64     // offset of the last observed Read
 	lastSize  int       // size of the last observed Read
 	chunks    []raChunk // ascending by off; len <= window
+	gen       uint64    // bumped by Reset
 }
 
 // NewReadahead returns a Readahead with chunkSize-sized prefetch fetches,
@@ -123,13 +124,32 @@ func (r *Readahead) Observe(off int64, n int) []int64 {
 	return arm
 }
 
-// Store is called by a prefetch goroutine after a successful fetch. It
-// marks the in-flight slot at off as ready with the supplied bytes. If
-// an intervening non-sequential Observe has already evicted the slot,
-// Store is a no-op.
-func (r *Readahead) Store(off int64, data []byte) {
+// Reset drops everything fetched ahead, because the file has changed. A fetch
+// that is under way may have read the old bytes, so its Store is ignored.
+func (r *Readahead) Reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.chunks = nil
+	r.gen++
+}
+
+// Gen is to be read before a fetch starts, and passed to its Store.
+func (r *Readahead) Gen() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gen
+}
+
+// Store is called by a prefetch goroutine after a successful fetch. It
+// marks the in-flight slot at off as ready with the supplied bytes. If
+// an intervening non-sequential Observe has already evicted the slot, or the
+// file changed since gen, Store is a no-op.
+func (r *Readahead) Store(gen uint64, off int64, data []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if gen != r.gen {
+		return
+	}
 	for i := range r.chunks {
 		if r.chunks[i].off == off {
 			r.chunks[i].data = data

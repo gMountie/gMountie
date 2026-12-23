@@ -61,11 +61,10 @@ type gMountieNode struct {
 	openMu    sync.Mutex
 	openFiles map[*gMountieFile]struct{}
 
-	// stale is, on a directory, the child whose open was last answered with
-	// ESTALE because the file had been replaced (see otherFile).
-	staleMu   sync.Mutex
-	staleName string
-	staleAt   time.Time
+	// stale holds, on a directory, the opens of children that were answered with
+	// ESTALE because the file had been replaced, and when (see otherFile).
+	staleMu sync.Mutex
+	stale   map[staleOpen]time.Time
 }
 
 // NewMountieRoot constructs the root inode wrapping a FileSystemBackend.
@@ -368,6 +367,14 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		}
 	}
 	a, st := n.backend.Stat(ctx, p)
+	if st == proto.FsError_FS_ENOENT {
+		// Deleted by another client while open here: fstat still works.
+		if f := n.orphanHandle(fh); f != nil {
+			if own, fst := n.backend.FGetAttr(ctx, f.fh); fst == proto.FsError_FS_OK {
+				a, st = own, fst
+			}
+		}
+	}
 	if st != proto.FsError_FS_OK {
 		if fh != nil {
 			return fserr.ToErrno(st) // fstat: no path walk to retry
@@ -442,11 +449,34 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 		req.Valid |= backend.FATTR_MTIME
 		req.Mtime = &mtime
 	}
+	if live && req.Valid&backend.FATTR_SIZE == 0 && n.orphanHandle(fh) != nil {
+		// Open here: the kernel does not say whether this came with a
+		// descriptor (fchmod), so it must reach the file that is open and not
+		// one that has taken the name since.
+		if n.otherHandle() != nil {
+			live = false
+		} else if want := n.fileID(); want.Ino < backend.SyntheticInoBase {
+			req.File = want
+			a, st := n.backend.SetAttr(ctx, p, req)
+			if st == proto.FsError_FS_OK && a != nil {
+				setAttrFromBackend(&out.Attr, a)
+				return 0
+			}
+			live = st != proto.FsError_FS_ENOENT && st != proto.FsError_FS_ESTALE
+			if live && st != proto.FsError_FS_OK {
+				return errno(st)
+			}
+			req.File = backend.FileID{}
+		}
+	}
 	if !live {
 		// Orphaned (fchmod/futimes/ftruncate on an unlinked open file): apply
 		// to the open file itself — never to its last-known path, which is
 		// the volume root or an unrelated namesake (#270).
-		f := n.orphanHandle(fh)
+		f := n.otherHandle()
+		if f == nil {
+			f = n.orphanHandle(fh)
+		}
 		if f == nil {
 			return syscall.ESTALE
 		}
@@ -523,7 +553,7 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 		return nil, 0, goneIsStale(st)
 	}
 	other := n.otherFile(h)
-	if other && n.lookUpAgain() {
+	if n.lookUpAgain(ctx, other) {
 		_ = n.backend.Release(ctx, h)
 		return nil, 0, syscall.ESTALE
 	}
@@ -539,6 +569,13 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 		_ = n.NotifyContent(-1, 0)
 	}
 	return f, fuseFlags, 0
+}
+
+// staleOpen is an open sent back to the kernel, which retries it at once on the
+// same thread. Another program's open of the name is not that retry.
+type staleOpen struct {
+	name string
+	pid  uint32
 }
 
 // staleRetryWindow is how soon after an ESTALE another open of the same name is
@@ -559,23 +596,54 @@ func (n *gMountieNode) otherFile(h backend.FileHandle) bool {
 // a row (the file is replaced faster than a round trip, or the server's file
 // system has no stable inode numbers) would fail the program's open. It is false
 // then, and the handle is used as it is.
-func (n *gMountieNode) lookUpAgain() bool {
+func (n *gMountieNode) lookUpAgain(ctx context.Context, other bool) bool {
 	name, parent := n.Parent()
 	if parent == nil {
-		return true
+		return other
 	}
 	dir, ok := parent.Operations().(*gMountieNode)
 	if !ok {
-		return true
+		return other
+	}
+	key := staleOpen{name: name}
+	if c, ok := fuse.FromContext(ctx); ok {
+		key.pid = c.Pid
 	}
 	dir.staleMu.Lock()
 	defer dir.staleMu.Unlock()
-	if dir.staleName == name && time.Since(dir.staleAt) < staleRetryWindow {
-		dir.staleName = ""
+	at, again := dir.stale[key]
+	delete(dir.stale, key)
+	if !other || again && time.Since(at) < staleRetryWindow {
 		return false
 	}
-	dir.staleName, dir.staleAt = name, time.Now()
+	for k, at := range dir.stale { // never retried
+		if time.Since(at) >= staleRetryWindow {
+			delete(dir.stale, k)
+		}
+	}
+	if dir.stale == nil {
+		dir.stale = make(map[staleOpen]time.Time)
+	}
+	dir.stale[key] = time.Now()
 	return true
+}
+
+// byHandle returns the open handle through which a change meant for this inode
+// must go, because its name is gone or leads to another file by now. nil: use
+// the path p. (The kernel does not say which changes came with a descriptor.)
+func (n *gMountieNode) byHandle(ctx context.Context, p string) *gMountieFile {
+	if f := n.otherHandle(); f != nil {
+		return f
+	}
+	f, want := n.orphanHandle(nil), n.fileID()
+	if f == nil || want.Ino >= backend.SyntheticInoBase {
+		return nil
+	}
+	a, st := n.backend.Stat(ctx, p)
+	if st == proto.FsError_FS_ENOENT || st == proto.FsError_FS_OK && a.ID() != want {
+		return f
+	}
+	return nil
 }
 
 // otherHandle returns a handle that is open on this inode but on another file
@@ -855,6 +923,9 @@ func (n *gMountieNode) Setxattr(ctx context.Context, attr string, data []byte, f
 	if !ok {
 		return syscall.ESTALE // see Getxattr; fsetxattr on an unlinked file must not hit the root (#270)
 	}
+	if n.byHandle(ctx, p) != nil {
+		return syscall.ESTALE // the name leads to another file
+	}
 	return fserr.ToErrno(n.backend.SetXAttr(ctx, p, xattrNameToBackend(attr), data, flags))
 }
 
@@ -862,6 +933,9 @@ func (n *gMountieNode) Removexattr(ctx context.Context, attr string) syscall.Err
 	p, ok := n.resolvedPath(ctx)
 	if !ok {
 		return syscall.ESTALE
+	}
+	if n.byHandle(ctx, p) != nil {
+		return syscall.ESTALE // see Setxattr
 	}
 	return fserr.ToErrno(n.backend.RemoveXAttr(ctx, p, xattrNameToBackend(attr)))
 }

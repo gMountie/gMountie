@@ -567,6 +567,8 @@ func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.Set
 				SessionId:  b.client.SessionID(),
 				RequestId:  requestID,
 				Delegation: b.delegationReq(),
+				Ino:        in.File.Ino,
+				Generation: in.File.Gen,
 			}, grpc.WaitForReady(true))
 		},
 		func(r *proto.SetAttrReply) proto.FsError { return r.Status },
@@ -574,6 +576,9 @@ func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.Set
 	)
 	if st != proto.FsError_FS_OK {
 		return nil, st
+	}
+	if in.Valid&backend.FATTR_SIZE != 0 {
+		b.resetReadaheadAt(path)
 	}
 	b.applyGrant(res.GetGrant())
 	return attrFromProto(res.GetAttributes()), proto.FsError_FS_OK

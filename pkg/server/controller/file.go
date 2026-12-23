@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	stdio "io"
 	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/common/fsconv"
@@ -14,7 +13,6 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
-	"github.com/pkg/errors"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -258,165 +256,37 @@ func (r *RpcFileServerImpl) Read(request *proto.ReadRequest, stream proto.RpcFil
 	return r.streamer.Stream(stream.Context(), int(request.Size), request.Offset, fileRead, emit)
 }
 
-// Write is client-streaming: the client sends one or more WriteFrame messages
-// and the server replies once after the stream closes. The FIRST frame carries
-// the header (volume/fd/session_id/request_id/offset); subsequent frames carry
-// only `data`. Idempotency is keyed on (session_id, request_id) from frame 1,
-// so a retry of the entire stream short-circuits to the cached reply.
-//
-// The frame application loop lives in service.WriteFrameSink; this handler
-// validates frame 1, consults the idempotency cache, and either drains or
-// applies the stream accordingly.
-func (r *RpcFileServerImpl) Write(stream proto.RpcFile_WriteServer) error {
-	first, err := stream.Recv()
+// Write writes request.Data at request.Offset. A repeated request_id returns the
+// first reply without writing again; the fd ref is taken inside the closure, so
+// that a replay does not need the fd any more.
+func (r *RpcFileServerImpl) Write(ctx context.Context, request *proto.WriteRequest) (*proto.WriteReply, error) {
+	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
 	if err != nil {
-		if errors.Is(err, stdio.EOF) {
-			return status.Error(codes.InvalidArgument, "Write: empty stream, no header frame")
-		}
-		return errors.Wrap(err, "Write: receive first frame")
+		return nil, err
 	}
-	if first.Volume == "" || first.Fd == 0 || first.SessionId == "" || first.RequestId == "" {
-		return status.Error(codes.InvalidArgument, "Write: first frame must carry volume, fd, session_id and request_id")
-	}
-
-	sess, err := resolveSession(stream.Context(), r.sessions, first.SessionId)
-	if err != nil {
-		return err
-	}
-
-	// applied flips true inside DoOnce only on a cache miss. On a hit we must
-	// drain the remainder of the stream before replying so gRPC sees a clean
-	// half-close.
-	applied := false
-	var entryPath string
-	raw, err := sess.DoOnce(first.RequestId, func() (any, error) {
-		applied = true
-		entry, ok := sessionFile(sess, first.Fd, first.Volume)
+	return withIdempotency(sess, request.RequestId, func() (*proto.WriteReply, error) {
+		entry, ok := sessionFile(sess, request.Fd, request.Volume)
 		if !ok {
-			return nil, status.Errorf(codes.NotFound, "fd %d not found in session", first.Fd)
+			return nil, status.Errorf(codes.NotFound, "fd %d not found in session", request.Fd)
 		}
-		// Held for the whole apply loop — released when the closure returns.
 		defer entry.ReleaseRef()
-		entryPath = entry.Path()
-
-		// Arbitrate before writing: a foreign delegation on this path requires a
-		// recall; if it fails the contender gets FS_EAGAIN and must retry with a
-		// fresh request_id. Drain the stream first so gRPC sees a clean half-close.
-		if st := arbitrateContention(stream.Context(), r.arbiter, first.SessionId, first.Volume, entryPath); st != proto.FsError_FS_OK {
-			if drainErr := drainWriteStream(stream); drainErr != nil {
-				return nil, drainErr
-			}
+		// A foreign delegation on this path requires a recall; if it fails the
+		// contender gets FS_EAGAIN and must retry with a fresh request_id.
+		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, entry.Path()); st != proto.FsError_FS_OK {
 			return &proto.WriteReply{Status: st}, nil
 		}
-
-		return r.applyWriteStream(stream, first, entry.File)
+		n, st := entry.File.Write(request.Data, request.Offset)
+		if st != fuse.OK {
+			return &proto.WriteReply{Status: fserr.FromErrno(st)}, nil
+		}
+		r.metrics.BytesAdd(request.Volume, "in", float64(n))
+		r.emitMutatedFd(ctx, request.Volume, entry.Path(), nil)
+		return &proto.WriteReply{
+			Written: n,
+			Status:  proto.FsError_FS_OK,
+			Grant:   grantFor(ctx, r.arbiter, request.SessionId, request.Volume, request.Delegation),
+		}, nil
 	})
-	if err != nil {
-		return err
-	}
-
-	if !applied {
-		if drainErr := drainWriteStream(stream); drainErr != nil {
-			return drainErr
-		}
-	}
-
-	reply, ok := raw.(*proto.WriteReply)
-	if !ok {
-		return status.Error(codes.Internal, "Write: idempotency cache: unexpected reply type")
-	}
-
-	if applied && reply.Status == proto.FsError_FS_OK && entryPath != "" {
-		r.emitMutatedFd(stream.Context(), first.Volume, entryPath, nil)
-		reply.Grant = grantFor(stream.Context(), r.arbiter, first.SessionId, first.Volume, first.Delegation)
-	}
-
-	return stream.SendAndClose(reply)
-}
-
-// applyWriteStream applies frame 1's data, then iterates remaining frames from
-// the stream until EOF or a non-OK FUSE status. Header fields on subsequent
-// frames must be zero-valued or exactly match frame 1 (proto3 zero values are
-// treated as "inherit"). The returned reply is what the idempotency cache
-// stores under (session_id, request_id).
-func (r *RpcFileServerImpl) applyWriteStream(stream proto.RpcFile_WriteServer, first *proto.WriteFrame, file service.FuseFileWriter) (*proto.WriteReply, error) {
-	sink := service.NewWriteFrameSink(file, first.Offset)
-	finalStatus := fuse.OK
-
-	if firstN, st := sink.WriteFrame(first.Data); st != fuse.OK {
-		finalStatus = st
-	} else {
-		if firstN > 0 {
-			r.metrics.BytesAdd(first.Volume, "in", float64(firstN))
-		}
-		for finalStatus == fuse.OK {
-			frame, recvErr := stream.Recv()
-			if errors.Is(recvErr, stdio.EOF) {
-				break
-			}
-			if recvErr != nil {
-				return nil, errors.Wrap(recvErr, "Write: receive frame")
-			}
-			if err := validateContinuationFrame(frame, first); err != nil {
-				return nil, err
-			}
-			n, st := sink.WriteFrame(frame.Data)
-			if st != fuse.OK {
-				finalStatus = st
-				break
-			}
-			if n > 0 {
-				r.metrics.BytesAdd(first.Volume, "in", float64(n))
-			}
-		}
-	}
-
-	// On a non-OK terminal status we still want to drain the remainder of the
-	// stream so the client sees a clean half-close rather than RST_STREAM.
-	if finalStatus != fuse.OK {
-		if drainErr := drainWriteStream(stream); drainErr != nil {
-			return nil, drainErr
-		}
-	}
-
-	return &proto.WriteReply{Written: sink.Total(), Status: fserr.FromErrno(finalStatus)}, nil
-}
-
-// validateContinuationFrame enforces the "either zero or matches frame 1"
-// invariant on header fields of subsequent frames. proto3 zero values mean
-// "inherit from frame 1"; non-zero values must equal frame 1's value.
-func validateContinuationFrame(frame, first *proto.WriteFrame) error {
-	if frame.Volume != "" && frame.Volume != first.Volume {
-		return status.Error(codes.InvalidArgument, "Write: continuation frame volume mismatch")
-	}
-	if frame.Fd != 0 && frame.Fd != first.Fd {
-		return status.Error(codes.InvalidArgument, "Write: continuation frame fd mismatch")
-	}
-	if frame.SessionId != "" && frame.SessionId != first.SessionId {
-		return status.Error(codes.InvalidArgument, "Write: continuation frame session_id mismatch")
-	}
-	if frame.RequestId != "" && frame.RequestId != first.RequestId {
-		return status.Error(codes.InvalidArgument, "Write: continuation frame request_id mismatch")
-	}
-	if frame.Offset != 0 && frame.Offset != first.Offset {
-		return status.Error(codes.InvalidArgument, "Write: continuation frame offset mismatch")
-	}
-	return nil
-}
-
-// drainWriteStream consumes remaining frames from stream until EOF. Used on
-// idempotency-cache hits (no apply) and on early termination (FUSE error) so
-// the transport sees a clean half-close.
-func drainWriteStream(stream proto.RpcFile_WriteServer) error {
-	for {
-		_, err := stream.Recv()
-		if errors.Is(err, stdio.EOF) {
-			return nil
-		}
-		if err != nil {
-			return errors.Wrap(err, "Write: drain stream")
-		}
-	}
 }
 
 func (r *RpcFileServerImpl) Fsync(ctx context.Context, request *proto.FsyncRequest) (*proto.FsyncReply, error) {
@@ -516,20 +386,16 @@ func (r *RpcFileServerImpl) SetLkw(ctx context.Context, request *proto.SetLkwReq
 // A write error short-circuits the flush and is what close() will see. The
 // reply carries the post-op Attr so the client needn't re-stat.
 //
-// Idempotency: a non-empty request_id dedups via the session cache so a
-// retried RPC replays the cached reply (non-OK in-band statuses included —
-// Write's convention: only transport-level errors skip the cache). request_id
-// is OPTIONAL here, unlike the path-mutation RPCs: pure-flush calls carry
-// none, and withOptionalIdempotency runs those directly without touching the
-// cache. The fd ref is acquired INSIDE the closure (same shape as Write):
-// a cache-hit replay must not touch the fd table at all — after a
-// reconnect retry the fd may be long released.
+// Idempotency: a retried RPC replays the cached reply, non-OK in-band statuses
+// included; only transport-level errors skip the cache. The fd ref is acquired
+// INSIDE the closure: a replay must not touch the fd table at all, since after a
+// reconnect the fd may be long released.
 func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteAndFlushRequest) (*proto.WriteAndFlushReply, error) {
 	sess, err := resolveSession(ctx, r.sessions, req.SessionId)
 	if err != nil {
 		return nil, err
 	}
-	return withOptionalIdempotency(sess, req.RequestId, func() (*proto.WriteAndFlushReply, error) {
+	return withIdempotency(sess, req.RequestId, func() (*proto.WriteAndFlushReply, error) {
 		entry, ok := sessionFile(sess, req.Fd, req.Volume)
 		if !ok {
 			// EBADF in-reply (not a transport error) keeps the errno visible at the
@@ -628,7 +494,7 @@ func (r *RpcFileServerImpl) CopyFileRange(ctx context.Context, request *proto.Co
 	if request.Flags != 0 {
 		return &proto.CopyFileRangeReply{Status: proto.FsError_FS_EINVAL}, nil
 	}
-	return withOptionalIdempotency(sess, request.RequestId, func() (*proto.CopyFileRangeReply, error) {
+	return withIdempotency(sess, request.RequestId, func() (*proto.CopyFileRangeReply, error) {
 		srcEntry, ok := sessionFile(sess, request.FdIn, request.Volume)
 		if !ok {
 			return &proto.CopyFileRangeReply{Status: proto.FsError_FS_EBADF}, nil

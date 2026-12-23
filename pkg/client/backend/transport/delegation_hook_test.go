@@ -239,52 +239,47 @@ func (s *DelegationHookSuite) TestCreate_HookStampsRequestAndDeliversGrant() {
 	s.Assert().Equal("/data/writes", grants[0].GrantedRoot)
 }
 
-// --- Write: first-frame stamp only, grant from CloseAndRecv ---
+// --- Write ---
 
-// TestWrite_HookStampsFirstFrameOnly: the header (first) frame must carry
-// Delegation; subsequent data frames must have nil Delegation.
-// The grant returned by CloseAndRecv is delivered to hook.Apply.
-func (s *DelegationHookSuite) TestWrite_HookStampsFirstFrameOnly() {
+// TestWrite_HookStampsRequest: the request carries the Delegation, and the grant
+// in the reply is delivered to hook.Apply.
+func (s *DelegationHookSuite) TestWrite_HookStampsRequest() {
 	const fixedRoot = "/wal-root"
 	hook := newFakeHook(fixedRoot)
 	b := s.newBackend(WithDelegationHook(hook))
 
-	// payload spans 2 frames (first = writeFrameSizeBytes, second = 1 byte).
-	payload := make([]byte, writeFrameSizeBytes+1)
+	payload := []byte("hello")
 
 	grant := &proto.DelegationGrant{GrantedRoot: "/wal-root"}
-	stub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{
+	stub := newWriteStub(&proto.WriteReply{
 		Written: uint32(len(payload)),
 		Status:  proto.FsError_FS_OK,
 		Grant:   grant,
 	}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(stub, nil).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(stub.call).Once()
 
 	h := newGrpcFileHandle(s.client, "testVol", "/f", 1, 0, nil, 30*time.Second, "test-session", "epoch-1", grpcclient.PerFileConfig{})
 	written, st := b.Write(context.Background(), h, 0, payload)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(uint32(len(payload)), written)
 
-	s.Require().Len(stub.frames, 2, "expected 2 frames for the 2-chunk payload")
-	// First frame: must carry delegation.
-	s.Require().NotNil(stub.frames[0].Delegation, "first frame must carry Delegation")
-	s.Assert().Equal(fixedRoot, stub.frames[0].Delegation.Root)
-	// Second frame: must NOT carry delegation.
-	s.Assert().Nil(stub.frames[1].Delegation, "subsequent frames must not carry Delegation")
+	s.Require().Len(stub.reqs, 1)
+	s.Require().NotNil(stub.reqs[0].Delegation)
+	s.Assert().Equal(fixedRoot, stub.reqs[0].Delegation.Root)
 
 	grants := hook.receivedGrants()
 	s.Require().Len(grants, 1)
 	s.Assert().Equal("/wal-root", grants[0].GrantedRoot)
 }
 
-// TestWrite_NoHook_FirstFrameNoDelegation: no hook → first frame Delegation
+// TestWrite_NoHook_NoDelegation: no hook → the Delegation
 // stays nil; no panic.
-func (s *DelegationHookSuite) TestWrite_NoHook_FirstFrameNoDelegation() {
+func (s *DelegationHookSuite) TestWrite_NoHook_NoDelegation() {
 	b := s.newBackend()
 
 	payload := []byte("hello")
-	stub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: uint32(len(payload)), Status: proto.FsError_FS_OK}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(stub, nil).Once()
+	stub := newWriteStub(&proto.WriteReply{Written: uint32(len(payload)), Status: proto.FsError_FS_OK}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(stub.call).Once()
 
 	h := newGrpcFileHandle(s.client, "testVol", "/f", 1, 0, nil, 30*time.Second, "test-session", "epoch-1", grpcclient.PerFileConfig{})
 	s.Require().NotPanics(func() {
@@ -292,8 +287,8 @@ func (s *DelegationHookSuite) TestWrite_NoHook_FirstFrameNoDelegation() {
 		s.Assert().Equal(proto.FsError_FS_OK, st)
 		s.Assert().Equal(uint32(len(payload)), written)
 	})
-	s.Require().Len(stub.frames, 1)
-	s.Assert().Nil(stub.frames[0].Delegation)
+	s.Require().Len(stub.reqs, 1)
+	s.Assert().Nil(stub.reqs[0].Delegation)
 }
 
 // --- Grant not delivered on non-OK reply ---

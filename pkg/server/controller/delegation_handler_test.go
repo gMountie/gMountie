@@ -368,7 +368,7 @@ func (s *DelegationHandlerSuite) TestCopyFileRangeSourceRecallsForeignDelegation
 	srcFd := s.registerRawFileFor(s.sidB, "proj/src.txt", []byte("0123456789"))
 	dstFd := s.registerRawFileFor(s.sidB, "out/dst.txt", []byte("XXXXXXXXXX"))
 
-	reply, err := s.fileServer.CopyFileRange(s.ctxFor(s.sidB), &proto.CopyFileRangeRequest{
+	reply, err := s.fileServer.CopyFileRange(s.ctxFor(s.sidB), &proto.CopyFileRangeRequest{RequestId: "req-1",
 		Volume:    s.vol,
 		FdIn:      srcFd,
 		OffIn:     0,
@@ -395,7 +395,7 @@ func (s *DelegationHandlerSuite) TestCopyFileRangeSourceRecallFailureReturnsEAGA
 	srcFd := s.registerRawFileFor(s.sidB, "proj/src.txt", []byte("0123456789"))
 	dstFd := s.registerRawFileFor(s.sidB, "out/dst.txt", []byte("XXXXXXXXXX"))
 
-	reply, err := s.fileServer.CopyFileRange(s.ctxFor(s.sidB), &proto.CopyFileRangeRequest{
+	reply, err := s.fileServer.CopyFileRange(s.ctxFor(s.sidB), &proto.CopyFileRangeRequest{RequestId: "req-1",
 		Volume:    s.vol,
 		FdIn:      srcFd,
 		OffIn:     0,

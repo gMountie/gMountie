@@ -69,7 +69,9 @@ does **not** by itself say *why*, and the two causes need opposite handling:
   clients may have mutated the file in the meantime, so silently reopening
   would substitute a possibly-changed file into a live fd. **Do not reclaim**
   — let the dead fd fail cleanly (the historical "fail cleanly past grace"
-  contract).
+  contract). The exception is a handle that only reads and has never held a
+  lock: it is reopened if the path still leads to the same file (inode number
+  and generation), so a film goes on after the laptop slept.
 
 The client cannot tell these apart from the `session_id` change alone (both
 produce a `Create`). The server therefore mints a **boot epoch** — a random
@@ -78,7 +80,7 @@ and returned on every `SessionCreateReply` (`boot_epoch`). The client records
 it (`SessionHandshake.BootEpoch()`):
 
 - `Create` reply carries a **different** epoch ⇒ the process restarted ⇒ reclaim.
-- `Create` reply carries the **same** epoch ⇒ the same process reaped us ⇒ fail clean.
+- `Create` reply carries the **same** epoch ⇒ the same process reaped us ⇒ fail clean (or, for a reader, check the file).
 
 This is exactly NFSv4's *boot verifier*. Each open file handle
 (`grpcFileHandle`) stores a snapshot of both the `session_id` and the
@@ -152,7 +154,8 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError
 2. **Restart-vs-reap gate.** The session changed. Compare `client.BootEpoch()`
    to `cur.epoch`. **Equal → a same-process reap:** return `ESTALE` *without
    reopening* — a permanent error, so the application gets an honest error
-   instead of a silently-substituted file. Only when the epoch **differs** (a
+   instead of a silently-substituted file — unless the handle only reads and its
+   file is known (`onlyReads`); step 4 then compares the files. Only when the epoch **differs** (a
    true restart) does reclaim continue.
 
 3. **Acquire `reopenMu`.** Re-check both the session id and the epoch under
@@ -174,7 +177,7 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError
 ### 4.4 Wiring into every fd-op
 
 `reclaimIfStale` is called at the top of every fd-carrying operation's
-retry closure: `Read`, `Write` (streaming), `Flush`, `Fsync`, `Release`,
+retry closure: `Read`, `Write`, `Flush`, `Fsync`, `FSetAttr`,
 `Allocate`, `GetLk`/`SetLk`/`SetLkw`, `CopyFileRange`, `Lseek`, and the
 coalescer drain path (`drainCoalescer`). Because it runs **per retry
 attempt**, it benefits from `WaitForReady` reconnect and the retry window:
@@ -191,7 +194,7 @@ change (no fd to reopen; replay-unsafe against the new session's empty
 idempotency table).
 
 This relaxation does not cause a reaped fd to loop: on a reap, `reclaimIfStale`
-returns `ESTALE` without reopening — a *permanent* (non-retryable) error — so
+returns `ESTALE` — a *permanent* (non-retryable) error — so
 `retryOp` returns it immediately.
 
 `classPathMutation` bails on a session change only if an earlier attempt was
@@ -299,7 +302,7 @@ Contrast — a same-process **reap** (server stays up, epoch unchanged):
 ```
 SessionHandshake: Resume(A) → Resumed=false → Create → sessionID=B, epoch=E1
   reclaimIfStale: state.sessionID(A) ≠ client.SessionID(B)   [stale]
-                  client.BootEpoch(E1) == state.epoch(E1)    [reap → do NOT reopen]
+                  client.BootEpoch(E1) == state.epoch(E1)    [reap → do NOT reopen a writer]
     → ESTALE (permanent; the dead fd is never sent)
 app read() gets a clean error — no silent file substitution
 ```

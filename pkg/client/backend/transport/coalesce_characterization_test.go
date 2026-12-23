@@ -8,13 +8,13 @@ package transport
 // The four behaviours:
 //
 //  1. Small contiguous writes coalesce: N small contiguous Writes buffer
-//     optimistically (each returns OK with no streaming Write RPC) and are
+//     optimistically (each returns OK with no Write RPC) and are
 //     flushed as exactly ONE WriteAndFlush RPC on Flush — NOT N separate
-//     streaming Write RPCs.
+//     Write RPCs.
 //
 //  2. Big write (>= threshold) bypasses the buffer: pending coalesced bytes
-//     are drained FIRST (one streaming Write RPC preserving on-disk order),
-//     then the big write is sent directly (a second streaming Write RPC).
+//     are drained FIRST (one Write RPC preserving on-disk order),
+//     then the big write is sent directly (a second Write RPC).
 //
 //  3. Clean-handle Flush skips the RPC: if nothing was written since the
 //     last flush (dirty==false), Flush issues no RPC whatsoever.
@@ -45,7 +45,7 @@ type CoalesceCharacterizationSuite struct {
 
 // TestCharacterization_SmallContiguousWritesCoalesceIntoOneWriteAndFlush
 // pins behaviour 1: three small writes at contiguous offsets must not
-// generate any streaming Write RPCs. The Flush that follows must issue
+// generate any Write RPCs. The Flush that follows must issue
 // exactly one WriteAndFlush RPC carrying the concatenated bytes at the
 // starting offset.
 func (s *CoalesceCharacterizationSuite) TestCharacterization_SmallContiguousWritesCoalesceIntoOneWriteAndFlush() {
@@ -84,14 +84,14 @@ func (s *CoalesceCharacterizationSuite) TestCharacterization_SmallContiguousWrit
 	st := s.backend.Flush(context.Background(), h)
 	s.Assert().Equal(proto.FsError_FS_OK, st)
 	s.fileClient.AssertNumberOfCalls(s.T(), "WriteAndFlush", 1)
-	// No streaming Write RPC (fileClient.Write) must have fired.
+	// No Write RPC (fileClient.Write) must have fired.
 	s.fileClient.AssertNumberOfCalls(s.T(), "Write", 0)
 }
 
 // TestCharacterization_BigWriteDrainsPendingSmallWriteFirst pins behaviour 2:
 // when a write whose payload is >= the coalesce threshold arrives, any
-// buffered bytes are sent first (streaming Write), then the big payload is
-// sent in a second streaming Write. Two RPCs in order, no coalescing of the
+// buffered bytes are sent first (Write), then the big payload is
+// sent in a second Write. Two RPCs in order, no coalescing of the
 // big payload.
 func (s *CoalesceCharacterizationSuite) TestCharacterization_BigWriteDrainsPendingSmallWriteFirst() {
 	const threshold = 8
@@ -103,37 +103,31 @@ func (s *CoalesceCharacterizationSuite) TestCharacterization_BigWriteDrainsPendi
 
 	// Big write: 8 bytes (== threshold) at offset 2.
 	// Expected sequence:
-	//   1. streaming Write for the pending "ab"@0 (drain)
-	//   2. streaming Write for the big payload@2
+	//   1. Write for the pending "ab"@0 (drain)
+	//   2. Write for the big payload@2
 	bigPayload := []byte("bigbigbi") // exactly 8 bytes
 
-	drainStub := newBackendWriteStreamStub(s.T(),
+	drainStub := newWriteStub(
 		&proto.WriteReply{Written: 2, Status: proto.FsError_FS_OK}, nil)
-	drainStub.EXPECT().Send(mock.MatchedBy(func(f *proto.WriteFrame) bool {
-		return string(f.Data) == "ab" && f.Offset == 0
-	})).RunAndReturn(drainStub.send).Maybe()
 
-	bigStub := newBackendWriteStreamStub(s.T(),
+	bigStub := newWriteStub(
 		&proto.WriteReply{Written: 8, Status: proto.FsError_FS_OK}, nil)
-	bigStub.EXPECT().Send(mock.MatchedBy(func(f *proto.WriteFrame) bool {
-		return string(f.Data) == string(bigPayload) && f.Offset == 2
-	})).RunAndReturn(bigStub.send).Maybe()
 
-	// First Write() call opens the drain stream; second opens the big stream.
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(drainStub, nil).Once()
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(bigStub, nil).Once()
+	// First Write() call drains; the second carries the big payload.
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(drainStub.call).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(bigStub.call).Once()
 
 	_, st2 := s.backend.Write(context.Background(), h, 2, bigPayload)
 	s.Require().Equal(proto.FsError_FS_OK, st2, "big write must succeed")
 
-	// Exactly 2 streaming Write RPCs, in drain-then-big order.
+	// Exactly 2 Write RPCs, in drain-then-big order.
 	s.fileClient.AssertNumberOfCalls(s.T(), "Write", 2)
-	s.Require().Len(drainStub.frames, 1, "drain stub must have received exactly one frame")
-	s.Assert().Equal(int64(0), drainStub.frames[0].Offset)
-	s.Assert().Equal("ab", string(drainStub.frames[0].Data))
-	s.Require().Len(bigStub.frames, 1, "big stub must have received exactly one frame")
-	s.Assert().Equal(int64(2), bigStub.frames[0].Offset)
-	s.Assert().Equal(string(bigPayload), string(bigStub.frames[0].Data))
+	s.Require().Len(drainStub.reqs, 1, "drain stub must have received exactly one request")
+	s.Assert().Equal(int64(0), drainStub.reqs[0].Offset)
+	s.Assert().Equal("ab", string(drainStub.reqs[0].Data))
+	s.Require().Len(bigStub.reqs, 1, "big stub must have received exactly one request")
+	s.Assert().Equal(int64(2), bigStub.reqs[0].Offset)
+	s.Assert().Equal(string(bigPayload), string(bigStub.reqs[0].Data))
 }
 
 // TestCharacterization_CleanHandleFlushSkipsRPC pins behaviour 3: a handle
@@ -162,11 +156,11 @@ func (s *CoalesceCharacterizationSuite) TestCharacterization_StickyWriteErrSurfa
 	s.Require().Equal(proto.FsError_FS_OK, st1)
 
 	// Second contiguous write "cd"@2 fills the buffer to 4 bytes (== threshold)
-	// so the coalescer hands back the batch. The streaming Write RPC fails
+	// so the coalescer hands back the batch. The Write RPC fails
 	// in-band with ENOSPC. Those bytes are now lost; Write must return ENOSPC.
-	failStub := newBackendWriteStreamStub(s.T(),
+	failStub := newWriteStub(
 		&proto.WriteReply{Written: 0, Status: proto.FsError_FS_ENOSPC}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(failStub, nil).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(failStub.call).Once()
 
 	_, st2 := s.backend.Write(context.Background(), h, 2, []byte("cd"))
 	s.Require().Equal(proto.FsError_FS_ENOSPC, st2,
@@ -231,12 +225,12 @@ func (s *CoalesceCharacterizationSuite) TestCharacterization_ReleaseConsumesAndL
 	s.Require().Equal(proto.FsError_FS_OK, st1)
 
 	// Second contiguous write "cd"@2 fills the 4-byte buffer (== threshold)
-	// causing the coalescer to hand back the batch. The streaming Write RPC
+	// causing the coalescer to hand back the batch. The Write RPC
 	// fails with ENOSPC → recordWriteErr sets the sticky error. Write returns
 	// ENOSPC immediately; the coalescer is now empty (batch was cleared by Append).
-	failStub := newBackendWriteStreamStub(s.T(),
+	failStub := newWriteStub(
 		&proto.WriteReply{Written: 0, Status: proto.FsError_FS_ENOSPC}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(failStub, nil).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(failStub.call).Once()
 
 	_, st2 := s.backend.Write(context.Background(), h, 2, []byte("cd"))
 	s.Require().Equal(proto.FsError_FS_ENOSPC, st2,

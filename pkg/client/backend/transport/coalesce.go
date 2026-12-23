@@ -14,7 +14,7 @@ type CoalescedWrite struct {
 	Offset    int64
 	Data      []byte
 	RequestID string
-	// Fused: sent as WriteAndFlush, not as a streaming Write. A resend must use
+	// Fused: sent as WriteAndFlush, not as a Write. A resend must use
 	// the same RPC, since the server caches the reply by RequestID.
 	Fused bool
 }

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,14 +51,20 @@ func version(i int) []byte {
 	return bytes.Repeat(line, 2000+i%500)
 }
 
-func (s *ReplacedFileSuite) TestOpenWhileReplaced() {
+func (s *ReplacedFileSuite) TestOpenWhileReplaced() { s.readWhileReplaced("state", 1) }
+
+// TestSeveralProgramsOpenWhileReplaced: one program's open must not be taken for
+// the retry of another's.
+func (s *ReplacedFileSuite) TestSeveralProgramsOpenWhileReplaced() { s.readWhileReplaced("shared", 6) }
+
+func (s *ReplacedFileSuite) readWhileReplaced(name string, readers int) {
 	dir := s.volume.GetSrcPath()
 	replace := func(i int) error {
-		tmp := filepath.Join(dir, "state.tmp")
+		tmp := filepath.Join(dir, name+".tmp")
 		if err := os.WriteFile(tmp, version(i), 0o644); err != nil {
 			return err
 		}
-		return os.Rename(tmp, filepath.Join(dir, "state"))
+		return os.Rename(tmp, filepath.Join(dir, name))
 	}
 	s.Require().NoError(replace(0))
 	stop, done := make(chan struct{}), make(chan error, 1)
@@ -76,28 +84,67 @@ func (s *ReplacedFileSuite) TestOpenWhileReplaced() {
 	}()
 
 	const opens = 150
-	failed, mixed, last := 0, 0, 0
-	for range opens {
-		got, err := os.ReadFile(filepath.Join(s.volume.GetMountPath(), "state"))
-		if err != nil {
-			failed++
-			s.T().Log(err)
-			continue
-		}
-		first, _, _ := bytes.Cut(got, []byte("\n"))
-		i, err := strconv.Atoi(string(first))
-		if err != nil || !bytes.Equal(got, version(i)) {
-			mixed++
-			s.T().Logf("%d bytes starting with %q are no version of the file", len(got), first)
-			continue
-		}
-		s.GreaterOrEqual(i, last, "went back to an older version")
-		last = i
+	var failed, mixed, older atomic.Int32
+	var wg sync.WaitGroup
+	for range readers {
+		wg.Go(func() {
+			last := 0
+			for range opens {
+				got, err := os.ReadFile(filepath.Join(s.volume.GetMountPath(), name))
+				if err != nil {
+					failed.Add(1)
+					s.T().Log(err)
+					continue
+				}
+				first, _, _ := bytes.Cut(got, []byte("\n"))
+				i, err := strconv.Atoi(string(first))
+				if err != nil || !bytes.Equal(got, version(i)) {
+					mixed.Add(1)
+					s.T().Logf("%d bytes starting with %q are no version of the file", len(got), first)
+					continue
+				}
+				if i < last {
+					older.Add(1)
+				}
+				last = i
+			}
+		})
 	}
+	wg.Wait()
 	close(stop)
 	s.Require().NoError(<-done)
-	s.Zero(failed, "opens that failed, of %d", opens)
-	s.Zero(mixed, "reads that returned no single version, of %d", opens)
+	s.Zero(failed.Load(), "opens that failed, of %d", opens)
+	s.Zero(older.Load(), "reads that went back to an older version")
+	s.Zero(mixed.Load(), "reads that returned no single version, of %d", opens)
+}
+
+// TestOpenFileKeepsItsIdentity: once another client deleted or replaced a file,
+// what is done through a descriptor that is still open concerns that file.
+func (s *ReplacedFileSuite) TestOpenFileKeepsItsIdentity() {
+	for _, replaced := range []bool{false, true} {
+		name := "own-" + strconv.FormatBool(replaced)
+		src := filepath.Join(s.volume.GetSrcPath(), name)
+		s.Require().NoError(os.WriteFile(src, []byte("mine"), 0o644))
+		f, err := os.OpenFile(filepath.Join(s.volume.GetMountPath(), name), os.O_RDWR, 0)
+		s.Require().NoError(err)
+		if replaced {
+			s.Require().NoError(os.WriteFile(src+".tmp", []byte("another file"), 0o644))
+			s.Require().NoError(os.Rename(src+".tmp", src))
+		} else {
+			s.Require().NoError(os.Remove(src))
+		}
+		time.Sleep(1500 * time.Millisecond) // the kernel's own copy of the attributes expires
+		s.Require().NoError(f.Chmod(0o600))
+		fi, err := f.Stat()
+		s.Require().NoError(err)
+		s.Equal(int64(4), fi.Size())
+		if replaced {
+			fi, err = os.Stat(src)
+			s.Require().NoError(err)
+			s.Equal(os.FileMode(0o644), fi.Mode().Perm(), "the new file's mode was changed")
+		}
+		s.NoError(f.Close())
+	}
 }
 
 func TestReplacedFileSuite(t *testing.T) { suite.Run(t, new(ReplacedFileSuite)) }

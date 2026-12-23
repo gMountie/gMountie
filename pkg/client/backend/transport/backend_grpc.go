@@ -33,11 +33,6 @@ type readResult struct {
 	status  proto.FsError
 }
 
-// writeFrameSizeBytes bounds a single WriteFrame's data slice. Hardcoded
-// here for now; Task 7 of the Phase 3 plan negotiates this value with the
-// server. 1 MiB matches the server's default FrameSizeBytes.
-const writeFrameSizeBytes = 1 << 20
-
 // BackendClient implements FileSystemBackend against the gRPC layer.
 // Per-fd state lives on grpcFileHandle, returned by Open/Create and
 // passed back into Read/Write/Flush/Fsync/Release.
@@ -66,10 +61,12 @@ type BackendClient struct {
 	// Set via WithWriteDrain.
 	writeDrain WriteDrain
 
-	// writers indexes open coalescing handles by path so a Read/SetAttr can
-	// drain other fds' acked-but-buffered writes first (drainPathWriters).
+	// writers indexes the open handles that buffer something by path: a
+	// Read/SetAttr drains other fds' acked-but-buffered writes first
+	// (drainPathWriters), and a change drops what others have read ahead.
 	writersMu sync.Mutex
 	writers   map[string]map[*walHandle]struct{}
+	releases  releaseLog
 	// open tracks every open handle's path so Rename/Unlink move or detach it.
 	open backend.OpenPaths
 }

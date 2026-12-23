@@ -3,9 +3,11 @@ package transport
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
+	"go.gmountie.dev/gmountie/pkg/proto"
 )
 
 const (
@@ -98,6 +100,63 @@ type sharedOutageKey struct{}
 // the retry window with the ops before it, like an interactive op.
 func withSharedOutage(ctx context.Context) context.Context {
 	return context.WithValue(ctx, sharedOutageKey{}, true)
+}
+
+type startedKey struct{}
+
+// withStart makes the retry window of the ops under ctx count from t: the caller
+// has been waiting since then.
+func withStart(ctx context.Context, t time.Time) context.Context {
+	return context.WithValue(ctx, startedKey{}, t)
+}
+
+type interruptibleKey struct{}
+
+// withInterruptible marks a write that a quit signal may end, like an
+// interactive op.
+func withInterruptible(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interruptibleKey{}, true)
+}
+
+type detachedKey struct{}
+
+// detached is ctx for work that goes on when the caller is gone: it keeps the
+// caller's identity but no signal or exit ends it.
+func detached(ctx context.Context) context.Context {
+	return context.WithValue(context.WithoutCancel(ctx), detachedKey{}, true)
+}
+
+// callerGone reports whether nobody waits for an op any more: its process got a
+// quit signal, or is already exiting. (The kernel closes the files of an exiting
+// process and waits for that, without a signal that could interrupt it.)
+func callerGone(ctx context.Context) bool {
+	if ctx.Value(detachedKey{}) != nil {
+		return false
+	}
+	return ctx.Err() != nil && callerWantsOut(ctx) || callerExiting(ctx)
+}
+
+// whileWanted returns fn's status, or EINTR once fn has taken interruptAfter and
+// the caller is gone. fn then runs on by itself, so it must not use the caller's
+// buffers; wanted tells it whether anyone will still hear what it returns.
+func whileWanted(ctx context.Context, fn func(wanted func() bool) proto.FsError) proto.FsError {
+	done := make(chan proto.FsError, 1)
+	var gone atomic.Bool
+	go func() { done <- fn(func() bool { return !gone.Load() }) }()
+	wait := time.NewTimer(interruptAfter)
+	defer wait.Stop()
+	for {
+		select {
+		case st := <-done:
+			return st
+		case <-wait.C:
+			if callerGone(ctx) {
+				gone.Store(true)
+				return proto.FsError_FS_EINTR
+			}
+			wait.Reset(interruptPoll)
+		}
+	}
 }
 
 // outageClient is a gRPC client with the outage state its ops share.

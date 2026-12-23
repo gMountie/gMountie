@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
@@ -63,6 +64,18 @@ func (b *BackendClient) SetLk(ctx context.Context, fh backend.FileHandle, owner 
 	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
 		return st
 	}
+	// close() does not wait for the server, so a holder that gave its lock up by
+	// closing the file may still have it there. Then ask once more.
+	w := b.releases.watch(h.path.Get())
+	defer w.stop()
+	st := b.setLk(ctx, h, owner, lk, flags)
+	if st == proto.FsError_FS_EAGAIN && w.wait(ctx) {
+		st = b.setLk(ctx, h, owner, lk, flags)
+	}
+	return st
+}
+
+func (b *BackendClient) setLk(ctx context.Context, h *grpcFileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
 	res, err := retryOp(h.client, ctx, "SetLk", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.SetLkReply, error) {
 			if err := h.reclaimIfStale(ctx); err != nil {
@@ -82,6 +95,7 @@ func (b *BackendClient) SetLk(ctx context.Context, fh backend.FileHandle, owner 
 		log.Log.Error("error in call: SetLk", zap.String("path", h.path.Get()), zap.Error(err))
 		return fdOpStatus(err)
 	}
+	b.lockGranted(h, res.Status)
 	return res.Status
 }
 
@@ -104,6 +118,7 @@ func (b *BackendClient) SetLkw(ctx context.Context, fh backend.FileHandle, owner
 	for {
 		res, err := b.setLkwOnce(ctx, h, owner, lk, flags)
 		if err == nil {
+			b.lockGranted(h, res.Status)
 			return res.Status
 		}
 		switch {
@@ -146,4 +161,104 @@ func (b *BackendClient) setLkwOnce(ctx context.Context, h *grpcFileHandle, owner
 		Lk:        &proto.FileLock{Start: lk.Start, End: lk.End, Typ: fsconv.LockTypeToProto(lk.Typ), Pid: lk.Pid},
 		SessionId: snap.sessionID,
 	})
+}
+
+// lockGranted: whoever gets a lock sees what the holder before wrote, so nothing
+// read ahead of it may be used; and a handle that has held a lock is not reopened
+// behind the application's back (see reclaimIfStale).
+func (b *BackendClient) lockGranted(h *grpcFileHandle, st proto.FsError) {
+	if st == proto.FsError_FS_OK {
+		h.locked.Store(true)
+		b.resetReadahead(h)
+	}
+}
+
+// releaseLog tells a lock request about the closes of the same file that were
+// under way while it was refused.
+type releaseLog struct {
+	mu    sync.Mutex
+	paths map[string]*pathReleases
+}
+
+type pathReleases struct {
+	users    int           // releases under way and watchers
+	inflight int           // releases under way
+	finished uint64        // releases done
+	idle     chan struct{} // closed when inflight drops to 0; nil without one
+}
+
+func (l *releaseLog) enter(path string) *pathReleases {
+	if l.paths == nil {
+		l.paths = make(map[string]*pathReleases)
+	}
+	p := l.paths[path]
+	if p == nil {
+		p = &pathReleases{}
+		l.paths[path] = p
+	}
+	p.users++
+	return p
+}
+
+func (l *releaseLog) leave(path string, p *pathReleases) {
+	if p.users--; p.users == 0 {
+		delete(l.paths, path)
+	}
+}
+
+// begin records a release; the func it returns ends it.
+func (l *releaseLog) begin(path string) func() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p := l.enter(path)
+	if p.inflight++; p.inflight == 1 {
+		p.idle = make(chan struct{})
+	}
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		p.finished++
+		if p.inflight--; p.inflight == 0 {
+			close(p.idle)
+			p.idle = nil
+		}
+		l.leave(path, p)
+	}
+}
+
+type releaseWatch struct {
+	log    *releaseLog
+	path   string
+	p      *pathReleases
+	before uint64
+}
+
+func (l *releaseLog) watch(path string) *releaseWatch {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p := l.enter(path)
+	return &releaseWatch{log: l, path: path, p: p, before: p.finished}
+}
+
+func (w *releaseWatch) stop() {
+	w.log.mu.Lock()
+	defer w.log.mu.Unlock()
+	w.log.leave(w.path, w.p)
+}
+
+// wait reports whether the file was released since watch, after waiting for the
+// releases that are still under way.
+func (w *releaseWatch) wait(ctx context.Context) bool {
+	w.log.mu.Lock()
+	idle, finished := w.p.idle, w.p.finished
+	w.log.mu.Unlock()
+	if idle == nil {
+		return finished != w.before
+	}
+	select {
+	case <-idle:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }

@@ -7,7 +7,7 @@ package api
 // concurrency is deferred to Phase 8 (VFS).
 //
 // Writer variant: we use on-disk seed + concurrent gRPC reads rather than driving
-// raw streaming-Write RPCs (Create/WriteFrame/Flush/Release). That variant would
+// raw Write RPCs (Create/Write/Flush/Release). That variant would
 // also exercise concurrent write paths, but the goal here is server-side volume
 // lookup + identity binding + FS reads under concurrency, which on-disk seed
 // fully covers. The session_test confirms the file-handle lifecycle; the write

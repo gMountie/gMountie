@@ -164,7 +164,7 @@ func (s *ResilienceSuite) TestResumesWithinGrace() {
 // TestFdOpFailsCleanlyPastGrace: after the session is reaped (drop > grace) the
 // client Creates a new session; an fd-op on an fd opened before the drop must
 // fail cleanly (a bounded error, not a hang) because that fd is dead on the new
-// session.
+// session. One that only reads goes on, as its file is still the same.
 func (s *ResilienceSuite) TestFdOpFailsCleanlyPastGrace() {
 	srcDir := s.T().TempDir()
 	// Seed a file so Open + Read have something to target.
@@ -183,8 +183,10 @@ func (s *ResilienceSuite) TestFdOpFailsCleanlyPastGrace() {
 	backend := transport.NewBackendClient(appCtx.GetClient(), "vol")
 
 	// Open an fd on the pre-drop session.
-	fh, st := backend.Open(context.Background(), "/data.bin", uint32(os.O_RDONLY))
+	fh, st := backend.Open(context.Background(), "/data.bin", uint32(os.O_RDWR))
 	s.Require().Equal(proto.FsError_FS_OK, st, "Open before the drop must succeed")
+	reader, st := backend.Open(context.Background(), "/data.bin", uint32(os.O_RDONLY))
+	s.Require().Equal(proto.FsError_FS_OK, st)
 
 	// Drop long enough to reap the session → client Creates a fresh one.
 	oldID, newID := s.severUntilSessionChanges(appCtx)
@@ -210,6 +212,10 @@ func (s *ResilienceSuite) TestFdOpFailsCleanlyPastGrace() {
 	case <-time.After(20 * time.Second):
 		s.FailNow("fd-op on a reaped session hung instead of failing cleanly")
 	}
+	dest := make([]byte, 32)
+	n, st := backend.Read(context.Background(), reader, 0, dest)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal("hello-resilience", string(dest[:n]))
 }
 
 // TestWriteFailsCleanlyOnReap is issue #117's write-side defect: a write left

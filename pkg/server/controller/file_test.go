@@ -287,6 +287,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushWritesThenFlushesAndReturnsAtt
 	// Test.
 	reply, err := s.server.WriteAndFlush(ctx, &proto.WriteAndFlushRequest{
 		Volume: "testVolume", Fd: fd, Offset: 0, Data: []byte("hello"), SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 
 	// Verify.
@@ -313,6 +314,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmptyDataIsPureFlush() {
 	// Test.
 	reply, err := s.server.WriteAndFlush(ctx, &proto.WriteAndFlushRequest{
 		Volume: "testVolume", Fd: fd, SessionId: s.sessionID, // no Data
+		RequestId: "req-1",
 	})
 
 	// Verify.
@@ -338,6 +340,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushWriteErrorSkipsFlush() {
 	// Test.
 	reply, err := s.server.WriteAndFlush(ctx, &proto.WriteAndFlushRequest{
 		Volume: "testVolume", Fd: fd, Offset: 0, Data: []byte("data"), SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 
 	// Verify: write error is surfaced; flush was NOT called.
@@ -368,6 +371,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushEmitsMutationEventOnSuccess() 
 	// Test.
 	reply, err := s.server.WriteAndFlush(ctx, &proto.WriteAndFlushRequest{
 		Volume: "testVolume", Fd: fd, Offset: 0, Data: []byte("hi"), SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 	s.Require().NoError(err)
 	s.Assert().Equal(proto.FsError_FS_OK, reply.Status)
@@ -402,6 +406,7 @@ func (s *RpcFileServerTestSuite) TestWriteAfterRenameEmitsForNewPath() {
 
 	reply, err := s.server.WriteAndFlush(testAuthedCtx("test-user"), &proto.WriteAndFlushRequest{
 		Volume: "testVolume", Fd: fd, Data: []byte("hi"), SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 	s.Require().NoError(err)
 	s.Equal(proto.FsError_FS_OK, reply.Status)
@@ -445,32 +450,16 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlush_ReplaySameRequestIDExecutesOn
 	mockFs.AssertExpectations(s.T())
 }
 
-// TestWriteAndFlush_EmptyRequestIDExecutesEachCall pins the bypass guard:
-// pure-flush WriteAndFlush calls carry NO request_id, and two such calls must
-// BOTH execute. Without the empty-id bypass, "" would be one shared cache key
-// and the second flush would be silently swallowed by the first one's reply.
-func (s *RpcFileServerTestSuite) TestWriteAndFlush_EmptyRequestIDExecutesEachCall() {
-	mockFs := new(vfsmock.MockFileSystem)
-	mockFile := new(vfsmock.MockFile)
-	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil)
-	sess, _ := s.sessionMgr.Get(s.sessionID)
-	fd := sess.RegisterFile("testVolume", "/waf-noid.txt", mockFile)
-
-	mockFile.EXPECT().Flush().Return(fuse.OK).Times(2)
-	mockFs.EXPECT().GetAttr(mock.Anything, "/waf-noid.txt", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Times(2)
-	mockFile.EXPECT().Release().Return().Maybe()
-
-	req := &proto.WriteAndFlushRequest{
-		Volume: "testVolume", Fd: fd, SessionId: s.sessionID, // no Data, no RequestId
-	}
-	r1, err := s.server.WriteAndFlush(testAuthedCtx("test-user"), req)
-	s.Require().NoError(err)
-	s.Equal(proto.FsError_FS_OK, r1.Status)
-	r2, err := s.server.WriteAndFlush(testAuthedCtx("test-user"), req)
-	s.Require().NoError(err)
-	s.Equal(proto.FsError_FS_OK, r2.Status)
-	mockFile.AssertExpectations(s.T()) // Flush .Times(2): both calls really executed
-	mockFs.AssertExpectations(s.T())
+// TestRequestIDIsRequired: without one a retry could not be told from a new call.
+func (s *RpcFileServerTestSuite) TestRequestIDIsRequired() {
+	_, err := s.server.WriteAndFlush(testAuthedCtx("test-user"), &proto.WriteAndFlushRequest{
+		Volume: "testVolume", Fd: 1, SessionId: s.sessionID,
+	})
+	s.Equal(codes.InvalidArgument, status.Code(err))
+	_, err = s.server.CopyFileRange(testAuthedCtx("test-user"), &proto.CopyFileRangeRequest{
+		Volume: "testVolume", FdIn: 1, FdOut: 2, Length: 2, SessionId: s.sessionID,
+	})
+	s.Equal(codes.InvalidArgument, status.Code(err))
 }
 
 // TestWriteAndFlush_ReplayAfterFdReleaseReturnsCachedReply documents the
@@ -545,37 +534,6 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_ReplaySameRequestIDExecutesOn
 	s.Equal(r1.Status, r2.Status)
 	s.Equal(r1.BytesCopied, r2.BytesCopied, "replay must return the cached bytes_copied")
 	src.AssertExpectations(s.T()) // Read .Once(): the copy ran exactly once
-	dst.AssertExpectations(s.T())
-}
-
-// TestCopyFileRange_EmptyRequestIDExecutesEachCall: id-less copies (what
-// current clients send) must not dedup against each other.
-func (s *RpcFileServerTestSuite) TestCopyFileRange_EmptyRequestIDExecutesEachCall() {
-	s.fsService.On("GetVolumeFileSystem", mock.Anything).Return(nil, status.Error(codes.NotFound, "no fs")).Maybe()
-	src := new(vfsmock.MockFile)
-	dst := new(vfsmock.MockFile)
-	sess, _ := s.sessionMgr.Get(s.sessionID)
-	srcFd := sess.RegisterFile("testVolume", "/cfr-src2", src)
-	dstFd := sess.RegisterFile("testVolume", "/cfr-dst2", dst)
-
-	src.EXPECT().GetAttr(mock.Anything).Return(fuse.OK).Times(2)
-	dst.EXPECT().GetAttr(mock.Anything).Return(fuse.OK).Times(2)
-	src.EXPECT().Read(mock.Anything, int64(0)).Return(fuse.ReadResultData([]byte("ab")), fuse.OK).Times(2)
-	dst.EXPECT().Write([]byte("ab"), int64(0)).Return(uint32(2), fuse.OK).Times(2)
-	src.EXPECT().Release().Return().Maybe()
-	dst.EXPECT().Release().Return().Maybe()
-
-	req := &proto.CopyFileRangeRequest{
-		Volume: "testVolume", FdIn: srcFd, FdOut: dstFd, Length: 2,
-		SessionId: s.sessionID, // no RequestId
-	}
-	for i := 0; i < 2; i++ {
-		reply, err := s.server.CopyFileRange(testAuthedCtx("test-user"), req)
-		s.Require().NoError(err)
-		s.Equal(proto.FsError_FS_OK, reply.Status)
-		s.Equal(uint64(2), reply.BytesCopied)
-	}
-	src.AssertExpectations(s.T()) // Read .Times(2): both copies really executed
 	dst.AssertExpectations(s.T())
 }
 
@@ -656,6 +614,7 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_Happy() {
 	reply, err := s.server.CopyFileRange(testAuthedCtx("test-user"), &proto.CopyFileRangeRequest{
 		Volume: "testVolume", FdIn: srcFd, OffIn: 2, FdOut: dstFd, OffOut: 5,
 		Length: 3, SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 	s.Require().NoError(err)
 	s.Equal(proto.FsError_FS_OK, reply.Status)
@@ -687,6 +646,7 @@ func (s *RpcFileServerTestSuite) TestWriteAndFlushCrossVolumeFdRejected() {
 
 	reply, err := s.server.WriteAndFlush(testAuthedCtx("test-user"), &proto.WriteAndFlushRequest{
 		Volume: "otherVolume", Fd: fd, Data: []byte("x"), SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 	s.Require().NoError(err)
 	s.Assert().Equal(proto.FsError_FS_EBADF, reply.Status, "cross-volume fd use must look like an unknown fd")
@@ -725,6 +685,7 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_BadFd() {
 	srcFd := s.registerRawFile("src2", []byte("data"))
 	reply, err := s.server.CopyFileRange(testAuthedCtx("test-user"), &proto.CopyFileRangeRequest{
 		Volume: "testVolume", FdIn: srcFd, FdOut: 9999, Length: 4, SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 	s.Require().NoError(err)
 	s.Equal(proto.FsError_FS_EBADF, reply.Status)
@@ -735,6 +696,7 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_NonzeroFlags_EINVAL() {
 	dstFd := s.registerRawFile("dst3", []byte("XXXX")) // distinct fd: without the gate this copy would SUCCEED
 	reply, err := s.server.CopyFileRange(testAuthedCtx("test-user"), &proto.CopyFileRangeRequest{
 		Volume: "testVolume", FdIn: srcFd, FdOut: dstFd, Length: 1, Flags: 1, SessionId: s.sessionID,
+		RequestId: "req-1",
 	})
 	s.Require().NoError(err)
 	s.Equal(proto.FsError_FS_EINVAL, reply.Status)
