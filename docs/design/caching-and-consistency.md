@@ -105,6 +105,9 @@ records none. Inode number and generation together are the `backend.FileID`:
   meanwhile, the open succeeds without the page cache (`FOPEN_DIRECT_IO`), and
   `fstat` asks the open handle and not the path. Otherwise the new content would
   be cut at the old file's size.
+  Other kernels do not retry, so there the check is off.
+- *Reconnect:* a handle is reopened by path; if that finds another file, the
+  handle becomes stale instead of moving to it.
 
 ### 2.2 Directory cache
 
