@@ -14,7 +14,7 @@ By participating, please be respectful and constructive: assume good faith, keep
 
 ## Project layout
 
-gMountie is a FUSE + gRPC network filesystem. A `gmountie serve` process exposes directories as **volumes**; a `gmountie mount` client mounts one over FUSE and proxies syscalls to the server over gRPC. The module path is `go.gmountie.dev/gmountie`, so internal imports look like `go.gmountie.dev/gmountie/pkg/...`.
+gMountie is a FUSE + gRPC network filesystem. A `gmountie serve` process exposes directories as **volumes**; a `gmountie mount` client mounts one over FUSE and proxies syscalls to the server over gRPC. The module path is `go.gmountie.dev/gmountie`, so internal imports look like `go.gmountie.dev/gmountie/pkg/...`. The `pkg/` packages can be imported from other programs, but their API may change in any release while gMountie is alpha.
 
 Start with **[docs/design/architecture.md](docs/design/architecture.md)** for the layered server (`controller → service → io`), the client FUSE backend, and the wire protocol.
 
@@ -26,10 +26,10 @@ You'll need **Go 1.27** or newer and [**Task**](https://taskfile.dev) (`go-task`
 
 ```bash
 git clone https://github.com/gMountie/gMountie && cd gMountie
-task setup          # installs git hooks and dev tooling (pinned protoc + plugins, mockery, linters)
+task setup          # git hooks, pinned protoc and plugins, goreleaser, and system packages (Debian/Ubuntu)
 ```
 
-Some tasks need extra tools: `protoc` for regenerating gRPC stubs, and `fuse3` (`/dev/fuse`) to run the FUSE end-to-end tests. `task setup:tools` / `task setup:system` help bootstrap these.
+On other systems `task setup` names the packages to install yourself. The end-to-end tests need FUSE 3 (`/dev/fuse`).
 
 ## Build, test, lint
 
@@ -47,7 +47,7 @@ Run a single test directly:
 go test -v -run TestName ./pkg/server/service/...
 ```
 
-End-to-end tests in `test/e2e/` spin up a real server + FUSE mount in-process; the `fs/` suite includes `fio`-based benchmarks and needs `fio` installed.
+End-to-end tests in `test/e2e/` spin up a real server + FUSE mount in-process; the `fs/` suite includes `fio`-based benchmarks and needs `fio` installed. Tests whose tools are missing are skipped. One test mounts a small tmpfs with `sudo` when that works without a password, and is skipped otherwise.
 
 ### Generated code — don't hand-edit
 

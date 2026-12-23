@@ -33,16 +33,16 @@ glued on top.
 |  FUSE mount  <----+|                  |+----> loopback  |
 |  (/mnt/photos)    ||                  ||      FS under  |
 |                   ||                  ||      volume    |
-|  io.LocalFileSystem|                  ||      path      |
+|  go-fuse adapter   |                  ||      path      |
 |  translates FUSE   |                  ||                |
 |  ops <-> gRPC      |                  ||  controller    |
 +--------------------+                  +-----------------+
 ```
 
-- **Client** runs `gMountie mount <volume> <mountpoint>`, opens a FUSE
+- **Client** runs `gmountie mount <server>/<volume> <mountpoint>`, opens a FUSE
   mount via [go-fuse](https://github.com/hanwen/go-fuse), and translates
   every FUSE op into a gRPC call.
-- **Server** runs `gMountie serve`, exposes a configured list of named
+- **Server** runs `gmountie serve`, exposes a configured list of named
   volumes, and answers gRPC calls by routing them to a loopback
   filesystem rooted at the volume's local path.
 - **Wire** is gRPC over HTTP/2, TLS-terminated. A custom Snappy codec is

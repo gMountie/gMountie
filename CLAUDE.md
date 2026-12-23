@@ -37,7 +37,7 @@ Layered as `controller → service → io`:
 - `io/` — `ConfinedLoopbackFileSystem` (loopback FS confined via `openat2(RESOLVE_BENEATH)`) plus the identity-bound FS wrappers in `bound_fs.go`, which assume the resolved principal's credentials per OS thread (`setfsuid`/`setfsgid`/`setgroups`) so the kernel enforces permissions; `eventbus.go` fans out mutation events to Subscribe streams.
 - `delegation/` + `watermark/` — server side of the experimental write caching (grant table, recall arbitration, per-`wal_epoch` dedup watermark + gen fence in bbolt). See `docs/design/delegation-recall.md`.
 - `grpc/` — server bootstrap, auth interceptors, Prometheus metrics, TLS (with leaf live-reload via `pkg/server/tls.Reloader`). `ops/` — the ops HTTP server (`/healthz`, `/readyz`, `/metrics`, `/ops/acl/reload`, loopback by default). `principal/` — authenticated-principal context plumbing.
-- Entry point: `pkg/server/Start(cfg)` builds `AppContext`, registers the gRPC controllers (`GetGrpcServices`), and starts serving. Embedders extend it without a fork via `server.New(cfg, ...AppContextOption)`.
+- Entry point: `server.Start(ctx, cfg, ...AppContextOption)` builds `AppContext`, registers the gRPC controllers (`GetGrpcServices`), and starts serving. Embedders extend it without a fork through the options.
 
 ### Client (`pkg/client/`)
 One mount model; the FUSE adapter delegates every op to a layered `backend.FileSystemBackend` stack composed in `mount/compose.go` (outermost → innermost):

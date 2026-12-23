@@ -270,7 +270,7 @@ func newOpsServer(cfg *config.Config, appCtx *AppContext, health ops.ServingChec
 // graceful shutdown bounded by shutdownDeadline; if that doesn't complete in
 // time it forces a stop. Returns the first non-nil error among serve errors
 // and shutdown errors.
-func Start(ctx context.Context, cfg *config.Config) error {
+func Start(ctx context.Context, cfg *config.Config, opts ...AppContextOption) error {
 	const shutdownDeadline = 30 * time.Second
 
 	if cfg.Log != nil {
@@ -293,7 +293,7 @@ func Start(ctx context.Context, cfg *config.Config) error {
 		log.Log.Warn(w)
 	}
 
-	appCtx, err := NewServerAppContext(cfg)
+	appCtx, err := NewServerAppContext(cfg, opts...)
 	if err != nil {
 		return errors.Wrap(err, "build app context")
 	}
@@ -435,37 +435,32 @@ func Start(ctx context.Context, cfg *config.Config) error {
 			close(stopped)
 		}()
 
-		select {
-		case <-stopped:
-			if err := appCtx.SessionManager.Stop(context.Background()); err != nil {
+		// closeAll releases everything the RPCs used, once they are done.
+		closeAll := func(ctx context.Context) {
+			if err := appCtx.SessionManager.Stop(ctx); err != nil {
 				log.Log.Warn("session manager stop returned error", zap.Error(err))
 			}
 			appCtx.Bus.Close()
-			if appCtx.Watermark == nil {
-				// delegation policy off: no watermark store was opened
-			} else if err := appCtx.Watermark.Close(); err != nil {
-				log.Log.Warn("watermark store close returned error", zap.Error(err))
+			if appCtx.Watermark != nil { // nil with the delegation policy off
+				if err := appCtx.Watermark.Close(); err != nil {
+					log.Log.Warn("watermark store close returned error", zap.Error(err))
+				}
 			}
 			stopHTTP("ops", opsServer)
 			stopHTTP("metrics", metricsServer)
+		}
+
+		select {
+		case <-stopped:
+			closeAll(context.Background())
 			log.Log.Info("server shut down gracefully")
 			return nil
 		case <-time.After(shutdownDeadline):
 			log.Log.Warn("graceful shutdown timed out; forcing stop")
 			s.Stop(false)
 			sessCtx, sessCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := appCtx.SessionManager.Stop(sessCtx); err != nil {
-				log.Log.Warn("session manager stop returned error", zap.Error(err))
-			}
-			sessCancel()
-			appCtx.Bus.Close()
-			if appCtx.Watermark == nil {
-				// delegation policy off: no watermark store was opened
-			} else if err := appCtx.Watermark.Close(); err != nil {
-				log.Log.Warn("watermark store close returned error", zap.Error(err))
-			}
-			stopHTTP("ops", opsServer)
-			stopHTTP("metrics", metricsServer)
+			defer sessCancel()
+			closeAll(sessCtx)
 			return errors.New("shutdown deadline exceeded")
 		}
 	}

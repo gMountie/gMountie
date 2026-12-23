@@ -40,11 +40,6 @@ const reclaimChunkSize = 256 * 1024 // 256 KiB
 //     whereas the reconnect suite asserts the id is UNCHANGED (Resume path).
 //   - the write test proves the reopen did NOT re-apply O_TRUNC: bytes written
 //     and fsync'd before the restart survive (the sanitizeReopenFlags guard).
-//
-// Env gate: like the reconnect suite, this holds an fd open across a server
-// disruption, so it runs only on the dedicated kubevirt VM (GMOUNTIE_E2E_VM=1).
-// CI runners DO have /dev/fuse, so a "mount fails => skip" guard is not enough:
-// a stranded in-flight FUSE request could hang teardown until the job timeout.
 type ReclaimAcrossRestartSuite struct {
 	suite.Suite
 	ctx      *utils.AppTestingContext
@@ -70,10 +65,6 @@ func (s *ReclaimAcrossRestartSuite) countingReadInterceptor() grpc.StreamServerI
 }
 
 func (s *ReclaimAcrossRestartSuite) SetupSuite() {
-	// VM-only gate (MUST be the first statement, before any server/mount setup).
-	if os.Getenv("GMOUNTIE_E2E_VM") != "1" {
-		s.T().Skip("GMOUNTIE_E2E_VM not set to 1; skipping VM-only reclaim suite")
-	}
 	// A real TCP transport is required so StartServer can rebind the same
 	// address after the restart (bufconn cannot rebind). No proxy is needed:
 	// we restart the server process rather than sever a connection. The

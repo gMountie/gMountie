@@ -447,6 +447,15 @@ func WithRetryWindow(d time.Duration) TestOptions {
 	}
 }
 
+// WithRPCTimeouts bounds a single attempt of a metadata and of a data RPC.
+// Keep them below the retry window, as in production: the steps of one read
+// share the window only then.
+func WithRPCTimeouts(meta, io time.Duration) TestOptions {
+	return func(c *AppTestingContext) {
+		c.clientOptions = append(c.clientOptions, grpcClient.WithTimeouts(meta, io))
+	}
+}
+
 // WithConnections sets the number of gRPC connections in the client pool.
 // The default harness client has a single connection; pass n>1 to exercise
 // the connection pool (e.g. n=4 to match the production default).

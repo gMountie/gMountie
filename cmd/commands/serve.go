@@ -78,7 +78,7 @@ func defaultVolumeDir() string {
 }
 
 // For testing purposes
-var serverStart = server.Start
+var serverStart = func(ctx context.Context, cfg *serverConfig.Config) error { return server.Start(ctx, cfg) }
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",

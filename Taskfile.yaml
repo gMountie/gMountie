@@ -15,11 +15,11 @@ vars:
 
 tasks:
   setup:
-    desc: Install all system packages and Go tools required to build, test, and develop gMountie (Linux/apt only).
+    desc: Install the git hooks, the Go tools and (on Debian/Ubuntu) the system packages needed to develop gMountie.
     cmds:
-      - task: setup:system
-      - task: setup:tools
       - task: setup:hooks
+      - task: setup:tools
+      - task: setup:system
 
   setup:hooks:
     desc: Point git at the tracked .githooks/ dir so the pre-push lint hook runs on every push.
@@ -31,30 +31,28 @@ tasks:
       - echo "git hooks installed (core.hooksPath -> .githooks). pre-push now runs 'task lint'."
 
   setup:system:
-    desc: Install system packages via apt (protoc, FUSE, fio for e2e benches).
-    preconditions:
-      - sh: '[ "$(uname -s)" = "Linux" ]'
-        msg: "setup:system only supports Linux. Install the equivalents manually on other OSes."
-      - sh: command -v apt-get >/dev/null
-        msg: "setup:system requires apt-get. Install the equivalent packages manually with your package manager."
+    desc: Install system packages via apt (FUSE, plus fio and sqlite3 for the e2e tests). Elsewhere it only names them.
     cmds:
-      - sudo apt-get update
       # `nodejs` ships npm bundled on recent Ubuntu; do NOT also request the separate `npm` package — it conflicts.
       - |
+        if ! command -v apt-get >/dev/null; then
+          echo "No apt-get here. Install these with your package manager: FUSE 3, fio, sqlite3, Node.js (docs site), iproute2 (slow-loopback scripts)."
+          exit 0
+        fi
+        sudo apt-get update
         sudo apt-get install -y \
           build-essential \
-          pkg-config \
           fuse3 \
-          libfuse3-dev \
           nodejs \
           fio \
+          sqlite3 \
           iproute2
 
   setup:tools:
     desc: Install Go-based developer tools into $GOBIN / $GOPATH/bin. protoc plugins are pinned via the `tool` directive in go.mod.
     preconditions:
       - sh: command -v go >/dev/null
-        msg: "Go is not installed or not on PATH. Install Go 1.26+ first: https://go.dev/dl/"
+        msg: "Go is not installed or not on PATH. Install Go 1.27 or newer first: https://go.dev/dl/"
     cmds:
       - task: setup:protoc
       # Installs every entry in go.mod's `tool (...)` block (protoc-gen-go, protoc-gen-go-grpc) at its pinned version.
@@ -86,7 +84,13 @@ tasks:
     deps: [setup:protoc]
     cmds:
       - |
-        {{.PROTOC_DIR}}/bin/protoc --go_out=. --go-grpc_out=. api/proto/*.proto
+        set -eu
+        # The plugins pinned in go.mod's tool block, whatever is on PATH.
+        gen_go=$(go tool -n protoc-gen-go)
+        gen_grpc=$(go tool -n protoc-gen-go-grpc)
+        {{.PROTOC_DIR}}/bin/protoc \
+          --plugin=protoc-gen-go="$gen_go" --plugin=protoc-gen-go-grpc="$gen_grpc" \
+          --go_out=. --go-grpc_out=. api/proto/*.proto
 
   gen:mocks:
     cmds:

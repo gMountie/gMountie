@@ -37,15 +37,15 @@ const config = {
   organizationName: 'gMountie',
   projectName: 'gMountie',
 
-  onBrokenLinks: 'warn',
-  onBrokenAnchors: 'warn',
+  onBrokenLinks: 'throw',
+  onBrokenAnchors: 'throw',
 
   // Parse `.md` as CommonMark (portable, GitHub-renderable); `.mdx` opts into MDX.
   markdown: {
     format: 'detect',
     mermaid: true,
     hooks: {
-      onBrokenMarkdownLinks: 'warn',
+      onBrokenMarkdownLinks: 'throw',
     },
   },
 

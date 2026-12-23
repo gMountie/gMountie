@@ -171,16 +171,13 @@ func (s *IdentityExecutorSuite) TestRejectsNonPositiveWorkers() {
 
 // IdentityExecutorVMSuite proves against the real kernel that worker threads
 // carry the executor identity while the caller's thread stays untouched.
-// Destructive-ish (needs root, switches thread creds), so it is VM-gated per
-// repo convention.
+// Destructive-ish (needs root, switches thread creds), so it only runs as
+// root (CI job test-root).
 type IdentityExecutorVMSuite struct{ suite.Suite }
 
 func TestIdentityExecutorVMSuite(t *testing.T) { suite.Run(t, new(IdentityExecutorVMSuite)) }
 
 func (s *IdentityExecutorVMSuite) SetupSuite() {
-	if os.Getenv("GMOUNTIE_E2E_VM") == "" {
-		s.T().Skip("set GMOUNTIE_E2E_VM=1 to run real credential-switch tests (root, VM only)")
-	}
 	if os.Geteuid() != 0 {
 		s.T().Skip("requires root to switch fs credentials")
 	}

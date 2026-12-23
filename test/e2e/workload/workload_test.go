@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
+	clientconfig "go.gmountie.dev/gmountie/pkg/client/config"
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/test/e2e/utils"
 
@@ -204,7 +205,14 @@ type env struct {
 // lazily) so the measurement sees write caching in its steady state.
 func (s *WorkloadSuite) newEnv(wal bool) *env {
 	rpc := &counter{}
+	// No time-based expiry: which entries outlive a TTL depends on the speed
+	// of the runner, and the RPC count is compared between runs.
+	cache, err := clientconfig.NewCacheConfig(nil)
+	s.Require().NoError(err)
+	cache.Path = s.T().TempDir()
+	cache.AttrTTL, cache.DirTTL, cache.NegativeTTL = 0, 0, 0
 	opts := []utils.TestOptions{
+		utils.WithCache(*cache),
 		utils.WithBasicAuth("test", "test"),
 		utils.WithRandomTestVolume(false),
 		utils.WithClientUnaryInterceptors(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, o ...grpc.CallOption) error {

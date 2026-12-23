@@ -432,7 +432,7 @@ Three durable concepts:
 
 **`WatermarkStore` interface + bbolt default (`pkg/server/watermark/`):** stores
 `{watermark, revoked_gens}` per `(identity, volume)`. The interface is injected
-via the `server.New(cfg, ...Option)` extensibility seam (`WithWatermarkStore`).
+as an option of `server.Start` (`WithWatermarkStore`).
 The default impl is embedded bbolt (self-contained OSS binary; file on the
 server's local disk or a persistent volume; restart-safe). An embedding
 application can inject a centralized (e.g. Postgres) impl through the same

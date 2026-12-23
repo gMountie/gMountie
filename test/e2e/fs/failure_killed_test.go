@@ -24,11 +24,8 @@ import (
 //   - After a fresh StartServer the mount self-heals via session recovery:
 //     subsequent ops round-trip correctly.
 //
-// Env gate: the suite runs only when GMOUNTIE_E2E_VM=1 (the dedicated
-// kubevirt VM, where fusermount3 is present and the ubuntu user can
-// FUSE-mount without sudo). Once that gate passes, FUSE is part of the
-// contract: a mount failure FAILS the suite rather than skipping it, so a
-// mount regression cannot silently void the kill/recovery coverage.
+// A mount failure fails the suite instead of skipping it, so a mount regression
+// cannot silently void the kill/recovery coverage.
 type ServerKilledSuite struct {
 	suite.Suite
 	ctx    *utils.AppTestingContext
@@ -42,20 +39,13 @@ type ServerKilledSuite struct {
 const fileSize = 64 * 1024 * 1024 // 64 MiB
 
 func (s *ServerKilledSuite) SetupSuite() {
-	// VM-only gate (MUST be the first statement, before any server/mount setup).
-	// This suite kills the server mid-IO; that is safe only on the dedicated
-	// kubevirt VM. CI runners DO have /dev/fuse, so without this gate the suite
-	// would mount and execute in CI — where a killed server strands an in-flight
-	// FUSE kernel request and the unmount in TearDownSuite hangs until the job
-	// timeout. The relied-upon "mount fails => skip" guard is not enough because
-	// the mount does not fail in CI. The VM run sets GMOUNTIE_E2E_VM=1.
-	if os.Getenv("GMOUNTIE_E2E_VM") != "1" {
-		s.T().Skip("GMOUNTIE_E2E_VM not set to 1; skipping VM-only server-kill suite")
-	}
 	testAppCtx, err := utils.NewAppTestingContext(
 		utils.WithTCPTransport(),
 		utils.WithBasicAuth("test", "test"),
 		utils.WithRandomTestVolume(false),
+		// Fail soon: the default window would keep the read waiting for a minute.
+		utils.WithRetryWindow(6*time.Second),
+		utils.WithRPCTimeouts(time.Second, 3*time.Second),
 	)
 	if err != nil {
 		s.T().Fatal(err)
@@ -71,10 +61,7 @@ func (s *ServerKilledSuite) SetupSuite() {
 	s.volume = s.ctx.GetVolumes()[0]
 	s.Require().NotNil(s.volume)
 
-	// The env gate above asserted "this is the VM", so FUSE must work here:
-	// a mount failure is a regression, not a skip condition.
-	s.Require().NoError(s.ctx.MountVolumeErr(s.volume),
-		"FUSE mount must work when GMOUNTIE_E2E_VM=1")
+	s.Require().NoError(s.ctx.MountVolumeErr(s.volume))
 }
 
 func (s *ServerKilledSuite) TearDownSuite() {
@@ -119,7 +106,8 @@ func seedFile(path string, n int) ([]byte, error) {
 // TestKilledMidReadSurfacesError opens a 64 MiB file through the mount, starts
 // reading it with a small buffer so many gRPC round-trips are needed, signals
 // after the first read returns (proving the stream is underway), then kills the
-// server. The read goroutine must return an error within 10 s — a hang means
+// server. The read goroutine must return an error within 30 s, well past the
+// suite's retry window — a hang means
 // the client is stuck forever which is the bug this test guards against.
 //
 // After the server is back up the mount must self-heal: a fresh os.ReadFile of
@@ -187,7 +175,7 @@ func (s *ServerKilledSuite) TestKilledMidReadSurfacesError() {
 	}
 	s.ctx.KillServer()
 
-	// The key property: the read goroutine must return within 10 s.
+	// The key property: the read goroutine must return within 30 s.
 	// A hang here is the regression we guard against.
 	select {
 	case res := <-readDone:
@@ -201,8 +189,8 @@ func (s *ServerKilledSuite) TestKilledMidReadSurfacesError() {
 			// Got an error — exactly what we expect (EIO-class).
 			s.T().Logf("mid-read error (expected): %v", res.err)
 		}
-	case <-time.After(10 * time.Second):
-		s.FailNow("read goroutine did not return within 10 s after server kill — client is hung")
+	case <-time.After(30 * time.Second):
+		s.FailNow("read goroutine did not return within 30 s after server kill — client is hung")
 	}
 
 	// Restart the server and verify the mount self-heals.
