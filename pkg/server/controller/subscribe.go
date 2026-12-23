@@ -16,12 +16,12 @@ import (
 // One stream per (client connection, volume); the controller subscribes
 // to the local EventBus, filters each event by the principal's per-path
 // access, and forwards survivors to the stream until ctx cancels or send
-// fails. The per-path filter closes the spec §11 metadata-leak gap: a
+// fails. The per-path filter matters: a
 // subscriber must not learn the existence of paths it cannot stat.
 func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.RpcFs_SubscribeServer) error {
 	// Bind the principal ONCE for the lifetime of the stream. The handler
 	// is a long-lived goroutine without per-op ctx; identity-refresh-on-
-	// resume is deferred (spec §11). BindIdentity also validates the volume.
+	// resume is deferred. BindIdentity also validates the volume.
 	ctx := stream.Context()
 	sess, closed, err := openStream(ctx, r.sessions, sessionIDFromContext(ctx))
 	if err != nil {

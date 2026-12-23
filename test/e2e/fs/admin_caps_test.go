@@ -3,7 +3,7 @@ package fs
 // admin_caps_test.go exercises the two admin capabilities end-to-end through
 // the full FUSE + gRPC + static-mapping stack with real basic-auth principals.
 //
-// Threat model (spec §10 adapted for caps):
+// Threat model:
 //
 //   reader (uid 65501, cap dac_read_search):
 //     Can read a 0o600 file owned by a third uid (65500, "victim") — DAC_READ_SEARCH
@@ -14,7 +14,7 @@ package fs
 //   admin (uid 65502, cap dac_override):
 //     Can both read AND write the same 0o600 victim-owned file. New entries
 //     created through the mount land on-disk with uid/gid 65502 because the
-//     bound-FS performs a post-create fchown (T5 implementation).
+//     bound-FS performs a post-create fchown.
 //
 // The protected file is owned by uid 65500 (not root, not reader, not admin)
 // so that the DAC "owner == fsuid" shortcut does not bypass the cap check.

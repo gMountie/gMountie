@@ -228,7 +228,7 @@ func (s *ManagerSuite) TestOnRecall_FlushFailure_AbortHandoff() {
 }
 
 // TestOnRecall_NilFlusher_Phase1Behavior verifies that without a RecallFlusher
-// wired, OnRecall behaves identically to Phase 1: invalidate + drop, no panic.
+// wired, OnRecall only invalidates and drops the grant, no panic.
 func (s *ManagerSuite) TestOnRecall_NilFlusher_Phase1Behavior() {
 	inv := &fakeInv{}
 	m := NewManager(inv)

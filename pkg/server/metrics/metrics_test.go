@@ -92,7 +92,7 @@ func (s *MetricsTestSuite) TestTLSReloadSucceededStampsGauge() {
 
 // TestRegisterCountTolerant pins the adopt-switch: registering twice against a
 // shared registerer must not error and must not mis-adopt one plain
-// gauge/counter onto another (OB-M2 adopt-switch hazard).
+// gauge/counter onto another.
 func (s *MetricsTestSuite) TestRegisterCountTolerant() {
 	reg := prometheus.NewRegistry()
 	m1 := NewMetrics()

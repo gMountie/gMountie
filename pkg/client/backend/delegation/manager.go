@@ -16,7 +16,7 @@ type CacheInvalidator interface {
 	InvalidateSubtree(path string)
 }
 
-// RecallFlusher is implemented by the WAL Coordinator (wired in Task 14). It
+// RecallFlusher is implemented by the WAL Coordinator. It
 // flushes a barrier snapshot of the pending prefix (a bounded superset of the
 // recalled region's ops) to the server before the recall handoff completes, so
 // the contender always sees the holder's deferred writes. The root parameter
@@ -52,7 +52,7 @@ type Manager struct {
 	mu       sync.RWMutex
 	grants   map[string]grantState // keyed by grantedRoot
 	cancel   context.CancelFunc    // cancels the recall goroutine; set via SetCancel
-	flusher  RecallFlusher         // optional; wired in Task 14 via SetRecallFlusher
+	flusher  RecallFlusher         // optional; set by SetRecallFlusher
 	once     sync.Once
 	walEpoch string // client wal.db epoch (mu-guarded); stamped on DelegationRequests
 	// draining maps a recalled root → the refcounted entry tracking every
@@ -367,17 +367,17 @@ func (m *Manager) Record(path string) {
 // Flush failure (ENOSPC / EIO): OnRecall returns the error WITHOUT dropping the
 // grant or invalidating the cache. The recall loop must NOT send a RecallAck on
 // error — it skips the Send so the server-side RecallRegistry times out and the
-// contender does not observe a clean handoff. The WAL's onLoss hook (Task 13)
+// contender does not observe a clean handoff. The WAL's onLoss hook
 // has already fired for the lost ops when the error is returned here.
 //
-// nil flusher or no pending WAL ops: flush is skipped, and Phase-1 behaviour
-// (drop + invalidate) is preserved unchanged.
+// nil flusher or no pending WAL ops: the flush is skipped; the grant is
+// dropped and the cache invalidated.
 func (m *Manager) OnRecall(ctx context.Context, root string) error {
 	root = fromWireRoot(root)
 	// Step 1: flush the entire pending WAL prefix (a correct superset of root).
 	// The full-pending-prefix approach is correct because every deferred write
 	// belongs to at least one grant that is being recalled or superseded; the
-	// optimization of flushing only ops touching root is deferred (Task 14 note).
+	// optimization of flushing only ops touching root is not done.
 	m.mu.RLock()
 	flusher := m.flusher
 	m.mu.RUnlock()
@@ -501,7 +501,7 @@ func (m *Manager) dropGrants(pred func(grantState) bool) {
 // SetRecallFlusher wires the WAL Coordinator's flush capability into the Manager.
 // It must be called before the recall goroutine starts (typically right after
 // NewCoordinator returns in the mount wiring path). Thread-safe: protected by m.mu.
-// Task 14 calls this. Until it is called, OnRecall skips the flush (Phase-1 behavior).
+// Until it is called, OnRecall skips the flush.
 func (m *Manager) SetRecallFlusher(f RecallFlusher) {
 	m.mu.Lock()
 	m.flusher = f

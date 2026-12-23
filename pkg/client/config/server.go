@@ -7,7 +7,7 @@ import (
 )
 
 // TLSConfig controls how the client validates the server's certificate.
-// See Phase 7 spec §3.2. The Verify modes:
+// The Verify modes:
 //   - "auto"     (default, also when empty) — verify against CAFile when set;
 //     otherwise accept a chain valid against the system roots, else trust on
 //     first use (pin) — works with a self-signed quickstart server and with a
@@ -22,8 +22,8 @@ type TLSConfig struct {
 	ExpectedFingerprint string `mapstructure:"expected_fingerprint"`
 	ServerName          string `mapstructure:"server_name"`
 	KnownHostsPath      string `mapstructure:"known_hosts_path"` // override default XDG path; used by TOFU tests
-	CertFile            string `mapstructure:"cert_file"`        // mTLS, reserved for PR 3
-	KeyFile             string `mapstructure:"key_file"`         // mTLS, reserved for PR 3
+	CertFile            string `mapstructure:"cert_file"`        // client certificate (mTLS)
+	KeyFile             string `mapstructure:"key_file"`         // its key
 
 	// Inline PEM alternatives to the *_file paths, for container-native
 	// credential injection (e.g. GMOUNTIE_SERVER_TLS_CERT_PEM env var or a

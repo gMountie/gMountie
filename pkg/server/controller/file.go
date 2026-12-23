@@ -118,7 +118,7 @@ func (r *RpcFileServerImpl) emitMutatedAttr(ctx context.Context, volume, path st
 // mismatched volume is treated exactly like an unknown fd, so a caller cannot
 // probe whether an fd exists by guessing volumes — and, transitively, every
 // fd-based handler's versionAfterPath/bus.Emit runs against the fd's true
-// volume only (SEC-1).
+// volume only.
 //
 // A successful return holds a ref on the entry (Acquire), pinning the
 // underlying File open for the op's duration even if a session reap or
@@ -427,7 +427,7 @@ func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteA
 			return &proto.WriteAndFlushReply{Status: st}, nil
 		}
 		// Resolved after the fd↔volume check so a foreign volume can't be probed
-		// with someone else's fd (SEC-1), and only on actual execution — never on
+		// with someone else's fd, and only on actual execution — never on
 		// a cache-hit replay.
 		fs, err := r.fsService.GetVolumeFileSystem(req.Volume)
 		if err != nil {
@@ -499,8 +499,7 @@ func (r *RpcFileServerImpl) Allocate(ctx context.Context, request *proto.Allocat
 // Idempotency: a non-empty request_id replays the cached reply (bytes_copied
 // included) instead of redoing the copy. Both fd refs are acquired INSIDE the
 // closure, so a cache-hit replay never touches the fd table — the fds may be
-// long released by the time a reconnect retry lands. An empty request_id
-// bypasses the cache entirely (withOptionalIdempotency). The flags gate stays
+// long released by the time a reconnect retry lands. The flags gate stays
 // outside the wrap: pure deterministic validation, nothing worth caching.
 func (r *RpcFileServerImpl) CopyFileRange(ctx context.Context, request *proto.CopyFileRangeRequest) (*proto.CopyFileRangeReply, error) {
 	sess, err := resolveSession(ctx, r.sessions, request.SessionId)

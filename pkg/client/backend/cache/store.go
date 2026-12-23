@@ -20,13 +20,12 @@ import (
 // therefore release store.mu BEFORE calling into the accountant; the
 // 201a53b fix in store.put's replace path locks that invariant in.
 //
-// Persistence hooks (Loader, Putter, Remover) added in Sub-spec C let
+// Persistence hooks (Loader, Putter, Remover) let
 // the store front a persistent backing tier. They are all optional —
-// nil means "memory-only", matching the Sub-spec B behaviour.
+// nil means "memory-only".
 //
 // The eviction callback (removeKey) does NOT call Remover: memory
-// eviction must leave on-disk entries alone per the Sub-spec C tier
-// contract.
+// eviction must leave on-disk entries alone.
 //
 // cacheType is one of "attr", "dir", "data" — used only for metrics labels.
 type store struct {
@@ -523,8 +522,7 @@ func (s *store) invalidateKey(key string, bump func()) {
 
 // removeKey is the eviction callback invoked by the accountant while
 // holding accountant.mu. By design it does NOT call the Remover —
-// memory eviction must leave the on-disk entry intact (the tier
-// contract from Sub-spec C).
+// memory eviction must leave the on-disk entry intact.
 func (s *store) removeKey(key string) {
 	s.mu.Lock()
 	s.delLocked(key)

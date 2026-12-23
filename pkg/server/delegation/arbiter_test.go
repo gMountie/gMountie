@@ -769,7 +769,7 @@ func (s *ArbiterSuite) TestConcurrentContendersCoalesceFailure() {
 }
 
 // ---------------------------------------------------------------------------
-// Task 6: gen-fencing tests
+// Gen-fencing tests
 // ---------------------------------------------------------------------------
 
 // TestReleaseSessionDefersRevocationToContention is the death-path test: a
@@ -919,7 +919,7 @@ func (s *ArbiterSuite) TestHandoffGenZeroNotRevoked() {
 }
 
 // ---------------------------------------------------------------------------
-// Task 6b: durable per-(identity,volume) gen tests
+// Durable per-(identity,volume) gen tests
 // ---------------------------------------------------------------------------
 
 // TestArbiterUsesDurableGens verifies that the Arbiter calls store.NextGen

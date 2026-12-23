@@ -1,4 +1,4 @@
-// Package wal — layer.go: WAL backend layer (Task 10b).
+// Package wal — layer.go: WAL backend layer.
 //
 // NewLayer wraps an inner FileSystemBackend with the WAL read-your-own-writes
 // seam. It sits OUTER of the cache and INNER of the observer in the compose
@@ -29,7 +29,7 @@
 // false → the grant is gone (completed handoff) and the caller's synchronous
 // inner fallback is safe.
 //
-// Write (byte-level) dispatches on handle type (Task 14b):
+// Write (byte-level) dispatches on handle type:
 //   - syntheticHandle, still covered by its delegation: Write is recorded via
 //     recordDeferred(OpWrite) into the overlay.
 //   - syntheticHandle, orphaned (recordDeferred refused with ErrNotDelegated —
@@ -37,7 +37,7 @@
 //     a transient inner handle and writes directly, since there is nowhere
 //     left to defer to.
 //   - All other handles: the write flows through the transport layer's walHandle
-//     → Coordinator.Drain (Task 10a). Writing here for non-synthetic handles
+//     → Coordinator.Drain. Writing here for non-synthetic handles
 //     would double-record bytes in the overlay, so we pass through to inner.
 //
 // Read (byte-level) mirrors this for the synthetic branch: a syntheticHandle
@@ -68,8 +68,7 @@
 // synchronously against inner — under a BeginDrain admission barrier over both
 // endpoints, first flushing any pending state touching either endpoint's
 // subtree (coord.HasSubtree), so a deferred op is never left stranded against
-// a path the rename has moved away from (up to the path-capture caveat, design
-// doc §7.7 gap d).
+// a path the rename has moved away from.
 //
 // # Base-delta Stat merge (the keystone)
 //
@@ -955,7 +954,7 @@ func (l *Layer) deferOrForward(ctx context.Context, op Op, forward func() proto.
 // a synthetic handle + the overlay's attr. Falls back to inner when the path
 // is not write-delegated (never was, or a recall just handed it off).
 //
-// The returned syntheticHandle is R/W-capable via the overlay (Task 14b):
+// The returned syntheticHandle is R/W-capable via the overlay:
 // Write routes through coord.RecordOp; Read serves from coord.ReadMerge with
 // an empty base. Open on the same path (e.g. after close+reopen) returns a
 // fresh syntheticHandle for the same overlay-created file.

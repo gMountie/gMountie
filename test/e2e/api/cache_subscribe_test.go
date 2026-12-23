@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// CacheSubscribeFSSuite covers Sub-spec D's user-visible promises:
+// CacheSubscribeFSSuite covers the user-visible promises of push invalidation:
 //
 //  1. Push invalidation: Client A writes → server bus emits MUTATED →
 //     Client B (on the same server) sees new bytes within a few hundred ms,
@@ -108,8 +108,7 @@ func (s *CacheSubscribeFSSuite) TestPushInvalidatesAcrossClients() {
 	defer sibCtx.Close() //nolint:errcheck
 
 	// Mount a separate TestVolume for B (different mount path, same srcPath).
-	volB, err := utils.NewTestVolumeWithExistingSrc(volName, s.serverDataDir)
-	s.Require().NoError(err)
+	volB := utils.NewTestVolumeWithExistingSrc(s.T(), volName, s.serverDataDir)
 	s.Require().NoError(sibCtx.SingleVolumeMounter.Mount(volName, volB.GetMountPath()))
 	defer sibCtx.SingleVolumeMounter.Unmount(volName) //nolint:errcheck
 	mpB := volB.GetMountPath()
@@ -268,8 +267,7 @@ func (s *CacheSubscribeFSSuite) TestPushInvalidatesDeleteAndRenameAcrossClients(
 	sibCtx, err := ctx.NewSiblingClient(&sibCacheCfg)
 	s.Require().NoError(err)
 	defer sibCtx.Close() //nolint:errcheck
-	volB, err := utils.NewTestVolumeWithExistingSrc(volName, s.serverDataDir)
-	s.Require().NoError(err)
+	volB := utils.NewTestVolumeWithExistingSrc(s.T(), volName, s.serverDataDir)
 	s.Require().NoError(sibCtx.SingleVolumeMounter.Mount(volName, volB.GetMountPath()))
 	defer sibCtx.SingleVolumeMounter.Unmount(volName) //nolint:errcheck
 	mpB := volB.GetMountPath()

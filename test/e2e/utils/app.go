@@ -20,11 +20,9 @@ import (
 	"go.gmountie.dev/gmountie/pkg/server"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	grpcServer "go.gmountie.dev/gmountie/pkg/server/grpc"
-	"go.gmountie.dev/gmountie/pkg/server/service"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
-	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"github.com/thanhpk/randstr"
 	"go.uber.org/zap"
@@ -42,7 +40,7 @@ type AppTestingContext struct {
 	// clientCtx is the client context.
 	clientCtx *client.AppContext
 	// tls is the per-context ephemeral TLS cert/key used by the test server.
-	// Generated in NewAppTestingContext; T6 uses ExpectedFingerprint for TOFU tests.
+	// Generated in NewAppTestingContext.
 	tls *EphemeralTLS
 	// clientTLSConfig holds the caller's TLS verification policy for the client.
 	// Default is {Verify: ModeInsecure}; WithClientTLS overrides before
@@ -65,7 +63,7 @@ type AppTestingContext struct {
 	useTCP bool
 	// useProxy, when true, inserts a TCPProxy between the client and the
 	// server's TCP listener. The client dials the proxy, which forwards to
-	// the server. WithProxy implies useTCP. Used in T4 reconnect tests.
+	// the server. WithProxy implies useTCP. Used in reconnect tests.
 	useProxy bool
 	// proxy is the TCPProxy instance when useProxy is set; nil otherwise.
 	// Close shuts it down after the client and server are torn down.
@@ -330,7 +328,7 @@ func WithFUSE(adjust func(*clientConfig.FUSEConfig)) TestOptions {
 // WithClientTLS overrides the client-side TLS verification policy for this
 // test context. The default is {Verify: "insecure"} so existing tests keep
 // working; pass a TLSConfig with Verify: "tofu" or "verify" to exercise the
-// Phase 7 PR 1 TLS verification paths. The option is applied before
+// TLS verification paths. The option is applied before
 // NewAppTestingContext builds the gRPC dial credentials, so it wins.
 func WithClientTLS(cfg clientConfig.TLSConfig) TestOptions {
 	return func(c *AppTestingContext) {
@@ -549,7 +547,7 @@ func WithRandomTestVolume(randomfiles bool) TestOptions {
 func WithStaticVolume(srcPath string, users map[string]config.StaticUser, groups map[string]uint32) TestOptions {
 	return func(c *AppTestingContext) {
 		name := randstr.String(10)
-		v, err := NewTestVolumeWithExistingSrc(name, srcPath)
+		v, err := newVolumeOver(name, srcPath)
 		if err != nil {
 			panic(err)
 		}
@@ -574,7 +572,7 @@ func WithStaticVolume(srcPath string, users map[string]config.StaticUser, groups
 // Use this in restart and dual-mount tests instead of WithRandomTestVolume.
 func WithExistingVolume(name, srcPath string) TestOptions {
 	return func(c *AppTestingContext) {
-		v, err := NewTestVolumeWithExistingSrc(name, srcPath)
+		v, err := newVolumeOver(name, srcPath)
 		if err != nil {
 			panic(err)
 		}
@@ -680,9 +678,7 @@ func NewAppTestingContext(options ...TestOptions) (*AppTestingContext, error) {
 		return nil, err
 	}
 
-	// PHASE 7 PR 1: every test server terminates TLS. T5 wires this in by
-	// default so existing tests run unmodified; T6 covers the TLS-specific
-	// behaviour (auto-gen, TOFU, fingerprint pin).
+	// Every test server terminates TLS.
 	// When WithMTLS is used, override the self-signed ephemeral cert with the
 	// CA-signed server cert and require client certificates from the test CA.
 	if appCtx.mtlsCreds != nil {
@@ -836,14 +832,7 @@ func (c *AppTestingContext) buildServer(lis net.Listener) *grpcServer.Server {
 	// Copy c.serverOptions so we never mutate the stored slice, then append
 	// the concrete listener for this server instance.
 	opts := append([]grpcServer.ServerOption(nil), c.serverOptions...)
-	opts = append(opts, grpcServer.WithListener(lis))
-	opts = append(opts, grpcServer.WithSessionManager(c.serverCtx.SessionManager))
-	return grpcServer.NewServer(
-		&c.cfg,
-		c.serverCtx.AuthService,
-		c.serverCtx.GetGrpcServices(),
-		opts...,
-	)
+	return c.serverCtx.NewGRPCServer(nil, append(opts, grpcServer.WithListener(lis))...)
 }
 
 // serveBackground launches c.server.Serve in a goroutine that sends the
@@ -859,11 +848,15 @@ func (c *AppTestingContext) serveBackground() {
 
 // joinServe waits for the serve goroutine after a Stop and drains its result,
 // so serveBackground can be called again. The server was stopped on purpose, so
-// an error is only logged.
+// an error is only logged. No-op when nothing is serving.
 func (c *AppTestingContext) joinServe() {
+	if c.serveErrCh == nil {
+		return
+	}
 	if err := <-c.serveErrCh; err != nil {
 		log.Log.Warn("test server exited with an error", zap.Error(err))
 	}
+	c.serveErrCh = nil
 }
 
 // waitHealthy polls c.client.Version().Get until the server replies or
@@ -1139,7 +1132,7 @@ func (c *AppTestingContext) StopServer() {
 // active connections immediately — semantically equivalent to killing the
 // server process mid-transfer. This is the correct primitive for kill-mid-read
 // and kill-mid-write failure tests where GracefulStop would block indefinitely
-// on long-lived Subscribe/session streams. T3 (ServerKilledSuite) uses this
+// on long-lived Subscribe/session streams. ServerKilledSuite uses this
 // instead of StopServer.
 func (c *AppTestingContext) KillServer() {
 	c.server.Stop(false)
@@ -1201,12 +1194,7 @@ func (c *AppTestingContext) RestartServerNewSession() error {
 	c.KillServer()
 	// Swap in a fresh SessionManager and a new BootEpoch BEFORE StartServer
 	// (see doc comment). Both are read by GetGrpcServices() at buildServer time.
-	c.serverCtx.SessionManager = service.NewSessionManager(service.SessionManagerOptions{
-		Metrics:              c.serverCtx.Metrics,
-		GracePeriod:          c.cfg.Server.Session.GracePeriod,
-		IdempotencyCacheSize: c.cfg.Server.Session.IdempotencyCacheSize,
-	})
-	c.serverCtx.BootEpoch = uuid.NewString()
+	c.serverCtx.RebuildSessions()
 	return c.StartServer()
 }
 
@@ -1243,17 +1231,7 @@ func (c *AppTestingContext) RestartServerGraceful() error {
 // would, keeping the durable watermark store.
 func (c *AppTestingContext) resetServerProcessState() {
 	c.serverCtx.RebuildDelegation()
-	var onReap func(string)
-	if c.serverCtx.Delegation != nil {
-		onReap = c.serverCtx.Delegation.ReleaseSession
-	}
-	c.serverCtx.SessionManager = service.NewSessionManager(service.SessionManagerOptions{
-		Metrics:              c.serverCtx.Metrics,
-		GracePeriod:          c.cfg.Server.Session.GracePeriod,
-		IdempotencyCacheSize: c.cfg.Server.Session.IdempotencyCacheSize,
-		OnReap:               onReap,
-	})
-	c.serverCtx.BootEpoch = uuid.NewString()
+	c.serverCtx.RebuildSessions()
 }
 
 // Close tears down the whole test context: client (unmounts + gRPC conn),
@@ -1283,10 +1261,7 @@ func (c *AppTestingContext) Close() error {
 	// that client's still-open streams — hard-stop instead; teardown after a
 	// failure has nothing left to drain politely.
 	c.server.Stop(len(errs) == 0)
-	// Drain the serve goroutine if Start was called.
-	if c.serveErrCh != nil {
-		c.joinServe()
-	}
+	c.joinServe()
 	// Shut down the proxy if one was created by WithProxy.
 	if c.proxy != nil {
 		if err := c.proxy.Close(); err != nil {

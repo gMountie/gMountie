@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
+	"go.gmountie.dev/gmountie/pkg/server/config"
 )
 
 // blockingSession serves a Keepalive that, like the real one, only ends when
@@ -58,5 +59,25 @@ func (s *ShutdownSuite) TestGracefulStopEndsLongLivedStreams() {
 	case <-time.After(5 * time.Second):
 		srv.server.Stop()
 		s.Fail("graceful stop blocked on the open Keepalive stream")
+	}
+}
+
+// TestStopBeforeAndDuringServe: a server stopped before or while it starts must
+// neither serve nor hang.
+func (s *ShutdownSuite) TestStopBeforeAndDuringServe() {
+	for _, first := range []bool{true, false} {
+		srv := NewServer(&config.Config{}, nil, nil, WithListener(bufconn.Listen(1<<20)))
+		served := make(chan error, 1)
+		if first {
+			srv.Stop(true)
+		}
+		go func() { served <- srv.Serve() }()
+		srv.Stop(true)
+		select {
+		case err := <-served:
+			s.Require().NoError(err)
+		case <-time.After(5 * time.Second):
+			s.Fail("Serve kept running after Stop")
+		}
 	}
 }

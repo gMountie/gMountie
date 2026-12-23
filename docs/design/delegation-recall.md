@@ -445,7 +445,7 @@ Option without forking; single-node is sufficient today.
 plus path-based WriteOp and ReleaseOp) **with `seq` and `gen` added**. The client
 fire-hoses the batch, then half-closes; the server:
 
-1. Applies each op **in seq order**, dispatching to a shared internal `applyOp`
+1. Applies each op **in seq order**, dispatching to shared helpers (`applyop.go`)
    that the unary handlers also call (no logic duplication).
 2. Per op, in order: `seq ≤ watermark` → skip (dedup); `gen` revoked → reject
    (fenced — the fence outranks contention, since a fenced op belongs to a

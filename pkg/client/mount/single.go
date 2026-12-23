@@ -2,8 +2,6 @@ package mount
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -195,222 +193,50 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 		transport.WithPlusListings(m.cache.Enabled),
 		transport.WithXattrListings(m.cache.Enabled),
 	}
-	if m.cache.Enabled {
-		backendOpts = append(backendOpts, transport.WithoutReadahead())
-	}
-
 	var layers []backendLayer
 	// remoteSrc is the cache layer (when composed), so the FUSE adapter can be
 	// told about remote changes after the mount is up.
 	var remoteSrc backend.RemoteChangeSource
-
-	// --- Delegation / WAL wiring (only when cache AND wal.enabled are on) ---
-	// WAL rides on the cache: the Manager's IsDelegated oracle is threaded
-	// into the cache so delegated paths skip revalidation, and the transport
-	// hook piggybacks delegation requests/grants on mutating RPCs.
-	//
-	// WAL is gated behind wal.enabled (default false) because the deferred-
-	// write / overlay / flush / delegation machinery is not yet production-
-	// stable. When walEnabled is false the client builds NONE of it: no
-	// overlay, no coordinator, no flusher, no delegation hook, and it never
-	// requests a delegation — so writes go straight through the cache to the
-	// transport synchronously and the server never delegates. The cache layer
-	// (posCache) is still built when the cache is enabled; it receives a nil
-	// delegation oracle, which preserves the pre-delegation behaviour.
-	walEnabled := m.cache.Enabled && m.wal.Enabled
-	var delMgr *delegation.Manager
-	var coord *wal.Coordinator
+	var writes *writeCache // needs the cache
 	if m.cache.Enabled {
-		inv := &lazyInvalidator{}
-		if walEnabled {
-			delMgr = delegation.NewManager(inv)
-
-			// ── WAL construction ────────────────────────────────────────────────
-			// The WAL log lives under the same per-volume root as the cache so
-			// it is co-located with the cache's meta.db and chunks/.
-			walRoot := cacheRoot
-			// persist.Open (below) calls os.MkdirAll on this root, but the WAL
-			// bolt.Open runs first — create the directory proactively so it
-			// doesn't fail with ENOENT on the first mount of a new volume.
-			if err := os.MkdirAll(walRoot, 0o700); err != nil {
-				return errors.Wrap(err, "create wal root")
-			}
-			quarantine, qerr := wal.OpenQuarantine(filepath.Join(walRoot, wal.QuarantineFile))
-			if qerr != nil {
-				return errors.Wrap(qerr, "open wal quarantine")
-			}
-			walLog, werr := wal.Open(filepath.Join(walRoot, wal.LogFile))
-			if werr != nil {
-				return errors.Wrap(werr, "open wal log")
-			}
-			// Group commit: deferred ops reach wal.db in batches (one fsync per
-			// batch, always before a flush/fsync/unmount) instead of one durable
-			// transaction each.
-			walLog.SetGroupCommit(m.wal.CommitDelay, walGroupCommitOps, walGroupCommitBytes)
-			// Hand the wal.db's stable epoch to the delegation Manager so every
-			// piggybacked DelegationRequest carries it — the server keys the
-			// delegation gen + dedup watermark per (identity, volume, wal-epoch),
-			// matching the epoch stamped on each WalOp at flush time. A fresh wal.db
-			// (cache wipe / reinstall) thus gets its own server-side seq namespace
-			// and is never dedup-skipped against a prior epoch's watermark.
-			delMgr.SetWalEpoch(walLog.Epoch())
-			overlay := wal.NewOverlay()
-			overlay.SetOwner(params.OwnerUID, params.OwnerGID)
-			// Wire the three flush options so Apply streams actually reach the server.
-			// applyFactory opens a fresh Apply stream per flush using the mounted
-			// volume's gRPC client.
-			// Per-op caller fidelity (passthrough/system mode) is a follow-up;
-			// squash (default) squashes all callers to one principal so a mount-level
-			// caller yields the correct watermark key.
-			mountCaller := &proto.Caller{
-				Owner: &proto.Owner{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())},
-				Pid:   uint32(os.Getpid()),
-			}
-			coord = wal.NewCoordinator(delMgr, walLog, overlay,
-				wal.WithApplyFactory(func(ctx context.Context) (proto.RpcFs_ApplyClient, error) {
-					return m.client.Fs().Apply(ctx)
-				}),
-				wal.WithVolume(volume),
-				wal.WithCaller(mountCaller),
-				wal.WithOnFenced(delMgr.Fenced),
-				wal.WithCaps(m.wal.MaxPendingOps, m.wal.MaxPendingBytes),
-				wal.WithFlushTimeout(m.wal.FlushTimeout),
-				wal.WithQuarantine(quarantine),
-				// Clean unmount (final flush succeeded): release this WAL
-				// identity's grants so the next client does not wait
-				// reclaim_wait for us. Best-effort: if it fails, the grants
-				// just go dormant as after a crash.
-				wal.WithOnCleanClose(func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					if _, err := m.client.Fs().ReleaseDelegations(ctx, &proto.ReleaseDelegationsRequest{
-						Volume: volume, WalEpoch: walLog.Epoch(), SessionId: m.client.SessionID(),
-					}); err != nil && status.Code(err) != codes.FailedPrecondition {
-						log.Log.Debug("releasing delegations on unmount failed; they go dormant", zap.Error(err))
-					}
-				}),
-			)
-
-			// SetMetrics BEFORE the coordinator can Flush or Replay (the global
-			// walMetrics is written here; subsequent flushes will read it).
-			if cm := m.client.Metrics(); cm != nil {
-				wal.SetMetrics(cm)
-			}
-
-			// Dead-process recovery (CRIT-2): if a previous mount of this volume left
-			// un-acked ops in wal.db, apply them to the in-memory overlay now so RYOW
-			// is correct for any delegation grants re-acquired during this mount.
-			// This runs synchronously before FUSE starts serving so no reads can
-			// arrive before the overlay is populated.
-			//
-			// A persistent-replay of the ops to the server happens asynchronously once
-			// FUSE is live; see the startup replay goroutine started after establishMount.
-			if err := coord.RebuildOverlay(); err != nil {
-				// RebuildOverlay already fired onLoss("wal-unreadable"); surface the
-				// error to the caller so the mount is rejected rather than silently
-				// operating with a broken overlay.
-				return errors.Wrap(err, "wal: startup overlay rebuild")
-			}
-
-			// Wire the WAL drain into the transport BEFORE constructing the transport
-			// backend (backendOpts are consumed by NewBackendClient below).
-			// coord is also the transport's WireGate: direct wire writes settle
-			// the path's pending WAL state first (see transport.WireGate).
-			var _ transport.WireGate = coord
-			backendOpts = append(backendOpts, transport.WithWriteDrain(coord))
-
-			// Wire the transport hook BEFORE constructing the transport backend.
-			backendOpts = append(backendOpts, transport.WithDelegationHook(delMgr))
-		}
-
-		// Build the cache layer. NewCachedBackend returns backend.FileSystemBackend
-		// but the concrete type is *cachedBackend which satisfies
-		// delegation.CacheInvalidator via the InvalidateSubtree method added in
-		// this PR. We type-assert inside the closure (the only place the concrete
-		// value exists) and wire it into the forward-ref adapter immediately, so
-		// OnRecall can always reach the real invalidator.
-		root := cacheRoot
-		var gcMetrics persist.GCMetrics
-		if cm := m.client.Metrics(); cm != nil {
-			gcMetrics = persistGCMetrics{cm}
-		}
-		p, err := persist.Open(persist.Options{Root: root, DiskMaxBytes: int64(m.cache.DiskMaxBytes), Metrics: gcMetrics})
+		backendOpts = append(backendOpts, transport.WithoutReadahead())
+		// This takes the lock on the volume's folder, so it comes first.
+		p, err := m.openPersist(volume, cacheRoot)
 		if err != nil {
-			return errors.Wrap(err, "open cache persist")
+			return err
 		}
-		m.persists.Store(volume, p)
-		client := m.client // capture for the closure
-		cacheCfg := cache.ConfigFromClient(m.cache)
-		// *metrics.Metrics satisfies metrics.Recorder. client.Metrics() may return
-		// a nil *Metrics (no metrics wired); pass a true-nil Recorder in that case
-		// so NewCachedBackend substitutes a NopRecorder rather than receiving a
-		// non-nil interface wrapping a nil pointer (which would panic on emit).
-		var rec metrics.Recorder
-		if cm := client.Metrics(); cm != nil {
-			rec = cm
-		}
-		// Capture inv for use in the closure below (can't close over local err).
-		inv_ := inv
-		delMgr_ := delMgr
-		// Pass a TRUE-nil oracle when WAL is off. With WAL disabled delMgr is a
-		// (*delegation.Manager)(nil); handing that typed nil straight to the
-		// DelegationOracle interface parameter would produce a NON-nil interface
-		// (typed-nil) that passes the cache's `oracle != nil` guards yet panics
-		// when called (cachedAttrLookup → Manager.IsDelegated derefs a nil
-		// receiver → FUSE loop dies → "transport endpoint not connected").
-		// Assigning through a nil check keeps the interface itself nil.
-		var oracle cache.DelegationOracle
-		if delMgr_ != nil {
-			oracle = delMgr_
+		inv := &lazyInvalidator{}
+		var oracle cache.DelegationOracle // a nil *Manager in it would not be nil
+		if m.wal.Enabled {
+			if writes, err = m.newWriteCache(volume, cacheRoot, params, inv); err != nil {
+				return err
+			}
+			oracle = writes.grants
+			backendOpts = append(backendOpts, writes.transportOptions()...)
+			layers = append(layers, writes.layers()...)
 		}
 		layers = append(layers, backendLayer{pos: posCache, build: func(inner backend.FileSystemBackend) backend.FileSystemBackend {
-			cb := cache.NewCachedBackend(inner, cacheCfg, p, client.Fs(), volume, rec, oracle)
+			cb := cache.NewCachedBackend(inner, cache.ConfigFromClient(m.cache), p, m.client.Fs(), volume, m.recorder(), oracle)
 			if rs, ok := cb.(backend.RemoteChangeSource); ok {
 				remoteSrc = rs
 			}
-			// Wire the forward-ref adapter: after this point OnRecall can reach the real cache.
 			if ci, ok := cb.(delegation.CacheInvalidator); ok {
-				inv_.set(ci)
+				inv.set(ci)
 			} else {
 				log.Log.Error("cache backend does not implement CacheInvalidator; delegation recalls will not invalidate the cache")
 			}
 			return cb
 		}})
-
-		// The WAL/delegation read+write layers (posWritePath, posWAL) are only
-		// composed when wal.enabled is on. When off, delMgr/coord are nil and
-		// the compose stack is identity → observer → cache → transport with
-		// synchronous writes — no overlay, no delegation, no recall flusher.
-		if walEnabled {
-			// posWritePath: records every mutating op path into the Manager's write-set
-			// so the Manager can compute an LCA delegation root to piggyback on RPCs.
-			layers = append(layers, backendLayer{pos: posWritePath, build: func(inner backend.FileSystemBackend) backend.FileSystemBackend {
-				return delegation.NewLayer(inner, delMgr_)
-			}})
-
-			// posWAL: WAL read-your-own-writes seam (outer of the cache). Serves
-			// merged reads (base ⊕ pending overlay) for delegated paths and records
-			// metadata mutations (create/unlink/rename/…) in the log without
-			// forwarding to inner. coord.Close() → stopFlusher + log.Close() is
-			// driven by the Layer.Close() override, which is reached via
-			// releaseVolume → be.Close() cascade.
-			coord_ := coord
-			layers = append(layers, backendLayer{pos: posWAL, build: func(inner backend.FileSystemBackend) backend.FileSystemBackend {
-				return wal.NewLayer(inner, delMgr_, coord_)
-			}})
-		}
 	}
-
 	if rec := m.client.Metrics(); rec != nil {
 		layers = append(layers, backendLayer{pos: posObserver, build: func(inner backend.FileSystemBackend) backend.FileSystemBackend {
 			return observer.NewMetricsLayer(inner, rec)
 		}})
 	}
-
 	// The identity layer is OUTERMOST: it rewrites server↔local uid/gid so the
 	// FUSE adapters see local display ids while the cache (and its Subscribe
-	// invalidation stream) keeps storing server ids. A nil rewriter (raw_ids /
-	// no WhoAmI identity) means NewLayer returns inner unchanged.
+	// invalidation stream) keeps storing server ids. There is no rewriter with
+	// raw_ids or without a WhoAmI identity.
 	if rewriter != nil {
 		layers = append(layers, backendLayer{pos: posIdentity, build: func(inner backend.FileSystemBackend) backend.FileSystemBackend {
 			return identity.NewLayer(inner, rewriter)
@@ -424,14 +250,17 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 
 	// Say who we are before the kernel's first request: see greet.
 	var greeting *recallStream
-	if delMgr != nil {
+	if writes != nil {
 		recallCtx, cancel := context.WithCancel(context.Background())
-		delMgr.SetCancel(cancel) // a failed mount's rollback closes the manager
-		greeting = m.greet(recallCtx, delMgr, volume, m.client.MetaTimeout())
+		writes.grants.SetCancel(cancel) // a failed mount's rollback closes the manager
+		greeting = m.greet(recallCtx, writes.grants, volume, m.client.MetaTimeout())
 	}
 
 	handle, err := establishMount(mountPath, volume, m.client.GetEndpoint(), composed, m.fuse, params.MaxWriteBytes, params.DefaultPermissions)
-	if err == nil && remoteSrc != nil {
+	if err != nil {
+		return err
+	}
+	if remoteSrc != nil {
 		// Push events must also invalidate the KERNEL caches (dentries cached
 		// for entry_timeout), not just the client cache — see
 		// gofuse.KernelNotifier. A mount handle without kernel notification
@@ -442,48 +271,40 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 			remoteSrc.SetRemoteChangeListener(kn.kernelNotifier())
 		}
 	}
-	if err != nil {
-		return err
-	}
 	m.mounts.Store(volume, handle)
 	m.mountPaths.Store(volume, mountPath)
 	if rewriter != nil {
 		warnIfReadOnly(transportBackend, volume, m.client.MetaTimeout())
 	}
-	if coord != nil && m.coords != nil {
-		m.coords.Store(volume, coord)
-	}
-
-	// Start the recall goroutine and WAL interval flusher only AFTER the FUSE
-	// mount succeeds. Goroutines started before this point would leak on mount
-	// failure (the failure-rollback defer calls releaseVolume → be.Close() →
-	// Layer.Close() → coord.Close() → stopFlusher, but if the goroutine was
-	// never started there is nothing to cancel). The composeBackend closures
-	// have all run by now, so inv.set has been called and OnRecall can reach
-	// the real cache invalidator.
-	if walEnabled && delMgr != nil {
-		// Wire the WAL coordinator as the recall flusher BEFORE starting the
-		// recall goroutine (which may immediately receive a recall and trigger
-		// a flush via mgr.OnRecall).
-		if coord != nil {
-			delMgr.SetRecallFlusher(coord)
-			coord.StartIntervalFlusher(walFlushInterval)
-
-			// Startup replay: if wal.db had leftover un-acked ops from a previous
-			// crashed process (CRIT-2), replay them to the server now that a live
-			// connection is available.  The overlay was already rebuilt above
-			// (RebuildOverlay), so RYOW is correct immediately; this goroutine
-			// sends the ops to the server so the data is durably committed.
-			//
-			// StartupReplay tracks the goroutine in flusherWg so coord.Close()
-			// waits for it to exit before log.Close() — preventing a data race
-			// between the log.Replay call and log.Close().  It also stores a cancel
-			// func that stopFlusher invokes so a fast unmount does not hang.
-			coord.StartupReplay(context.Background())
+	if writes != nil {
+		if m.coords != nil {
+			m.coords.Store(volume, writes.coord)
 		}
-		go m.runRecallLoop(greeting.ctx, delMgr, volume, greeting)
+		writes.start()
+		go m.runRecallLoop(greeting.ctx, writes.grants, volume, greeting)
 	}
+	return nil
+}
 
+// openPersist opens the disk tier of the volume's cache; releaseVolume closes it.
+func (m *SingleVolumeMounterImpl) openPersist(volume, root string) (*persist.Persist, error) {
+	var gc persist.GCMetrics
+	if cm := m.client.Metrics(); cm != nil {
+		gc = persistGCMetrics{cm}
+	}
+	p, err := persist.Open(persist.Options{Root: root, DiskMaxBytes: int64(m.cache.DiskMaxBytes), Metrics: gc})
+	if err != nil {
+		return nil, errors.Wrap(err, "open cache persist")
+	}
+	m.persists.Store(volume, p)
+	return p, nil
+}
+
+// recorder is nil without metrics: a nil *Metrics in the interface would not be.
+func (m *SingleVolumeMounterImpl) recorder() metrics.Recorder {
+	if cm := m.client.Metrics(); cm != nil {
+		return cm
+	}
 	return nil
 }
 

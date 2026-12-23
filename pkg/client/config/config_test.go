@@ -251,7 +251,7 @@ fuse:
 }
 
 // TestCacheDefaults verifies that omitting the cache: section yields
-// the documented Phase 4 Sub-spec C defaults.
+// the documented defaults.
 func (s *ConfigTestSuite) TestCacheDefaults() {
 	conf := `
 server:

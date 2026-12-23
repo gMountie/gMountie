@@ -177,12 +177,11 @@ func (s *StreamingWriteE2ESuite) TestWrite16MiB() {
 	s.Require().Equal(want, gotDigest, "payload mismatch server-side")
 }
 
-// TestBidirectionalLargeRoundTrip is the Phase 3 DoD bidirectional test:
+// TestBidirectionalLargeRoundTrip goes both ways:
 // write a large random file via mount tracking SHA-256, then read it back via
 // mount and confirm the hash. CI runs a 128 MiB payload — plenty to exercise
 // the streaming frame path many times over while staying inside the CI test
-// budget. The full 1 GiB variant (the original Phase 3 sizing, capped from
-// 4 GiB for the kubevirt VM's 3.8 GiB RAM) runs only under
+// budget. The full 1 GiB variant runs only under
 // GMOUNTIE_E2E_LARGEFILE=1, the same gate as the fs LargeFileSuite.
 func (s *StreamingWriteE2ESuite) TestBidirectionalLargeRoundTrip() {
 	size := int64(128 << 20) // CI default

@@ -24,7 +24,7 @@ import (
 // well within the 30 s GracePeriod so the session reap timer never fires.
 const seedSize = 8 * 1024 * 1024 // 8 MiB
 
-// ReconnectOpenFDSuite validates the Phase 1 session-reclamation contract:
+// ReconnectOpenFDSuite validates the session-reclamation contract:
 // when the TCP connection drops (server stays up, within GracePeriod), the
 // client's keepalive recovery loop calls Resume with the same session_id, the
 // server cancels the reap timer, and any open file descriptor on that session
@@ -89,7 +89,7 @@ func (s *ReconnectOpenFDSuite) TearDownSuite() {
 	}
 }
 
-// TestOpenFDSurvivesConnectionDrop is the marquee T4 test. It seeds an 8 MiB
+// TestOpenFDSurvivesConnectionDrop seeds an 8 MiB
 // file server-side, opens it through the FUSE mount, reads the first 1 MiB
 // (establishing a server-side fd), then severs the TCP connection via the
 // proxy. After 1 s (well within the 30 s GracePeriod) the proxy is restored.

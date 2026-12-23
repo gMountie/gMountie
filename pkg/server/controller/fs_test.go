@@ -456,8 +456,8 @@ func (s *RpcServerTestSuite) TestGetAttrIfChanged_ENOENT() {
 	_ = reply
 }
 
-// TestGetAttrIfChanged_PassesWireCaller verifies the protective property of
-// the spec §11 follow-up: the wire Caller flows into BindIdentity (and thus
+// TestGetAttrIfChanged_PassesWireCaller verifies that
+// the wire Caller flows into BindIdentity (and thus
 // into the resolver's passthrough path), instead of nil — which previously
 // would have squashed every cache-revalidation stat to anon. Mapped modes
 // still ignore Caller and use the ctx principal; this test asserts the wire

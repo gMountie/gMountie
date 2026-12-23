@@ -386,7 +386,7 @@ func (s *SessionHandshakeTestSuite) TestHealthyTransitions() {
 //   - includes the Volume field set via SetVolume in the SessionResumeRequest, and
 //   - stores resp.Watermark so ResumeWatermark() returns it.
 //
-// This is the CRIT-2 Part B fix: the server returns the correct per-(identity,
+// The server returns the correct per-(identity,
 // volume) seq-watermark only when the Volume field is present.
 func (s *SessionHandshakeTestSuite) TestResumeSendsVolumeAndStoresWatermark() {
 	const wantVolume = "testvol"

@@ -565,7 +565,7 @@ mount:
 	s.True(t.rawIDs, "--raw-ids must enable raw IDs even when config has it false")
 }
 
-// TestStartClientMetrics_ServesWhenEnabled proves the OB-H2 fix: with
+// TestStartClientMetrics_ServesWhenEnabled covers: with
 // GMOUNTIE_METRICS_ADDR set, startClientMetricsIfEnabled brings up a /metrics
 // endpoint that returns 200. We bind an ephemeral port to avoid collisions.
 func (s *MountCmdTestSuite) TestStartClientMetrics_ServesWhenEnabled() {

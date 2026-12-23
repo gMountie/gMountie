@@ -53,15 +53,6 @@ func (s *TableSuite) TestOwnerOfFindsCoveringRoot() {
 	s.Equal("proj/src", root)
 }
 
-func (s *TableSuite) TestReleaseOwnerClearsAll() {
-	tbl := newDelegationTable()
-	testGrant(tbl, "sessA", "x")
-	testGrant(tbl, "sessA", "y")
-	tbl.releaseOwner("sessA")
-	_, _, ok := tbl.ownerOf("vol", "x/file")
-	s.False(ok)
-}
-
 func (s *TableSuite) TestReleaseDropsExactRoot() {
 	tbl := newDelegationTable()
 	testGrant(tbl, "sessA", "a")

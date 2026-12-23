@@ -46,7 +46,7 @@ func (s *ReadinessTestSuite) TestEmptyPathFails() {
 	s.Assert().Error(c.Ready(context.Background()))
 }
 
-// TestMissingSecondVolumeFails is the core OB-M1 fix: a single missing volume
+// TestMissingSecondVolumeFails covers: a single missing volume
 // among several must fail readiness — the old single-path checker was blind to
 // every volume but the first.
 func (s *ReadinessTestSuite) TestMissingSecondVolumeFails() {

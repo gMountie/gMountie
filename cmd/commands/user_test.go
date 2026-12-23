@@ -59,6 +59,7 @@ func (s *UserCmdSuite) run(c *cobra.Command, stdin string, args ...string) (stri
 	c.SetIn(strings.NewReader(stdin))
 	c.SetOut(&out)
 	c.SetErr(&out)
+	defer func() { c.SetIn(nil); c.SetOut(nil); c.SetErr(nil) }() // the commands are shared
 	c.SetContext(s.T().Context())
 	err := c.RunE(c, args)
 	return out.String(), err

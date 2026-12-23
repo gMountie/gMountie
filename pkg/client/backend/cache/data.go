@@ -291,7 +291,7 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 		if len(data) != int(ref.Size) {
 			// Torn/partial chunk (crash between data write and index sync).
 			// Treat as a miss so the caller refetches; the subsequent WriteChunk
-			// with correct bytes repairs the file (Task 1 dedup-size check).
+			// with correct bytes repairs the file (it checks the size).
 			return nil, 0, false
 		}
 		return &chunkVal{data: data, ver: ref.Version}, len(data), true

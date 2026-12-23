@@ -1,8 +1,7 @@
 // Package cache: backend.go is the integration glue. cachedBackend decorates
 // an backend.FileSystemBackend with three sub-caches (attr, dir, data) sharing a
 // single byte-budget accountant. Read ops are read-through; mutating ops
-// invalidate the appropriate cache slices per the Phase 4 Sub-spec B
-// per-op invalidation table.
+// invalidate the cache slices that they change.
 package cache
 
 import (
@@ -117,7 +116,7 @@ func NewCachedBackend(inner backend.FileSystemBackend, cfg Config, p *persist.Pe
 		// Subscribe disabled: freshness is TTL-driven only. Mark the
 		// cache globally verified at construction so reads never pay an
 		// extra GetAttrIfChanged RTT — the relaxed TTL is the sole
-		// eviction signal in this mode, matching Sub-spec C behaviour.
+		// eviction signal in this mode.
 		b.validity.markTrustAll()
 	} else if client != nil && volume != "" {
 		// Subscribe enabled and a real gRPC client is available: start

@@ -33,8 +33,8 @@ type Event struct {
 	OriginSession string
 }
 
-// EventBus is the server-side change-event broker. Sub-spec D's
-// mutating handlers call Emit; SubscribeController drains via
+// EventBus is the server-side change-event broker. The
+// mutating handlers call Emit; Subscribe drains via
 // Subscribe. The interface lets us swap in inotify-driven sources
 // later (roadmap future-work).
 type EventBus interface {

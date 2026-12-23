@@ -1,6 +1,6 @@
 package controller
 
-// apply.go — server-side Apply streaming RPC handler (Task 5).
+// apply.go — server-side Apply streaming RPC handler.
 //
 // Apply is a client-streaming RPC: the client sends WalOp messages in seq order
 // and half-closes; the server applies them in order and replies with a single
@@ -214,7 +214,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			continue
 		}
 
-		// Gen-fencing (Task 6): if this op's delegation gen is in the durable
+		// Gen-fencing: if this op's delegation gen is in the durable
 		// revoked-gens set, the client was superseded (machine-death + handoff)
 		// and is replaying a stale WAL segment. Halt the batch at this point:
 		// ack the committed prefix and signal the fence with FS_ESTALE so the

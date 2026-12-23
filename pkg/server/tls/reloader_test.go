@@ -297,7 +297,7 @@ type fakeReloadMetrics struct {
 func (f *fakeReloadMetrics) TLSReloadFailureInc() { f.failures++ }
 func (f *fakeReloadMetrics) TLSReloadSucceeded()  { f.successes++ }
 
-// TestMetricsCountReloadFailureAndSuccess covers OB-M2: a failed reload bumps
+// TestMetricsCountReloadFailureAndSuccess covers: a failed reload bumps
 // the failure counter (every attempt, not just the first of a streak) and a
 // successful reload stamps the success sink.
 func (s *ReloaderSuite) TestMetricsCountReloadFailureAndSuccess() {

@@ -10,7 +10,7 @@ import (
 // EphemeralTLS wraps an in-memory self-signed cert for one test app context.
 type EphemeralTLS struct {
 	ServerCreds         tls.Certificate // pass into credentials.NewTLS on the server
-	ExpectedFingerprint string          // the SHA256: pin the client should expect (unused in PR 1; T6 uses it)
+	ExpectedFingerprint string          // the SHA256: pin the client should expect
 }
 
 // NewEphemeralTLS generates a fresh ECDSA P-256 cert valid for `host`. Each

@@ -35,6 +35,7 @@ type ServerAppTestSuite struct {
 // the context passed to Start triggers a graceful stop and the function
 // returns nil within a reasonable bound.
 func (s *ServerAppTestSuite) TestStart_ContextCancellationShutsDownGracefully() {
+	s.T().Setenv("XDG_STATE_HOME", s.T().TempDir()) // Start writes its certificate there
 	// Find a free port so the test isn't flaky on busy machines.
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	s.Require().NoError(err)

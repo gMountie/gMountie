@@ -13,8 +13,7 @@ import (
 // SymlinkFSTestSuite covers the user-visible promise of the Readlink/Symlink
 // pair: a symlink under the mount can be both read (Readlink) and created
 // (Symlink) by the local process, and following an in-tree symlink resolves
-// to the target's content. This is the gap surfaced during Phase 2 e2e —
-// before this change, every symlink under the mount returned EOPNOTSUPP.
+// to the target's content.
 type SymlinkFSTestSuite struct {
 	suite.Suite
 	testAppCtx *utils.AppTestingContext
@@ -43,8 +42,6 @@ func (s *SymlinkFSTestSuite) TearDownSuite() {
 
 // TestPlantedSymlinkFollowsToTarget plants a symlink server-side and
 // confirms the FUSE client reads it AND follows it to the target's bytes.
-// This is the positive control Phase 2 had to drop because the client
-// returned EOPNOTSUPP — Readlink wasn't implemented end-to-end.
 func (s *SymlinkFSTestSuite) TestPlantedSymlinkFollowsToTarget() {
 	target := filepath.Join(s.volume.GetSrcPath(), "real.txt")
 	s.Require().NoError(os.WriteFile(target, []byte("legit"), 0o644))

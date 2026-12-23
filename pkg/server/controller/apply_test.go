@@ -1,6 +1,6 @@
 package controller
 
-// apply_test.go — tests for the Apply streaming handler (Task 5).
+// apply_test.go — tests for the Apply streaming handler.
 //
 // Key invariants exercised:
 //   - Batch applies in seq order; terminal ApplyAck.Watermark == last seq.
@@ -297,6 +297,21 @@ func (s *ApplySuite) walCreate(path string, seq, gen uint64) *proto.WalOp {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+// TestApply_EndsWithSession: the user behind it may have lost access, so the ops
+// still to come are not applied.
+func (s *ApplySuite) TestApply_EndsWithSession() {
+	s.bindVolume(s.vol)
+	stream := newStubApplyStream(s.ctxWithSession(), s.walCreate("a", 1, 0), s.walCreate("b", 2, 0))
+	stream.onRecv = func(n int) {
+		if n == 1 {
+			s.sessionMgr.ReapIf(func(string, string) bool { return true })
+		}
+	}
+	s.Equal(codes.Aborted, status.Code(s.server.Apply(stream)))
+	s.FileExists(filepath.Join(s.dir, "a"))
+	s.NoFileExists(filepath.Join(s.dir, "b"))
+}
 
 // TestApply_NoSession: missing session_id in context → Unauthenticated.
 func (s *ApplySuite) TestApply_NoSession() {
@@ -682,7 +697,7 @@ func (s *ApplySuite) TestApply_ReleaseOp_NoOp() {
 // the watermark (it would otherwise be applied). The ack carries FS_ESTALE and
 // the committed prefix; the fenced op itself is NOT applied (no dir on disk).
 //
-// This is the corruption-critical test for Task 6: without gen-fencing, a
+// This is the corruption-critical test of fencing: without gen-fencing, a
 // dead holder's stale WAL replay would clobber the new owner's writes.
 func (s *ApplySuite) TestApply_GenFence_RevokedGenHaltsReplay() {
 	const vol = "vol"

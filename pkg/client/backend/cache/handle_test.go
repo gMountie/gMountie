@@ -23,7 +23,7 @@ func (s *CachedHandleTestSuite) TestPathAndUnwrap() {
 func (s *CachedHandleTestSuite) TestUnwrapChainTerminatesAtInner() {
 	// Two layers: cachedHandle wraps cachedHandle wraps a leaf.
 	leaf := iomocks.NewMockFileHandle(s.T())
-	leaf.EXPECT().Unwrap().Return(leaf).Maybe() // leaf is its own unwrap, per Sub-spec A's contract
+	leaf.EXPECT().Unwrap().Return(leaf).Maybe() // leaf is its own unwrap
 	mid := newCachedHandle(leaf, "/mid")
 	outer := newCachedHandle(mid, "/outer")
 	// One Unwrap goes to mid, the next to leaf.

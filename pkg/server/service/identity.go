@@ -3,14 +3,13 @@ package service
 import "github.com/pkg/errors"
 
 // Identity is the resolved server-side identity of a principal on a volume.
-// Caps is carried for Phase 3 (admin capabilities); it is unused in Phase 1a.
 type Identity struct {
 	Principal  string
 	Uid        uint32
 	Gid        uint32            // primary
 	Gids       []uint32          // supplementary, MUST include Gid
-	Caps       []string          // Phase 3 (dac_read/dac_override); empty in 1a
-	UserName   string            // populated by resolvers in 1b-2 (empty in 1a/1b-1)
+	Caps       []string          // dac_read / dac_override
+	UserName   string            // "" when unknown
 	GroupNames map[uint32]string // gid -> name, for groups the caller is in
 	// Mode is the volume's mapping mode (squash/static/system/passthrough),
 	// stamped by resolveIdentity. Surfaced over WhoAmI so the client can decide

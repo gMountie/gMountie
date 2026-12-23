@@ -46,7 +46,7 @@ func (s *PersistedCacheSuite) TestRestartReusesCachedAttr() {
 	// Restart with the same dir; Stat must not hit inner.Stat (the attr
 	// is loaded from persist). The validity tracker starts unverified, so
 	// GetAttrIfChanged is called once to confirm the cached version is still
-	// current — this is correct Sub-spec D behaviour.
+	// current — as it should be.
 	p2, err := persist.Open(persist.Options{Root: s.dir})
 	s.Require().NoError(err)
 	inner2 := iomocks.NewMockFileSystemBackend(s.T())

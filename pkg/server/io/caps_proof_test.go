@@ -119,8 +119,8 @@ func ownerOnlyFixture(t *testing.T) string {
 
 // CapsProofSuite empirically verifies that a raw per-thread SYS_capset can
 // retain CAP_DAC_READ_SEARCH while dropping CAP_DAC_OVERRIDE, and that the
-// kernel enforces the distinction on file access. This underpins the Phase 3
-// dac_read admin capability design (spec §3.4).
+// kernel enforces the distinction on file access. The
+// dac_read capability of static users relies on it.
 type CapsProofSuite struct{ suite.Suite }
 
 func TestCapsProofSuite(t *testing.T) {

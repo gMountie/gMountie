@@ -27,8 +27,8 @@ type ServeCmdTestSuite struct {
 }
 
 func (s *ServeCmdTestSuite) SetupTest() {
-	s.tempDir, _ = os.MkdirTemp("", "serveCmd_test")
-	utils.Must0(s.T(), os.Setenv("HOME", s.tempDir))
+	s.tempDir = s.T().TempDir()
+	s.T().Setenv("HOME", s.tempDir)
 	s.T().Setenv("XDG_CONFIG_HOME", filepath.Join(s.tempDir, ".config"))
 	s.T().Setenv("XDG_DATA_HOME", filepath.Join(s.tempDir, ".local", "share"))
 	configFile = ""
@@ -50,7 +50,6 @@ func (s *ServeCmdTestSuite) SetupTest() {
 
 func (s *ServeCmdTestSuite) TearDownTest() {
 	serverStart = s.originalServerStart
-	utils.Must0(s.T(), os.RemoveAll(s.tempDir))
 }
 
 // TestServeVerboseForcesDebug: `serve -v` used to be a silent no-op (the global

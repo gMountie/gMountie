@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// CachePersistentFSSuite covers Sub-spec C's user-visible promises:
+// CachePersistentFSSuite covers the user-visible promises of the disk cache:
 //  1. Cached chunks survive a client restart against the same cache.Path.
 //  2. Two clients pointed at the same per-volume cache dir fail fast
 //     with ErrCacheLocked (the lock file does its job).

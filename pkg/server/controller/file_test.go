@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -176,6 +177,21 @@ func (s *RpcFileServerTestSuite) TestFlush() {
 	s.Require().NoError(err)
 	s.Assert().NotNil(reply)
 	s.Assert().Equal(proto.FsError_FS_OK, reply.Status)
+}
+
+// TestFlushReportsTheCloseError: some file systems report a failed write only
+// when the file is closed.
+func (s *RpcFileServerTestSuite) TestFlushReportsTheCloseError() {
+	mockFile := new(vfsmock.MockFile)
+	sess, err := s.sessionMgr.Get(s.sessionID)
+	s.Require().NoError(err)
+	fd := sess.RegisterFile("testVolume", "/test/path", mockFile)
+	mockFile.EXPECT().Flush().Return(syscall.ENOSPC)
+	mockFile.EXPECT().Release().Return().Maybe()
+
+	reply, err := s.server.Flush(testAuthedCtx("test-user"), &proto.FlushRequest{Volume: "testVolume", Fd: fd, SessionId: s.sessionID})
+	s.Require().NoError(err)
+	s.Equal(proto.FsError_FS_ENOSPC, reply.Status)
 }
 
 func (s *RpcFileServerTestSuite) TestOpenNonOkDoesNotRegisterFd() {
@@ -628,7 +644,7 @@ func (s *RpcFileServerTestSuite) TestCopyFileRange_Happy() {
 	}
 }
 
-// TestWriteAndFlushCrossVolumeFdRejected pins the SEC-1 fix: an fd opened on
+// TestWriteAndFlushCrossVolumeFdRejected covers: an fd opened on
 // volume A must not be usable with request.Volume = B. The handler must treat
 // the mismatch exactly like an unknown fd (EBADF in-reply) and must NOT stat
 // the path on volume B (no GetVolumeFileSystem/GetAttr against B) nor emit an

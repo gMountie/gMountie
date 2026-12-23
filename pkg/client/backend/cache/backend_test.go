@@ -17,9 +17,8 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// CachedBackendTestSuite covers the per-op invalidation contract from the
-// Phase 4 Sub-spec B spec. One test per row of the table plus read-path
-// hit/miss/negative coverage.
+// CachedBackendTestSuite covers the per-op invalidation contract, plus
+// read-path hit/miss/negative coverage.
 type CachedBackendTestSuite struct {
 	suite.Suite
 	inner *iomocks.MockFileSystemBackend
@@ -909,7 +908,7 @@ func (s *CachedBackendTestSuite) TestMutationFailureDoesNotInvalidate() {
 	s.Assert().True(pos)
 }
 
-// --- Validity-gating tests (Sub-spec D) ---
+// --- Validity-gating tests ---
 
 // newUnverifiedBackend builds a cachedBackend in the default unverified state
 // for gating-path tests. SubscribeEnabled=true with a nil client keeps the

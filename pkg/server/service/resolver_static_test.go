@@ -53,8 +53,8 @@ func (s *StaticResolverSuite) TestPopulatesNames() {
 }
 
 // TestPlumbsCapsFromConfig: a static-mode user's caps come straight from the
-// config table and reach the resolved Identity unmodified. The Phase 3
-// identity-bound FS (T5) consumes these via io.Identity.HasCap; this test
+// config table and reach the resolved Identity unmodified. The
+// identity-bound FS consumes these via io.Identity.HasCap; this test
 // asserts the plumbing into service.Identity remains intact.
 func (s *StaticResolverSuite) TestPlumbsCapsFromConfig() {
 	m := s.mapping()

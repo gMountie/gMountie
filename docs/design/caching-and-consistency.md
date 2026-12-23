@@ -182,9 +182,9 @@ invalidation has a single source of truth.
 ### 2.3 XAttr names cache
 
 Per-entry xattr names are folded into the `ReadDir` reply when the cache is
-enabled — gated by the `with_xattr` flag set in `ListDirRequest`, which the
+enabled — gated by the `with_xattr` flag set in `ReadDirRequest`, which the
 client backend sets only when `cache.enabled = true`. This means a cold
-`ls -la` on a directory costs one `ListDir` RPC instead of N per-file
+`ls -la` on a directory costs one `ReadDir` RPC instead of N per-file
 `ListXAttr` calls, eliminating the O(N) RPC fan-out that is otherwise a
 throughput cliff on high-latency links. The xattr names cache is
 advisory/display-only: ACL enforcement remains server-side and kernel-native,
@@ -428,7 +428,7 @@ subscribed and the point the first event arrives.
 **Server-side event bus:** the server uses a `localEventBus` with a
 `sync.Map[volume → []*subscriber]`. Each subscriber gets a buffered channel
 (size `server.subscribe_buffer_size`, default 256). Fan-out is non-blocking:
-a full subscriber channel is closed, causing the `SubscribeController` to
+a full subscriber channel is closed, causing the `Subscribe` handler to
 tear down that stream with a `ResourceExhausted` error. The client reconnects;
 the drop and the reconnect each start a new trust epoch.
 

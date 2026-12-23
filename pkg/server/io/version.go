@@ -12,9 +12,7 @@ import "github.com/hanwen/go-fuse/v3/fuse"
 // version token down to size<<16. Odd multipliers are invertible mod
 // 2^64, which guarantees each field contributes a full-width mix.
 //
-// Sub-spec D uses this as the Attr.version sent over the wire. Sub-spec
-// C's persisted ChunkRef.Version field (zero in previously-shipped
-// caches) will pick up real values once Sub-spec D lands.
+// It travels as Attr.version, and clients keep it with their cached chunks.
 func VersionFromAttr(a *fuse.Attr) uint64 {
 	if a == nil {
 		return 0

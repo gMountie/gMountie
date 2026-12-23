@@ -1,6 +1,6 @@
 package wal
 
-// wal_test.go — TDD tests for the WAL Coordinator (Task 10a).
+// wal_test.go — tests for the WAL Coordinator.
 //
 // Test coverage:
 //   1. Drain on a DELEGATED path: op lands in BboltLog (Replay shows it) + the
@@ -169,7 +169,7 @@ func (s *CoordinatorSuite) TestDrain_DelegatedPath_ZeroBytePending_NoOpAndWireNo
 // ── Test 4: RecordOp ─────────────────────────────────────────────────────────
 
 func (s *CoordinatorSuite) TestRecordOp_AppendsToLogAndAppliesOverlay() {
-	// RecordOp now admits only write-delegated paths (Task 3): grant the root
+	// RecordOp now admits only write-delegated paths: grant the root
 	// first, or the op is refused with ErrNotDelegated.
 	s.grant("newdir")
 
@@ -203,7 +203,7 @@ func (s *CoordinatorSuite) TestRecordOp_AppendsToLogAndAppliesOverlay() {
 
 func (s *CoordinatorSuite) TestRecordOpLogFailureSkipsApply() {
 	// Grant the root first — RecordOp now admits only write-delegated paths
-	// (Task 3), and this test wants to exercise the Append failure, not the
+	//, and this test wants to exercise the Append failure, not the
 	// admission refusal.
 	s.grant("faildir")
 
@@ -244,7 +244,7 @@ func (s *CoordinatorSuite) TestDrain_NonDelegatedPath_PropagatesWireError() {
 // ── Test 7: Read accessors pass through to Overlay ───────────────────────────
 
 func (s *CoordinatorSuite) TestReadAccessors_PassThroughToOverlay() {
-	// RecordOp now admits only write-delegated paths (Task 3).
+	// RecordOp now admits only write-delegated paths.
 	s.grant("sub")
 
 	// Apply a write via RecordOp so the overlay has data.
@@ -482,7 +482,7 @@ func (s *CoordinatorSuite) TestRebuildOverlay_LeftoverOps_OverlayPopulated() {
 	seedOverlay := NewOverlay()
 	seedCoord := NewCoordinator(seedMgr, seedLog, seedOverlay)
 
-	// RecordOp now admits only write-delegated paths (Task 3).
+	// RecordOp now admits only write-delegated paths.
 	seedMgr.Apply(&proto.DelegationGrant{GrantedRoot: "crash"})
 
 	// Record a Mkdir and a Create op.
@@ -515,7 +515,7 @@ func (s *CoordinatorSuite) TestRebuildOverlay_LeftoverOps_OverlayPopulated() {
 	s.Assert().Len(ops, 2, "log must retain all ops after RebuildOverlay (no truncation)")
 }
 
-// ── Test 11: RecordOp admission (Task 3) ─────────────────────────────────────
+// ── Test 11: RecordOp admission ─────────────────────────────────────
 
 // TestRecordOpStampsGenAndRefusesUndelegated verifies that RecordOp stamps the
 // op with the covering grant's gen (so the server's revoked-gen fence can

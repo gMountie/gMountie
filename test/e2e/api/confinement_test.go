@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// ConfinementWireSuite is the wire-level regression for Phase 2 (spec §3.10).
+// ConfinementWireSuite tests confinement on the wire.
 // It exercises the path the FUSE kernel CAN'T reach by issuing escape attempts
 // directly over the gRPC API: a malicious client that bypasses kernel-side
 // path sanitization is the realistic threat model for an internet-exposed
@@ -51,7 +51,7 @@ func (s *ConfinementWireSuite) fsClient() proto.RpcFsClient {
 }
 
 // assertGetAttrDenied issues GetAttr with `path` and asserts the reply's
-// embedded FUSE status is EACCES (mapped from EXDEV/ELOOP per §3.10).
+// embedded FUSE status is EACCES (mapped from EXDEV/ELOOP).
 func (s *ConfinementWireSuite) assertGetAttrDenied(path string) {
 	s.T().Helper()
 	reply, err := s.fsClient().GetAttr(s.ctx, &proto.GetAttrRequest{

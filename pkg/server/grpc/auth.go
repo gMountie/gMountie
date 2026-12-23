@@ -30,7 +30,7 @@ import (
 // so a revoked client (or a credential-spammer) would otherwise drive an
 // unbounded log stream — an attacker-triggerable log-volume amplification. The
 // AuthFailures counter stays exact (incremented every denial); only the human
-// log is sampled (OB-H1).
+// log is sampled.
 const authWarnInterval = 10 * time.Second
 
 // fullAuthMethods lists every RPC that MUST run the full authService.Authorize
@@ -55,7 +55,7 @@ type AuthInterceptor struct {
 	sessions    service.SessionManager
 	revocation  *service.RevocationStore
 	// metrics is an optional sink for the auth-failure counter. Nil-guarded so
-	// tests and metrics-disabled servers are unaffected (OB-H1).
+	// tests and metrics-disabled servers are unaffected.
 	metrics *metrics.Metrics
 	// warnLast throttles the denial Warn: reason+address -> last log time. The
 	// counter is never throttled.
@@ -107,7 +107,7 @@ func NewAuthInterceptor(authService service.AuthService, sessions service.Sessio
 // (nil-safe) and emits a THROTTLED Warn so a denial — invisible to the
 // downstream finish-call logger and metrics interceptors, which run AFTER auth
 // — is observable without giving a revoked/spamming client an unbounded log
-// faucet (OB-H1).
+// faucet.
 func (i *AuthInterceptor) denied(ctx context.Context, fullMethod, reason string, err error) {
 	method := path.Base(fullMethod)
 	if i.metrics != nil {

@@ -128,8 +128,7 @@ func (s *TortureSuite) addMount(e *env, name string) (mount, func()) {
 	cache := s.cacheCfg()
 	sib, err := e.ctx.NewSiblingClient(&cache)
 	s.Require().NoError(err)
-	v, err := utils.NewTestVolumeWithExistingSrc(e.volume, e.src)
-	s.Require().NoError(err)
+	v := utils.NewTestVolumeWithExistingSrc(s.T(), e.volume, e.src)
 	s.Require().NoError(sib.SingleVolumeMounter.Mount(e.volume, v.GetMountPath()))
 	var once sync.Once
 	unmount := func() {
@@ -365,8 +364,7 @@ func (s *TortureSuite) mountDirect(e *env) (root string, unmount func() error) {
 	cache := s.cacheCfg()
 	sib, err := e.ctx.NewSiblingClientDirect(&cache)
 	r.NoError(err)
-	v, err := utils.NewTestVolumeWithExistingSrc(e.volume, e.src)
-	r.NoError(err)
+	v := utils.NewTestVolumeWithExistingSrc(s.T(), e.volume, e.src)
 	r.NoError(sib.SingleVolumeMounter.Mount(e.volume, v.GetMountPath()))
 	return v.GetMountPath(), func() error {
 		defer func() { _ = sib.Close() }()
@@ -472,7 +470,7 @@ func (s *TortureSuite) TestRestartHolderReturnsAfterWindowKeepsItsWrites() {
 	s.Equal("from A", string(got))
 }
 
-// TestRefusedWriteIsQuarantined (D8): a deferred create whose directory was
+// TestRefusedWriteIsQuarantined: a deferred create whose directory was
 // removed on the server meanwhile is refused at flush. It is quarantined —
 // kept with its data, listed by `gmountie wal status` — not discarded, and the
 // other queued writes still land.

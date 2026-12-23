@@ -288,7 +288,7 @@ func (s *NodeAdapterTestSuite) TestRootSetattr_TimesOnly() {
 
 // TestRootSetattr_GidOnly_ForwardsBitNoStat replaces the old client-side
 // half-fill: with only FATTR_GID set, the client used to Stat first to read
-// the unset uid. The server resolves the unset half now (Task 12), so the
+// the unset uid. The server resolves the unset half now, so the
 // client just forwards the GID bit — no Stat expectation is registered.
 func (s *NodeAdapterTestSuite) TestRootSetattr_GidOnly_ForwardsBitNoStat() {
 	s.backend.EXPECT().SetAttr(mock.Anything, "", mock.MatchedBy(func(in backend.SetAttrIn) bool {
@@ -764,15 +764,19 @@ func TestNodeAdapterTestSuite(t *testing.T) {
 // inodeHandle is a leaf handle that knows its inode.
 type inodeHandle struct {
 	backend.FileHandle
-	ino uint64
+	id backend.FileID
 }
 
-func (h *inodeHandle) FileID() backend.FileID     { return backend.FileID{Ino: h.ino} }
+func (h *inodeHandle) FileID() backend.FileID     { return h.id }
 func (h *inodeHandle) Unwrap() backend.FileHandle { return nil }
 
 // openChild opens child, getting a handle on inode opened.
 func (s *NodeAdapterTestSuite) openChild(child fs.InodeEmbedder, opened uint64) (flags uint32, errno syscall.Errno, released bool) {
-	h := &inodeHandle{ino: opened}
+	return s.openChildID(child, backend.FileID{Ino: opened})
+}
+
+func (s *NodeAdapterTestSuite) openChildID(child fs.InodeEmbedder, opened backend.FileID) (flags uint32, errno syscall.Errno, released bool) {
+	h := &inodeHandle{id: opened}
 	s.backend.EXPECT().Open(mock.Anything, "f", mock.Anything).Return(h, proto.FsError_FS_OK).Once()
 	s.backend.EXPECT().Release(mock.Anything, h).RunAndReturn(
 		func(context.Context, backend.FileHandle) proto.FsError {
@@ -808,6 +812,17 @@ func (s *NodeAdapterTestSuite) TestOpenOfReplacedFile() {
 
 	_, errno, _ = s.openChild(child, 13)
 	s.Equal(syscall.ESTALE, errno, "the next open asks for a lookup again")
+}
+
+// TestOpenOfReusedInodeNumber: the new file may have got the number of the one
+// it replaced; only the generation tells them apart.
+func (s *NodeAdapterTestSuite) TestOpenOfReusedInodeNumber() {
+	if runtime.GOOS != "linux" {
+		s.T().Skip("other kernels do not retry ESTALE")
+	}
+	_, errno, released := s.openChildID(s.childNode("f", 10), backend.FileID{Ino: 10, Gen: 7})
+	s.Equal(syscall.ESTALE, errno)
+	s.True(released)
 }
 
 func (s *NodeAdapterTestSuite) TestOpenOfSameFile() {

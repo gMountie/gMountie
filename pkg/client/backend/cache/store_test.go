@@ -80,8 +80,8 @@ func TestStoreTestSuite(t *testing.T) {
 	suite.Run(t, new(StoreTestSuite))
 }
 
-// PersistedStoreSuite exercises the memory-tier-above-disk fallthrough
-// added by Sub-spec C. Memory hit returns immediately. Memory miss
+// PersistedStoreSuite exercises the memory-tier-above-disk fallthrough.
+// Memory hit returns immediately. Memory miss
 // falls through to disk via the configured Loader/Putter pair; a disk
 // hit promotes the value back into the memory tier so subsequent gets
 // short-circuit.

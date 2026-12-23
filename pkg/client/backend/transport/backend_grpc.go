@@ -55,9 +55,8 @@ type BackendClient struct {
 	// behaviour — no Delegation field is stamped and no Apply is called.
 	// Set via WithDelegationHook.
 	delegation DelegationHook
-	// writeDrain is the optional WAL drain injected by Task 10. nil (the
-	// default) makes newFileHandle pass nil → newWalHandle resolves to
-	// writeDrainToWire — byte-identical to the pre-Task-10 behavior.
+	// writeDrain is the optional WAL drain. nil (the default) writes
+	// straight to the wire (writeDrainToWire).
 	// Set via WithWriteDrain.
 	writeDrain WriteDrain
 

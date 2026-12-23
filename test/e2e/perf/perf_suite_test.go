@@ -55,8 +55,7 @@ type benchEnv struct {
 // created empty (no random files) so benchmarks can seed deterministic data.
 // The transport is bufconn (in-process) by default. Set GMOUNTIE_BENCH_TCP=1
 // to swap to a real loopback TCP listener so tc netem shaping on lo
-// affects the gRPC path — used by `task perf:bench:tcp` for the F4 harness
-// that the Phase 3 final-review flagged as a follow-up.
+// affects the gRPC path — used by `task perf:bench:tcp`.
 func setupBenchEnv(b *testing.B) *benchEnv {
 	b.Helper()
 	// The default-config baseline is the harness default, which mirrors
