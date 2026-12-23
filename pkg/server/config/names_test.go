@@ -38,9 +38,16 @@ func (s *NamesSuite) load(volumes, mapped string) error {
 
 func (s *NamesSuite) TestStaticMappingNamesMustMatchUsers() {
 	s.Require().NoError(s.load("v", "alice"))
-	err := s.load("v", "alcie")
-	s.Require().ErrorContains(err, `user "alice" may use this volume but is missing`)
-	s.Require().ErrorContains(err, "mapping.users.alcie: there is no such user")
+	s.Require().ErrorContains(s.load("v", "alcie"), `user "alice" may use this volume but is missing`)
+}
+
+// TestMappingWithoutUserIsAllowed: a user is added or removed in two edits, and
+// the server accepts the config between them.
+func (s *NamesSuite) TestMappingWithoutUserIsAllowed() {
+	cfg, err := LoadConfigFromString(fmt.Sprintf(namesConfig, namesHash, "v", "alice") +
+		"        bob: {uid: 1002, gid: 1002}\n")
+	s.Require().NoError(err)
+	s.Equal([]string{`volume "v": mapping.users.bob: there is no such user in auth.users`}, cfg.UnusedMappings())
 }
 
 func (s *NamesSuite) TestEnvironmentValuesAreChecked() {

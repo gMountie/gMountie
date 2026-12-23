@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/client/mount"
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 )
 
@@ -42,6 +44,10 @@ type mountState struct {
 	Cache   bool        `json:"cache,omitempty"`
 	WAL     *walSummary `json:"wal,omitempty"`
 	LogPath string      `json:"log_path,omitempty"`
+	// Version is this mount's gMountie release, ServerVersion the server's when
+	// it was mounted ("" when the server did not say).
+	Version       string `json:"version,omitempty"`
+	ServerVersion string `json:"server_version,omitempty"`
 	// Orphaned marks a kernel gMountie mount with no live process: a dead
 	// mountpoint left by a killed or crashed mount (#273). Synthesised by
 	// `gmountie status`, never written to a state file.
@@ -49,6 +55,16 @@ type mountState struct {
 	// Hung marks an orphaned mount that does not answer at all (its stat
 	// times out) rather than failing with ENOTCONN.
 	Hung bool `json:"hung,omitempty"`
+}
+
+// versionNote says so when the mount and its server are different releases; ""
+// when they are not.
+func (st mountState) versionNote() string {
+	if !mount.VersionsMismatch(st.Version, st.ServerVersion) {
+		return ""
+	}
+	return fmt.Sprintf("%s: this mount runs gmountie %s and its server %s; install the same release on both",
+		st.Mountpoint, st.Version, st.ServerVersion)
 }
 
 // walSummary is the write-cache state a mount publishes for `gmountie status`.

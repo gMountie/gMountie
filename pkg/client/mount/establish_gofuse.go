@@ -2,6 +2,7 @@ package mount
 
 import (
 	"os"
+	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/config"
@@ -54,6 +55,11 @@ func establishMount(mountPath, volume, endpoint string, backend backend.FileSyst
 	if err := server.WaitMount(); err != nil {
 		if uerr := server.Unmount(); uerr != nil {
 			_ = lazyUnmount(mountPath)
+		}
+		// The probe reads the volume's folder, so this is the server's answer.
+		if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+			return nil, errors.Errorf("mount fail: the server may not open the folder of volume %q for you (%v) — its admin "+
+				"should check who owns the folder and the volume's mapping", volume, err)
 		}
 		return nil, errors.Wrap(wrapMountError(err), "mount fail")
 	}

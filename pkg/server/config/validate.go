@@ -100,27 +100,42 @@ func (c *Config) checkConsistency() error {
 	return errors.Errorf("config error:\n  - %s", strings.Join(problems, "\n  - "))
 }
 
-// checkStaticUsers compares the names in a static mapping with the users who may
-// open the volume: a misspelt one leaves that user without access. With mtls,
-// certificates may name users the file does not list.
+// checkStaticUsers finds users who may open the volume but are missing from its
+// static mapping: they would have no access. With mtls, certificates may name
+// users the file does not list.
 func (c *Config) checkStaticUsers(where string, v *VolumeConfig, add func(string, ...any)) {
 	auth, ok := c.Auth.(*BasicAuthConfig)
 	if !ok || auth.Type != config.AuthConfigTypeBasic || v.Mapping.Mode != MappingModeStatic {
 		return
 	}
-	known := map[string]bool{}
 	for _, u := range auth.Users {
-		known[u.Username] = true
 		named := slices.Contains(u.Volumes, v.Name) // "*" may cover volumes this user never opens
 		if _, mapped := v.Mapping.Users[u.Username]; named && !mapped {
 			add("%s: user %q may use this volume but is missing from mapping.users", where, u.Username)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(v.Mapping.Users)) {
-		if !known[name] {
-			add("%s: mapping.users.%s: there is no such user in auth.users", where, name)
+}
+
+// UnusedMappings describes names in static mappings that no user has. They do no
+// harm, and adding or removing a user takes two edits, so they are no error; but
+// one may be a typo.
+func (c *Config) UnusedMappings() []string {
+	auth, ok := c.Auth.(*BasicAuthConfig)
+	if !ok || auth.Type != config.AuthConfigTypeBasic {
+		return nil
+	}
+	var out []string
+	for _, v := range c.Volumes {
+		if v.Mapping.Mode != MappingModeStatic {
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(v.Mapping.Users)) {
+			if !slices.ContainsFunc(auth.Users, func(u BasicAuthConfigUser) bool { return u.Username == name }) {
+				out = append(out, fmt.Sprintf("volume %q: mapping.users.%s: there is no such user in auth.users", v.Name, name))
+			}
 		}
 	}
+	return out
 }
 
 // ValidateVolumePaths checks that every configured volume path exists and is a

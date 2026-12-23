@@ -107,6 +107,10 @@ var serveCmd = &cobra.Command{
 			if !os.IsNotExist(err) {
 				return err
 			}
+			if configFile == containerConfig {
+				return fmt.Errorf("config file %s does not exist: put your config into a folder as server.yaml and mount "+
+					"the folder into the container, e.g. -v \"$(pwd)/config:/config:ro\"", containerConfig)
+			}
 			if explicitConfig {
 				return fmt.Errorf("config file %s does not exist (run `gmountie serve` without --config to generate one at %s)",
 					configFile, config.GetDefaultConfigPath(config.DefaultServerConfigFileName))
@@ -175,6 +179,9 @@ var serveCmd = &cobra.Command{
 		return serverStart(ctx, cfg)
 	},
 }
+
+// containerConfig is where the container image looks for the config (Dockerfile).
+const containerConfig = "/config/server.yaml"
 
 // serveCheck is the --check flag.
 var serveCheck bool

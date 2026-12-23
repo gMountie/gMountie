@@ -15,6 +15,7 @@ import (
 
 	"go.gmountie.dev/gmountie/pkg/common/passhash"
 	serverConfig "go.gmountie.dev/gmountie/pkg/server/config"
+	"go.gmountie.dev/gmountie/pkg/server/ops"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/suite"
@@ -192,7 +193,11 @@ func (s *UserCmdSuite) TestReloadReportsTheOutcome() {
 		return `{"config_path":"` + path + `","reaped":2,"revoked_serials":[],"restart_required":["volumes"]}`
 	}
 	status, body := http.StatusOK, answer(s.path)
+	version := "v1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if version != "" {
+			w.Header().Set(ops.VersionHeader, version)
+		}
 		s.Equal(http.MethodPost, r.Method)
 		s.Equal("/ops/acl/reload", r.URL.Path)
 		w.WriteHeader(status)
@@ -216,9 +221,45 @@ func (s *UserCmdSuite) TestReloadReportsTheOutcome() {
 	_, err = s.run(reloadCmd, "")
 	s.Require().ErrorContains(err, "reload rejected: why")
 
+	// Another program on the port, or a server from before an upgrade.
+	version, body = "", "<html>Dashboard</html>"
+	for _, status = range []int{http.StatusOK, http.StatusNotFound, http.StatusForbidden} {
+		_, err = s.run(reloadCmd, "")
+		s.Require().ErrorContains(err, "is not a server of this version")
+		s.NotContains(err.Error(), "html")
+	}
+
 	srv.Close()
 	_, err = s.run(reloadCmd, "")
 	s.Require().ErrorContains(err, "is it running")
+}
+
+// TestUsersOfAStaticMapping: with one uid per user, the mapping and the user are
+// two edits, and each step must leave a config that the server accepts.
+func (s *UserCmdSuite) TestUsersOfAStaticMapping() {
+	const mapping = "    mapping:\n      mode: static\n      users:\n        bob: {uid: 1001, gid: 1001}\n"
+	s.Require().NoError(os.WriteFile(s.path, []byte(userCmdConfig+mapping), 0o600))
+	userAddVolumes = []string{"photos"}
+	_, err := s.run(userAddCmd, "", "carol") // refused before it asks for a password
+	s.Require().ErrorContains(err, "first add carol to its mapping.users")
+
+	s.Require().NoError(os.WriteFile(s.path, []byte(userCmdConfig+mapping+"        carol: {uid: 1002, gid: 1002}\n"), 0o600))
+	_, err = s.run(userAddCmd, "a long password\na long password\n", "carol")
+	s.Require().NoError(err)
+	_, err = s.run(userRemoveCmd, "", "bob")
+	s.Require().NoError(err)
+	_, users := s.config()
+	s.Contains(users, "carol")
+	s.NotContains(users, "bob")
+	out, err := s.runCheck()
+	s.Require().NoError(err)
+	s.Contains(out, "mapping.users.bob: there is no such user")
+}
+
+func (s *UserCmdSuite) TestServeInAContainerWithoutConfig() {
+	configFile = containerConfig
+	_, err := s.run(serveCmd, "")
+	s.Require().ErrorContains(err, "/config:/config:ro")
 }
 
 func (s *UserCmdSuite) TestServeCheck() {

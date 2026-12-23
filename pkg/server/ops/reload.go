@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 
+	"go.gmountie.dev/gmountie/pkg"
 	commonconfig "go.gmountie.dev/gmountie/pkg/common/config"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/principal"
@@ -113,9 +114,14 @@ func (r *Reloader) restartRequired(next *config.Config) []string {
 	return sections
 }
 
+// VersionHeader is on every answer of ReloadHandler. `gmountie reload` tells by
+// it that no other program has the port.
+const VersionHeader = "Gmountie-Version"
+
 // ReloadHandler handles POST /ops/acl/reload.
 func ReloadHandler(r *Reloader) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set(VersionHeader, pkg.GetBuildInfo().Version)
 		if req.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return

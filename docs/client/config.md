@@ -318,6 +318,19 @@ between processes (the `-shm` file), which a network file system can't provide;
 SQLite then reports an I/O error. Use `PRAGMA journal_mode=DELETE`, and
 `PRAGMA mmap_size=0` if you raised it. `direct_io` is not needed for that.
 
+<a id="sqlite"></a>A database file remembers WAL mode, so one that comes from
+elsewhere fails with `disk I/O error` until you switch it. Close every program
+that uses it, then run this in `sqlite3`; without the first line the second one
+fails too:
+
+```sql
+PRAGMA locking_mode=EXCLUSIVE;
+PRAGMA journal_mode=DELETE;
+```
+
+A program that sets WAL mode itself at every start needs that turned off in its
+own settings, or its database on a local disk.
+
 `attr_timeout` and `entry_timeout` both default to 1 s, matching go-fuse's
 built-in default. Raising them cuts GETATTR / LOOKUP round-trips at the cost
 of a wider kernel-side staleness window. **Important:** the Subscribe
@@ -336,7 +349,8 @@ server that runs under its own account. The kernel checks each file's owner and
 mode for them, and files you own look like yours, so others get what the "other"
 permission bits allow. On the server everything still happens with this mount's
 login. Unless root mounts, `/etc/fuse.conf` must contain the line
-`user_allow_other`.
+`user_allow_other`. For containers, see
+[Use a mount in a Docker container](../recipes/mount-in-containers.md).
 
 Example:
 

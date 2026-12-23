@@ -43,6 +43,8 @@ const sidebars = {
       items: [
         'recipes/systemd',
         'recipes/docker',
+        'recipes/mount-at-login',
+        'recipes/mount-in-containers',
         'recipes/caddy-reverse-proxy',
         'recipes/upgrade-and-backup',
       ],

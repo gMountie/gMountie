@@ -15,7 +15,7 @@ gMountie is still at version 0.x: a release may change the configuration or the 
 3. Upgrade the server: replace the binary and restart, `docker compose pull && docker compose up -d`, or `helm upgrade`.
 4. Upgrade the clients: run the installer again, or replace the binary. Mount again.
 
-Image tags are written with a `v`, for example `v0.36.0`.
+Image tags are written with a `v`, for example `v0.37.0`.
 
 `gmountie version <user>@<host>:<port>` shows both versions. The server refuses to start with a setting it doesn't know, and names the line.
 
@@ -49,11 +49,26 @@ Without the old certificate everything still works, but each client reports a ch
 On a client:
 
 ```bash
+gmountie status                       # lists what is mounted
 gmountie unmount ~/shared
-rm "$(command -v gmountie)"
+systemctl --user disable --now gmountie@shared   # if you mount at login
+rm ~/.config/systemd/user/gmountie@.service
+rm "$(command -v gmountie)"           # with sudo when it is in /usr/local/bin
 rm -rf ~/.cache/gmountie ~/.config/gmountie ~/.local/state/gmountie   # cache, settings and known servers
 ```
 
-On the server, stop and remove the service or container, then the binary, `/etc/gmountie` and `/var/lib/gmountie`. Your shared folders stay as they are.
+If you used the write cache, check first that `gmountie wal status` lists nothing: those writes are only in `~/.cache/gmountie`. FUSE itself (`fuse3`, macFUSE) stays, since other programs may use it.
+
+On a server with the systemd unit:
+
+```bash
+sudo systemctl disable --now gmountie
+sudo rm /etc/systemd/system/gmountie.service /usr/local/bin/gmountie
+sudo rm -r /etc/gmountie /var/lib/gmountie
+sudo systemctl daemon-reload
+sudo userdel gmountie                 # if you made that user
+```
+
+A server that you started by hand keeps its files in `~/.config/gmountie` and `~/.local/state/gmountie`. **Its first-run volume is `~/.local/share/gmountie/shared`**: move your files out before you delete that. Folders that you named yourself stay as they are.
 
 With Docker Compose, `docker compose down` keeps the files and `down --volumes` deletes them. With Helm, `helm uninstall` keeps both PVCs until you delete them yourself.

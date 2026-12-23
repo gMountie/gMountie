@@ -40,7 +40,7 @@ fusermount3 --version  # should print
 ```
 
 :::note[Root / `user_allow_other`]
-gMountie mounts as the invoking user, not root. If you see `fusermount3: option allow_other only allowed if 'user_allow_other' is set in /etc/fuse.conf`, you don't need that flag — gMountie doesn't pass `allow_other` by default. If a script of yours does, either remove it or set `user_allow_other` in `/etc/fuse.conf`.
+gMountie mounts as the invoking user, not root. If you see `fusermount3: option allow_other only allowed if 'user_allow_other' is set in /etc/fuse.conf`, `fuse.allow_other` is on, which opens the mount to other users. Turn it off, or add the line `user_allow_other` to `/etc/fuse.conf`. Docker containers need it: see [Use a mount in a Docker container](./recipes/mount-in-containers.md).
 :::
 
 ### `mount: <path>: file exists` or `transport endpoint is not connected`
