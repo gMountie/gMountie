@@ -31,11 +31,3 @@ func (b *cachedBackend) Lseek(ctx context.Context, fh backend.FileHandle, offset
 func (b *cachedBackend) Readlink(ctx context.Context, path string) (string, proto.FsError) {
 	return b.Inner.Readlink(ctx, path)
 }
-
-func (b *cachedBackend) SetLk(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
-	return b.Inner.SetLk(ctx, fh, owner, lk, flags)
-}
-
-func (b *cachedBackend) SetLkw(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
-	return b.Inner.SetLkw(ctx, fh, owner, lk, flags)
-}

@@ -20,7 +20,9 @@ import (
 func (b *BackendClient) Stat(ctx context.Context, path string) (*backend.Attr, proto.FsError) {
 	// Bytes acked but still buffered count towards the size: without this the
 	// server answers with the size before them, and the caller caches it.
-	b.drainPathWriters(ctx, path)
+	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK {
+		return nil, st
+	}
 	res, err := retryOp(b.client, ctx, "GetAttr", classIdempotentRead, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetAttrReply, error) {
 			return b.client.Fs().GetAttr(ctx, &proto.GetAttrRequest{
@@ -43,7 +45,9 @@ func (b *BackendClient) Stat(ctx context.Context, path string) (*backend.Attr, p
 // (nil, true, OK) on NotModified, (newAttr, false, OK) on version change,
 // (nil, false, ENOENT) if the path is gone, (nil, false, EIO) on error.
 func (b *BackendClient) GetAttrIfChanged(ctx context.Context, path string, knownVersion uint64) (*backend.Attr, bool, proto.FsError) {
-	b.drainPathWriters(ctx, path) // see Stat
+	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK { // see Stat
+		return nil, false, st
+	}
 	reply, err := retryOp(b.client, ctx, "GetAttrIfChanged", classIdempotentRead, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetAttrIfChangedReply, error) {
 			return b.client.Fs().GetAttrIfChanged(ctx, &proto.GetAttrIfChangedRequest{
@@ -92,7 +96,9 @@ type listDirResult struct {
 // An empty directory is one empty OK batch → an empty non-nil slice.
 func (b *BackendClient) ListDir(ctx context.Context, path string) ([]backend.DirEntryPlus, proto.FsError) {
 	if b.plusListings {
-		b.drainDirWriters(ctx, path) // the entries carry sizes: see Stat
+		if st := b.drainDirWriters(ctx, path); st != proto.FsError_FS_OK { // the entries carry sizes: see Stat
+			return nil, st
+		}
 	}
 	res, err := retryOp(b.client, ctx, "ReadDir", classIdempotentRead, b.client.MetaTimeout(),
 		func(ctx context.Context) (listDirResult, error) {
@@ -264,7 +270,9 @@ func (b *BackendClient) Symlink(ctx context.Context, target, linkPath string) (*
 // stamped outside retry for idempotency. The reply carries the file's attrs
 // after the link (nil with FS_OK when the server's trailing stat failed).
 func (b *BackendClient) Link(ctx context.Context, oldPath, newPath string) (*backend.Attr, proto.FsError) {
-	b.drainPathWriters(ctx, oldPath) // the reply carries the file's size: see Stat
+	if st := b.drainPathWriters(ctx, oldPath); st != proto.FsError_FS_OK { // the reply carries the file's size: see Stat
+		return nil, st
+	}
 	res, st := mutatePath(b, ctx, "Link",
 		func(ctx context.Context, requestID string) (*proto.LinkReply, error) {
 			return b.client.Fs().Link(ctx, &proto.LinkRequest{
@@ -510,10 +518,14 @@ func (b *BackendClient) DeferredRename(oldPath, newPath string) {
 func (b *BackendClient) DeferredUnlink(path string) { b.open.Unlink(path) }
 
 // DrainWrites implements backend.WriteDrainer.
-func (b *BackendClient) DrainWrites(ctx context.Context, path string) { b.drainPathWriters(ctx, path) }
+func (b *BackendClient) DrainWrites(ctx context.Context, path string) {
+	_ = b.drainPathWriters(ctx, path) // the op that follows drains, and fails, itself
+}
 
 // DrainDirWrites implements backend.WriteDrainer.
-func (b *BackendClient) DrainDirWrites(ctx context.Context, dir string) { b.drainDirWriters(ctx, dir) }
+func (b *BackendClient) DrainDirWrites(ctx context.Context, dir string) {
+	_ = b.drainDirWriters(ctx, dir) // see DrainWrites
+}
 
 // timeToFileTime maps a Go time to the wire FileTime. A nil input yields a
 // nil FileTime — UTIME_OMIT (leave that timestamp unchanged).
@@ -536,7 +548,9 @@ func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.Set
 	// ftruncate/futimens/chmod must not be overtaken by buffered writes that
 	// were acked earlier (a later flush would resurrect truncated bytes or
 	// bump mtime past the requested value).
-	b.drainPathWriters(ctx, path)
+	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK {
+		return nil, st
+	}
 	res, st := mutatePath(b, ctx, "SetAttr",
 		func(ctx context.Context, requestID string) (*proto.SetAttrReply, error) {
 			return b.client.Fs().SetAttr(ctx, &proto.SetAttrRequest{

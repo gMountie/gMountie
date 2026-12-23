@@ -367,8 +367,9 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 // resolves the unset half (no client-side Stat-to-fill). UID/GID are forwarded
 // as LOCAL ids; the identity backend layer (composed outermost) maps
 // local→server on the request and server→local on the reply, so this adapter
-// is namespace-agnostic. The fs.FileHandle argument is ignored, as before —
-// the wire SetAttr is path-based.
+// is namespace-agnostic. The wire SetAttr is path-based, except for a new size
+// that came with a file handle (ftruncate): the right to do that comes from the
+// handle, not from the file's current mode.
 func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	errno := goneIsStale
 	if fh != nil {
@@ -400,7 +401,10 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 		req.Valid |= backend.FATTR_ATIME
 		req.Atime = &atime
 	}
-	if mtime, ok := in.GetMTime(); ok {
+	// Truncating sets the mtime by itself. Setting it explicitly as well takes
+	// ownership of the file, which a mere writer does not have.
+	truncNow := in.Valid&fuse.FATTR_SIZE != 0 && in.Valid&fuse.FATTR_MTIME_NOW != 0
+	if mtime, ok := in.GetMTime(); ok && !truncNow {
 		req.Valid |= backend.FATTR_MTIME
 		req.Mtime = &mtime
 	}
@@ -420,6 +424,17 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 			if a, st = n.backend.FGetAttr(ctx, f.fh); st != proto.FsError_FS_OK {
 				return fserr.ToErrno(st)
 			}
+		}
+		setAttrFromBackend(&out.Attr, a)
+		return 0
+	}
+	if f, ok := fh.(*gMountieFile); ok && req.Valid&backend.FATTR_SIZE != 0 {
+		a, st := n.backend.FSetAttr(ctx, f.fh, req)
+		if st == proto.FsError_FS_OK && a == nil {
+			a, st = n.backend.Stat(ctx, p)
+		}
+		if st != proto.FsError_FS_OK {
+			return fserr.ToErrno(st)
 		}
 		setAttrFromBackend(&out.Attr, a)
 		return 0
@@ -858,12 +873,21 @@ func (f *gMountieFile) Getlk(ctx context.Context, owner uint64, lk *fuse.FileLoc
 
 func (f *gMountieFile) Setlk(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
 	in := backend.FileLock{Start: lk.Start, End: lk.End, Typ: lk.Typ, Pid: lk.Pid}
-	return fserr.ToErrno(f.backend.SetLk(ctx, f.fh, owner, &in, flags))
+	return f.locked(lk, f.backend.SetLk(ctx, f.fh, owner, &in, flags))
 }
 
 func (f *gMountieFile) Setlkw(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
 	in := backend.FileLock{Start: lk.Start, End: lk.End, Typ: lk.Typ, Pid: lk.Pid}
-	return fserr.ToErrno(f.backend.SetLkw(ctx, f.fh, owner, &in, flags))
+	return f.locked(lk, f.backend.SetLkw(ctx, f.fh, owner, &in, flags))
+}
+
+// locked drops the kernel's cached pages of a file that was just locked, so the
+// holder reads what the previous holder wrote.
+func (f *gMountieFile) locked(lk *fuse.FileLock, st proto.FsError) syscall.Errno {
+	if st == proto.FsError_FS_OK && lk.Typ != syscall.F_UNLCK && f.node != nil {
+		_ = f.node.NotifyContent(0, 0) // fails when nothing is cached
+	}
+	return fserr.ToErrno(st)
 }
 
 func (f *gMountieFile) Lseek(ctx context.Context, off uint64, whence uint32) (uint64, syscall.Errno) {

@@ -56,6 +56,13 @@ func isAmbiguousGrpcError(err error) bool {
 	return false
 }
 
+// isUnanswered reports whether err says nothing about the request itself: the
+// server was not reached, did not reply, or no longer knows this session. Bytes
+// that failed this way are worth sending again.
+func isUnanswered(err error) bool {
+	return isRetryableGrpcError(err) || status.Code(err) == codes.Canceled || status.Code(err) == codes.Unauthenticated
+}
+
 // opClass selects the session-change retry policy for an op.
 type opClass int
 
@@ -118,12 +125,23 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		timer := time.AfterFunc(interruptAfter, func() {
 			select {
 			case <-fuseCtx.Done():
-				interrupted.Store(true)
-				cancelBase()
 			case <-base.Done():
+				return
 			}
+			// The kernel reports only the first signal, so keep looking.
+			for !callerWantsOut(fuseCtx) {
+				select {
+				case <-time.After(interruptPoll):
+				case <-base.Done():
+					return
+				}
+			}
+			interrupted.Store(true)
+			cancelBase()
 		})
 		defer timer.Stop()
+	} else if fuseCtx.Value(sharedOutageKey{}) != nil {
+		deadline = out.deadline(start, window)
 	}
 
 	for attempt := 0; ; attempt++ {

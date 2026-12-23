@@ -12,6 +12,7 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 
 - **Keep backups.** gMountie is not a backup: what you delete or overwrite through a mount is gone on the server too. See [what to back up](./recipes/upgrade-and-backup.md).
 - **Written data reaches the server within about 2 seconds**, or right away when the program calls `fsync` or closes the file. If the client machine crashes before that, those last bytes are lost.
+- **When the server is away, those bytes wait** and are sent when it is back. After more than a minute (`server.session.grace_period`) without a connection, files that were open have to be reopened: the program gets an error, and what it wrote in the meantime is lost.
 - **An error on save or close is real.** It means that the server did not store everything, for example because its disk is full. Keep the original until the copy succeeded.
 - **Every version may break the last one.** Run the same version on client and server, and read the release notes before you upgrade.
 
@@ -23,7 +24,7 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 | **Changes by other clients** | Pushed right away. |
 | **Changes made on the server itself** | Seen within 30 seconds (`cache.attr_ttl` and `cache.dir_ttl`). |
 | **File watching** (`inotify`, editors that reload) | Reports only changes made through the same mount. |
-| **Locks** (`flock`, `fcntl`) | Held on the server, so they work between clients. A server restart drops them. |
+| **Locks** (`flock`, `fcntl`) | Held on the server, so they work between clients: whoever gets the lock sees what the previous holder wrote. A server restart drops them. |
 | **Databases** | Not a good place for a busy database. SQLite works with `PRAGMA journal_mode=DELETE`; its WAL mode does not. |
 | **Shared writable `mmap`** | Can crash a program when the server is unreachable. [`fuse.direct_io`](./client/config.md#fuse-options) makes it fail cleanly instead. |
 | **Two clients writing one file** | Without locks the last write wins. |

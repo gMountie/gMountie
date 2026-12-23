@@ -583,8 +583,10 @@ func resolverDialTarget(endpoint string) string {
 	return "passthrough:///" + endpoint
 }
 
-// reconnectMaxDelay caps the gRPC reconnect backoff (see getDialOptions).
-const reconnectMaxDelay = 5 * time.Second
+// reconnectMaxDelay caps the gRPC reconnect backoff (see getDialOptions). With
+// its jitter it stays below the time a file operation waits during a long
+// outage (transport's outageGrace), so one started after it ended succeeds.
+const reconnectMaxDelay = 2 * time.Second
 
 func (c *ClientImpl) getDialOptions() []grpc.DialOption {
 	streamInterceptors := append(

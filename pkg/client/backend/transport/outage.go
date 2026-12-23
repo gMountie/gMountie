@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -12,8 +13,11 @@ const (
 	// op has run this long. Earlier interrupts are ignored, since they are
 	// mostly spurious (the Go runtime preempts threads with signals).
 	interruptAfter = 2 * time.Second
+	// interruptPoll is how often a waiting op looks again.
+	interruptPoll = 200 * time.Millisecond
 	// outageGrace is how long an op may still retry when the server has already
-	// been unreachable for a whole retry window.
+	// been unreachable for a whole retry window. Longer than the client's
+	// reconnect backoff, so an op started when the server is back succeeds.
 	outageGrace = 3 * time.Second
 )
 
@@ -70,6 +74,23 @@ func (o *outage) deadline(start time.Time, window time.Duration) time.Time {
 		return grace
 	}
 	return shared
+}
+
+// over reports whether an outage is on and an op started at start has used up
+// its share of the window.
+func (o *outage) over(now, start time.Time, window time.Duration) bool {
+	o.mu.Lock()
+	ongoing := !o.first.IsZero()
+	o.mu.Unlock()
+	return ongoing && now.After(o.deadline(start, window))
+}
+
+type sharedOutageKey struct{}
+
+// withSharedOutage marks a write whose bytes are kept when it fails: it shares
+// the retry window with the ops before it, like an interactive op.
+func withSharedOutage(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sharedOutageKey{}, true)
 }
 
 // outageClient is a gRPC client with the outage state its ops share.

@@ -712,10 +712,20 @@ func (r *RpcFileServerImpl) FSetAttr(ctx context.Context, request *proto.FSetAtt
 		return &proto.FSetAttrReply{Status: proto.FsError_FS_EBADF}, nil
 	}
 	defer entry.ReleaseRef()
+	path := entry.Path()
+	if path != "" {
+		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, path); st != proto.FsError_FS_OK {
+			return &proto.FSetAttrReply{Status: st}, nil
+		}
+	}
 	in := wireSetAttrIn(request.Valid, request.Mode, request.Uid, request.Gid, request.Size, request.Atime, request.Mtime)
 	var st syscall.Errno
-	if rs := fs.RunAs(ctx, func() { _, st = entry.File.SetAttr(in) }); rs != fuse.OK {
+	var mutated bool
+	if rs := fs.RunAs(ctx, func() { mutated, st = entry.File.SetAttr(in) }); rs != fuse.OK {
 		return &proto.FSetAttrReply{Status: fserr.FromErrno(rs)}, nil
+	}
+	if mutated && path != "" { // even if a later field failed
+		r.emitMutatedFd(ctx, request.Volume, path, request.Caller)
 	}
 	if st != fuse.OK {
 		return &proto.FSetAttrReply{Status: fserr.FromErrno(st)}, nil
