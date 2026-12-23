@@ -19,6 +19,7 @@ type fdState struct {
 	fd        uint64
 	sessionID string
 	epoch     string // server boot epoch this fd was opened/reopened against
+	ino       uint64 // inode of the open file (0 = unknown)
 }
 
 // grpcFileHandle is the per-fd state returned by Open/Create. The FUSE
@@ -66,6 +67,9 @@ type grpcFileHandle struct {
 	prefetchMu sync.Mutex
 	released   bool
 }
+
+// Ino implements backend.InodeHandle.
+func (h *grpcFileHandle) Ino() uint64 { return h.state.Load().ino }
 
 // Path returns the path this handle was opened against.
 func (h *grpcFileHandle) Path() string { return h.path.Get() }
@@ -144,7 +148,7 @@ func newGrpcFileHandle(
 func (b *BackendClient) newFileHandle(
 	client grpcclient.Client,
 	volume, path string,
-	fd uint64,
+	fd, ino uint64,
 	flags uint32,
 	caller *proto.Caller,
 	ioTimeout time.Duration,
@@ -153,6 +157,7 @@ func (b *BackendClient) newFileHandle(
 	cfg grpcclient.PerFileConfig,
 ) backend.FileHandle {
 	leaf := newGrpcFileHandle(client, volume, path, fd, flags, caller, ioTimeout, sessionID, epoch, cfg)
+	leaf.state.Load().ino = ino // not shared yet
 	wh := newWalHandle(b, leaf, cfg.WriteCoalesceBytes, b.writeDrain)
 	b.open.Add(leaf.path)
 	b.registerWriter(wh)

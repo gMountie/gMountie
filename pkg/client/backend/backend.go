@@ -119,6 +119,27 @@ type StatFs struct {
 	Frsize  uint32
 }
 
+// InodeHandle is implemented by leaf handles that know which inode is open.
+type InodeHandle interface {
+	Ino() uint64
+}
+
+// HandleIno returns the inode fh is open on, or 0 if unknown. A path may come to
+// name another file while the handle stays open.
+func HandleIno(fh FileHandle) uint64 {
+	for fh != nil {
+		if h, ok := fh.(InodeHandle); ok {
+			return h.Ino()
+		}
+		next := fh.Unwrap()
+		if next == fh {
+			break
+		}
+		fh = next
+	}
+	return 0
+}
+
 // FileHandle is an opaque per-open-file handle returned by Open/Create and
 // passed to Read/Write/Flush/Fsync/Release. Implementations may hold
 // session+fd, a readahead state, a write coalescer, and a per-handle ctx.

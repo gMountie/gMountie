@@ -294,16 +294,16 @@ func (c *attrCache) invalidatePrefix(path string) {
 	c.st.invalidateSubtree(path, diskPrefix, c.gen.bumpPrefix) // see store.invalidateKey
 }
 
-// bumpParentEntryAdded refreshes a cached parent directory's attr after a child
-// was created under it, instead of evicting it. Adding an entry advances the
+// bumpParentEntry refreshes a cached parent directory's attr after a file or
+// symlink was created or removed in it, instead of evicting it. That advances the
 // directory's mtime and ctime but leaves mode/uid/gid (what default_permissions
 // checks) and nlink (regular-file/symlink children don't change a dir's link
 // count) untouched — so the cached entry stays correct and the kernel's
 // permission checks + the app's dir stats keep hitting cache instead of taking
 // a full GetAttr per child. No-op when no positive entry is cached (the next
-// Stat populates it). NOTE: only safe for file/symlink creates; a Mkdir bumps
+// Stat populates it). NOTE: only for files and symlinks; a Mkdir bumps
 // the parent's nlink, so callers keep evicting the parent there.
-func (c *attrCache) bumpParentEntryAdded(path string) {
+func (c *attrCache) bumpParentEntry(path string) {
 	tok := c.gen.token(path) // read-modify-write: an invalidation in between wins
 	e := c.st.get(path)
 	if e == nil {
@@ -322,7 +322,9 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 	// Keep the prior trust stamp: a local create only proves the parent's
 	// times moved, not that the rest of the cached entry is current.
 	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), ae.epoch.Load())
-	c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) })
+	if !c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) }) {
+		c.invalidate(path) // see bumpSize
+	}
 }
 
 // bumpSize optimistically updates a cached positive entry after a local write
@@ -334,7 +336,10 @@ func (c *attrCache) bumpParentEntryAdded(path string) {
 // next Stat then populates it and later writes bump that. Returns true when an
 // entry was updated, so the caller can stamp the path verified to keep the
 // post-write GetAttr served from cache.
-func (c *attrCache) bumpSize(path string, writtenEnd, written int64, epoch uint64) bool {
+//
+// ino is the inode written to (0 = unknown): if path names another file by now,
+// its entry is left alone.
+func (c *attrCache) bumpSize(path string, ino uint64, writtenEnd, written int64, epoch uint64) bool {
 	// A Stat or listing in flight sampled the file before this write: it must
 	// not insert its older size afterwards (with or without an entry to bump).
 	c.gen.bump(path)
@@ -349,6 +354,9 @@ func (c *attrCache) bumpSize(path string, writtenEnd, written int64, epoch uint6
 	}
 	if !attrCacheable(ae.attr) {
 		c.st.remove(path) // the next Stat asks the server
+		return false
+	}
+	if ino != 0 && ae.attr.Ino != ino {
 		return false
 	}
 	updated := *ae.attr // copy; never mutate the pointer get() shares with readers
@@ -367,7 +375,14 @@ func (c *attrCache) bumpSize(path string, writtenEnd, written int64, epoch uint6
 	updated.Mtime = uint64(now.Unix())
 	updated.Mtimensec = uint32(now.Nanosecond())
 	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), epoch)
-	return c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) })
+	if !c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) }) {
+		// Refused, maybe for a change elsewhere that shares the generation: the
+		// entry still there has the size from before this write. Served, it made
+		// mv and cp copy a shorter file.
+		c.invalidate(path)
+		return false
+	}
+	return true
 }
 
 // attrFixedOverheadBytes approximates the per-entry resident cost that does

@@ -27,6 +27,7 @@ const (
 	unlinkReasonGhost        = "ghost"         // ghost sweep reclaimed a dangling chunk
 	unlinkReasonOrphan       = "orphan"        // orphan sweep reclaimed an unreferenced chunk
 	unlinkReasonBudget       = "budget"        // disk-budget eviction
+	unlinkReasonDamaged      = "damaged"       // content no longer matches its hash
 )
 
 // GCMetrics is the optional, nil-safe metrics sink for the persist GC and
@@ -169,14 +170,8 @@ func Open(opts Options) (*Persist, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := bolt.Open(filepath.Join(opts.Root, "meta.db"), 0o600, &bolt.Options{Timeout: time.Second, NoSync: true})
+	db, wiped, err := openMeta(opts.Root)
 	if err != nil {
-		_ = lock.release()
-		return nil, errors.Wrap(err, "open meta.db")
-	}
-	wiped, err := ensureSchema(db)
-	if err != nil {
-		_ = db.Close()
 		_ = lock.release()
 		return nil, err
 	}

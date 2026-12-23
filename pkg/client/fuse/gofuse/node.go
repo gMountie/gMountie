@@ -306,6 +306,9 @@ func (n *gMountieNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno
 	return fs.NewListDirStream(fuseEntries), 0
 }
 
+// retriesStale: the kernel answers ESTALE by looking the name up again, once.
+const retriesStale = runtime.GOOS == "linux"
+
 // goneIsStale maps the errno of an operation the kernel addressed to an
 // EXISTING inode by path (getattr/open/setattr/readlink/access/xattrs). A
 // server ENOENT there means the inode's path vanished — a peer deleted or
@@ -317,7 +320,7 @@ func (n *gMountieNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno
 // torture harness (a peer unlink, then a local create of the same name).
 // Linux only: other kernels do not retry ESTALE, so ENOENT is kept there.
 func goneIsStale(st proto.FsError) syscall.Errno {
-	if st == proto.FsError_FS_ENOENT && runtime.GOOS == "linux" {
+	if st == proto.FsError_FS_ENOENT && retriesStale {
 		return syscall.ESTALE
 	}
 	return fserr.ToErrno(st)
@@ -488,6 +491,10 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 	if st != proto.FsError_FS_OK {
 		return nil, 0, goneIsStale(st)
 	}
+	if n.replaced(ctx, p, h) {
+		_ = n.backend.Release(ctx, h)
+		return nil, 0, syscall.ESTALE
+	}
 	var fuseFlags uint32
 	if n.wantDirectIO(p) {
 		fuseFlags = fuse.FOPEN_DIRECT_IO
@@ -495,6 +502,20 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 	f := &gMountieFile{backend: n.backend, fh: h}
 	n.trackOpen(f)
 	return f, fuseFlags, 0
+}
+
+// replaced reports whether h, just opened by path, is another file than the one
+// the kernel knows as this inode: someone renamed a new file onto the name since
+// the lookup. Its data would end up among the old file's cached pages, so the
+// kernel must look the name up again (see goneIsStale). A fresh stat has to
+// confirm it, for file systems whose inode numbers are not stable.
+func (n *gMountieNode) replaced(ctx context.Context, p string, h backend.FileHandle) bool {
+	ino, want := backend.HandleIno(h), n.StableAttr().Ino
+	if !retriesStale || ino == 0 || ino == want || want >= backend.SyntheticInoBase {
+		return false
+	}
+	a, st := n.backend.Stat(ctx, p)
+	return st == proto.FsError_FS_OK && a.Ino == ino
 }
 
 // --- Create ---

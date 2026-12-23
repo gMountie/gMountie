@@ -1,6 +1,8 @@
 package persist_test
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,6 +45,97 @@ func (s *PersistOpenSuite) TestDualOpenFailsWithErrCacheLocked() {
 	_, err = persist.Open(persist.Options{Root: s.dir, LockAcquireTimeout: -1})
 	s.Require().Error(err)
 	s.Assert().ErrorIs(err, persist.ErrCacheLocked, "want ErrCacheLocked, got %v", err)
+}
+
+// fill puts enough into the index for it to span many pages.
+func (s *PersistOpenSuite) fill() {
+	p, err := persist.Open(persist.Options{Root: s.dir})
+	s.Require().NoError(err)
+	for i := range 2000 {
+		s.Require().NoError(p.PutAttrBytes(fmt.Sprintf("dir/file-%04d", i), make([]byte, 200)))
+	}
+	s.Require().NoError(p.Close())
+}
+
+// TestDamagedIndexIsReplaced: bbolt panics, or faults, on a damaged file. That
+// must cost the cache, not the mount.
+func (s *PersistOpenSuite) TestDamagedIndexIsReplaced() {
+	db := filepath.Join(s.dir, "meta.db")
+	overwrite := func(off int64, n int) func() {
+		return func() {
+			f, err := os.OpenFile(db, os.O_RDWR, 0)
+			s.Require().NoError(err)
+			defer f.Close()
+			junk := make([]byte, n)
+			r := rand.New(rand.NewPCG(1, 2))
+			for i := range junk {
+				junk[i] = byte(r.Uint32())
+			}
+			_, err = f.WriteAt(junk, off)
+			s.Require().NoError(err)
+		}
+	}
+	for name, damage := range map[string]func(){
+		"garbage":       overwrite(0, 200_000),
+		"empty":         func() { s.Require().NoError(os.Truncate(db, 0)) },
+		"cut short":     func() { s.Require().NoError(os.Truncate(db, 64<<10)) },
+		"middle":        overwrite(16<<10, 40_000),
+		"zeroed middle": func() { s.zero(db, 16<<10, 40_000) },
+	} {
+		s.Run(name, func() {
+			s.fill()
+			damage()
+			p, err := persist.Open(persist.Options{Root: s.dir})
+			s.Require().NoError(err)
+			defer p.Close()
+			s.Require().NoError(p.PutAttrBytes("k", []byte("v")))
+			v, ok, err := p.GetAttrBytes("k")
+			s.Require().NoError(err)
+			s.True(ok)
+			s.Equal("v", string(v))
+		})
+	}
+}
+
+func (s *PersistOpenSuite) zero(path string, off int64, n int) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	s.Require().NoError(err)
+	defer f.Close()
+	_, err = f.WriteAt(make([]byte, n), off)
+	s.Require().NoError(err)
+}
+
+// TestIntactIndexIsKept: the check on open does not cost a sound cache.
+func (s *PersistOpenSuite) TestIntactIndexIsKept() {
+	s.fill()
+	p, err := persist.Open(persist.Options{Root: s.dir})
+	s.Require().NoError(err)
+	defer p.Close()
+	_, ok, err := p.GetAttrBytes("dir/file-0042")
+	s.Require().NoError(err)
+	s.True(ok)
+}
+
+// TestDamagedChunkIsAMiss: same size, other content. It is removed, so that the
+// right bytes can be stored again.
+func (s *PersistOpenSuite) TestDamagedChunkIsAMiss() {
+	p, err := persist.Open(persist.Options{Root: s.dir})
+	s.Require().NoError(err)
+	defer p.Close()
+	data := []byte("some file content")
+	hash, _, err := p.WriteChunk(data)
+	s.Require().NoError(err)
+	files, err := filepath.Glob(filepath.Join(s.dir, "chunks", "*", "*", "*"))
+	s.Require().NoError(err)
+	s.Require().Len(files, 1)
+	s.Require().NoError(os.WriteFile(files[0], []byte("some fil3 content"), 0o600))
+	_, err = p.ReadChunk(hash)
+	s.Require().Error(err)
+	_, _, err = p.WriteChunk(data)
+	s.Require().NoError(err)
+	got, err := p.ReadChunk(hash)
+	s.Require().NoError(err)
+	s.Equal(data, got)
 }
 
 // TestOpenRetriesUntilPriorOwnerReleases proves the unmount-then-remount

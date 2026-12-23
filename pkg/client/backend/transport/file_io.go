@@ -43,7 +43,7 @@ func (b *BackendClient) Open(ctx context.Context, path string, flags uint32) (ba
 		return nil, res.Status
 	}
 	return b.newFileHandle(
-		b.client, b.volume, path, res.Fd, flags, caller,
+		b.client, b.volume, path, res.Fd, res.Ino, flags, caller,
 		b.client.IOTimeout(), b.client.SessionID(), b.client.BootEpoch(),
 		b.perFileConfig(),
 	), proto.FsError_FS_OK
@@ -84,7 +84,7 @@ func (b *BackendClient) Create(ctx context.Context, parent, name string, flags, 
 	}
 	b.applyGrant(res.GetGrant())
 	fh := b.newFileHandle(
-		b.client, b.volume, path, res.Fd, flags, caller,
+		b.client, b.volume, path, res.Fd, res.GetAttributes().GetIno(), flags, caller,
 		b.client.IOTimeout(), b.client.SessionID(), b.client.BootEpoch(),
 		b.perFileConfig(),
 	)

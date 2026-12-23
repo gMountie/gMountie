@@ -153,6 +153,11 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
 			if reply.Fd == 0 {
 				reply.Status = proto.FsError_FS_EMFILE // per-session fd cap (or session reaped)
+				return reply, nil
+			}
+			var attr fuse.Attr
+			if file.GetAttr(&attr) == fuse.OK {
+				reply.Ino = attr.Ino
 			}
 		}
 		return reply, nil

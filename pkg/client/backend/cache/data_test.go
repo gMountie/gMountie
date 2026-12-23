@@ -280,6 +280,69 @@ func (s *DataCacheTestSuite) TestInvalidateRangeDropsReaderOfStaleDisk() {
 	s.Assert().Nil(c.get("/f", 0), "stale disk bytes read during the invalidation must not be served afterwards")
 }
 
+// lateUndoPersist stops the persist worker right after it wrote a chunk ref.
+type lateUndoPersist struct {
+	stalePersist
+	mu      sync.Mutex
+	ref     *persist.ChunkRef
+	written chan struct{}
+	resume  chan struct{}
+}
+
+func (p *lateUndoPersist) WriteChunk([]byte) ([16]byte, bool, error) { return [16]byte{1}, false, nil }
+
+func (p *lateUndoPersist) PutChunkRef(_ string, _ int, ref persist.ChunkRef) error {
+	p.mu.Lock()
+	p.ref = &ref
+	p.mu.Unlock()
+	close(p.written)
+	<-p.resume
+	return nil
+}
+
+func (p *lateUndoPersist) GetChunkRef(string, int) (persist.ChunkRef, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ref == nil {
+		return persist.ChunkRef{}, false, nil
+	}
+	return *p.ref, true, nil
+}
+
+func (p *lateUndoPersist) InvalidatePathChunks(string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ref = nil
+	return nil
+}
+
+func (p *lateUndoPersist) InvalidateChunkRange(path string, _, _ int) error {
+	return p.InvalidatePathChunks(path)
+}
+
+// TestChunkBeingPersistedIsNotLoaded: an invalidation ran while the worker was
+// writing the chunk. Until the worker has undone that, its ref is on disk and
+// must not be read back.
+func (s *DataCacheTestSuite) TestChunkBeingPersistedIsNotLoaded() {
+	stale := []byte("stale")
+	p := &lateUndoPersist{stalePersist: stalePersist{stale: stale}, written: make(chan struct{}), resume: make(chan struct{})}
+	c := newDataCacheWithChunkPersist(newAccountant(1<<20, 0), 1024, p, metrics.NopRecorder{})
+	c.put("/f", 0, stale)
+	c.invalidatePath("/g") // unrelated
+	<-p.written
+	p.mu.Lock()
+	ref := p.ref
+	p.mu.Unlock()
+	c.invalidatePath("/f")
+	p.mu.Lock()
+	p.ref = ref // the write lands after the invalidation cleaned the disk
+	p.mu.Unlock()
+	s.Nil(c.get("/f", 0), "read while the worker has not checked yet")
+	close(p.resume)
+	c.Close()
+	s.Nil(c.get("/f", 0), "undone")
+}
+
 // TestInvalidatePathUsesPerPathIndex: invalidating one file drops exactly its
 // chunks via the per-path index (no scan), and the index never holds keys
 // the memory tier no longer has (eviction and removal keep it in step).
