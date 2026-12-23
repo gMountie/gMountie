@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -43,6 +44,13 @@ A config file with a mistake is refused and changes nothing.`,
 
 func init() {
 	rootCmd.AddCommand(reloadCmd)
+}
+
+// sameFile reports whether two paths name one file.
+func sameFile(a, b string) bool {
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
 func requestReload(cmd *cobra.Command, opsCfg serverConfig.OpsConfig) error {
@@ -82,8 +90,13 @@ func requestReload(cmd *cobra.Command, opsCfg serverConfig.OpsConfig) error {
 	if err := json.Unmarshal(body, &res); err != nil {
 		return fmt.Errorf("unexpected answer from %s: %w", addr, err)
 	}
+	if !sameFile(res.ConfigPath, serverConfigPath()) {
+		return fmt.Errorf("the server on %s uses another config file, %s, and has reloaded that one; "+
+			"%s is not in use there. If you run several servers, give each its own server.ops.addr",
+			addr, res.ConfigPath, serverConfigPath())
+	}
 	out := cmd.OutOrStdout()
-	_, _ = fmt.Fprintf(out, "Reloaded. Sessions ended: %d\n", res.Reaped)
+	_, _ = fmt.Fprintf(out, "Reloaded %s. Sessions ended: %d\n", res.ConfigPath, res.Reaped)
 	if len(res.RestartRequired) > 0 {
 		_, _ = fmt.Fprintf(out, "Restart the server to apply the changes to: %s\n", strings.Join(res.RestartRequired, ", "))
 	}

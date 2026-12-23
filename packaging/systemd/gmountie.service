@@ -3,13 +3,18 @@ Description=gMountie server
 Documentation=https://docs.gmountie.dev
 After=network-online.target
 Wants=network-online.target
+# Every volume's path. If one is on a disk of its own, the server then starts
+# after that disk is mounted, and not on the empty folder below it.
+RequiresMountsFor=/srv/shared
 
 [Service]
 # The owner of the shared files: everything clients do happens as this user.
 User=gmountie
 Group=gmountie
 ExecStart=/usr/local/bin/gmountie serve -c /etc/gmountie/server.yaml
-# Re-reads users, passwords, volumes and certificates without a restart.
+# Applies changed users, passwords and access rules without a restart. Other
+# changes need `systemctl restart`. A file with a mistake fails the reload.
+ExecReload=/usr/local/bin/gmountie serve --check -c /etc/gmountie/server.yaml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s

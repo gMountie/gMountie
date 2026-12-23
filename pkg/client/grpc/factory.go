@@ -2,7 +2,8 @@ package grpc
 
 import (
 	"context"
-	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -488,5 +489,5 @@ func resolveMetaTimeout(cfg *config.Config) time.Duration {
 
 // createEndpoint creates the endpoint from the client config
 func createEndpoint(cfg *config.ServerConfig) string {
-	return fmt.Sprintf("%s:%d", cfg.Address, cfg.Port)
+	return net.JoinHostPort(cfg.Address, strconv.FormatUint(uint64(cfg.Port), 10))
 }

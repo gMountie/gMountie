@@ -18,9 +18,9 @@ Make a password hash. The command asks for the password:
 docker run --rm -it ghcr.io/gmountie/gmountie-server genpass
 ```
 
-Put it into a config:
+Put it into a config file, in a folder of its own:
 
-```yaml title="server.yaml"
+```yaml title="config/server.yaml"
 server:
   address: 0.0.0.0
   port: 9449
@@ -40,13 +40,15 @@ Start the server with the folder you want to share:
 ```bash
 docker run -d --name gmountie --restart unless-stopped \
   -p 9449:9449 \
-  -v "$(pwd)/server.yaml:/config.yaml:ro" \
+  -v "$(pwd)/config:/config:ro" \
   -v /srv/shared:/data \
   -v gmountie-state:/state \
   ghcr.io/gmountie/gmountie-server
 ```
 
-- **The user must match the folder's owner.** The server reads and writes as uid 1000. If `/srv/shared` belongs to somebody else, add `--user "$(stat -c %u:%g /srv/shared)"`, and use a folder instead of the named volume for `/state`, owned by that same user.
+- **The user must match the folder's owner.** The server reads and writes as uid 1000. If `/srv/shared` belongs to somebody else, add `--user "$(stat -c %u:%g /srv/shared)"`, and use a folder instead of the named volume for `/state`, owned by that same user. If it belongs to root, give it to uid 1000 (`sudo chown 1000:1000 /srv/shared`). The server logs a warning at start when it may not write to a folder.
+- **Mount the config folder, not the single file.** Editors and `gmountie user` replace the file, and a container with only the file mounted keeps the old one.
+- **One volume per file system.** Another disk or bind mount *inside* `/data` shows up as a folder that nobody can open. Mount it next to `/data` and [share it as a volume of its own](../limitations.md#files-and-programs).
 - **Keep `/state`.** It holds the TLS certificate that clients remember. With a new certificate they refuse to connect.
 
 Then mount it from a client: `mkdir -p ~/shared && gmountie mount admin@<host>:9449/shared ~/shared`.
@@ -70,19 +72,13 @@ services:
     volumes:
       - data-volume:/data
       - state-volume:/state      # TLS certificate and session state
-    configs:
-      - source: server-config
-        target: /config.yaml
+      - ./config:/config:ro      # the folder, so that edits are seen
     ports:
       - "${GRPC_BIND:-127.0.0.1}:${GRPC_PORT:-9449}:9449"
 
 volumes:
   data-volume:
   state-volume:
-
-configs:
-  server-config:
-    file: config.yaml
 ```
 
 ```bash
@@ -90,13 +86,25 @@ docker compose up -d
 docker compose ps            # "healthy" after a few seconds
 ```
 
-As shipped, `config.yaml` has the login `demo` / `demo`, and the port accepts connections from this machine only. To open it to other hosts:
+As shipped, `config/server.yaml` has the login `demo` / `demo`, and the port accepts connections from this machine only. To open it to other hosts:
 
-1. Run `docker compose run --rm server genpass` and put the hash into `config.yaml`.
+1. Run `docker compose run --rm server genpass` and put the hash into `config/server.yaml`.
 2. Set `GRPC_BIND=0.0.0.0` in a `.env` file next to the compose file.
 3. `docker compose up -d --force-recreate`
 
 To share a folder of the host, replace `data-volume:/data` with `/srv/shared:/data` and set `user:` to its owner. `docker compose down` keeps both volumes; `docker compose down --volumes` deletes them, **with the files in them**.
+
+## Change users
+
+Run `gmountie user` in a container of its own that may write to the config folder, then tell the server to reload:
+
+```bash
+docker run --rm -it --user "$(id -u):$(id -g)" -v "$(pwd)/config:/config" \
+  ghcr.io/gmountie/gmountie-server user add alice --volumes shared -c /config/server.yaml
+docker exec gmountie gmountie reload -c /config/server.yaml
+```
+
+`user passwd`, `user remove` and `user list` work the same way, and so does editing the file by hand. With Compose the second command is `docker compose exec server gmountie reload -c /config/server.yaml`. A reload applies users, passwords and access rules; after other changes, restart the container.
 
 ## Health and metrics
 
@@ -111,7 +119,7 @@ To let Prometheus scrape it, set [`server.plain_metrics_addr`](../server/config.
 ## Good to know
 
 - **Server only.** Mounting needs the host's FUSE, so run the client on the host.
-- **Per-user identities** (`static`, `system` or `passthrough` [mapping](../concepts/identity.mdx)) need a server that runs as root with some capabilities. The image's default user can't do that; every file belongs to the container's user.
+- **Per-user identities** (`static`, `system` or `passthrough` [mapping](../concepts/identity.mdx)) need a server that runs as root: `--user 0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN`. The image's default user can't do that; every file belongs to the container's user.
 - **A certificate that browsers and clients trust** needs a [reverse proxy](./caddy-reverse-proxy.md), or your own `server.tls.cert_file`.
 
 ## Kubernetes

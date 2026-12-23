@@ -2,6 +2,7 @@
 # Override what you need; defaults aim at a small cluster with a default
 # StorageClass.
 
+# 0 or 1: sessions and open files live in one server process.
 replicaCount: 1
 
 image:
@@ -82,7 +83,7 @@ securityContext:
   runAsGroup: 1000
   allowPrivilegeEscalation: false
   # The container writes only to the data PVC, the in-memory /run/gmountie
-  # (rendered config) and the `state` emptyDir (HOME/XDG, wired in
+  # (rendered config) and the `state` volume (HOME/XDG, wired in
   # deployment.yaml) — so the root filesystem can be read-only. If you add
   # tooling that writes elsewhere, mount an emptyDir there or set this false.
   readOnlyRootFilesystem: true
@@ -188,6 +189,9 @@ service:
   # (For Prometheus scraping use the dedicated `metrics` block below instead —
   # the ops endpoint requires auth off-loopback, which scrapers can't do.)
   opsPort: 9090
+  # A fixed port on the nodes, with type: NodePort or LoadBalancer. 0 lets
+  # Kubernetes choose one.
+  nodePort: 0
   # externalTrafficPolicy: Local
   annotations: {}
   # appProtocol on the grpc port. Empty (default) suits a TLS gRPC backend

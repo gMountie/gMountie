@@ -22,6 +22,8 @@ import (
 // a caller confirm a specific serial is live — reaped alone is ambiguous (a
 // not-currently-mounted revoked device reaps zero).
 type ReloadResponse struct {
+	// ConfigPath is the file the server read.
+	ConfigPath     string   `json:"config_path"`
 	Reaped         int      `json:"reaped"`
 	RevokedSerials []string `json:"revoked_serials"`
 	// RestartRequired names the config sections whose changes a reload cannot
@@ -85,7 +87,7 @@ func (r *Reloader) Reload() (ReloadResponse, error) {
 	reaped := r.sessions.ReapIf(reapPredicate(r.auth, next, r.volumes, r.revoked))
 	r.auth = next.Auth
 
-	res := ReloadResponse{Reaped: reaped, RevokedSerials: r.revoked.Serials(), RestartRequired: r.restartRequired(next)}
+	res := ReloadResponse{ConfigPath: r.path, Reaped: reaped, RevokedSerials: r.revoked.Serials(), RestartRequired: r.restartRequired(next)}
 	log.Log.Info("config reloaded",
 		zap.Int("sessions_ended", reaped), zap.Strings("restart_required_for", res.RestartRequired))
 	return res, nil

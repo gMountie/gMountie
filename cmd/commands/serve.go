@@ -150,7 +150,10 @@ var serveCmd = &cobra.Command{
 		if err != nil {
 			return errors.Wrap(err, "failed to parse config")
 		}
-		cfg.ConfigPath = configFile
+		// `gmountie reload` compares this path from another directory.
+		if cfg.ConfigPath, err = filepath.Abs(configFile); err != nil {
+			return err
+		}
 		applyServeVerbose(cfg, verbose) // global --verbose → debug logging
 
 		if firstRun != nil {
@@ -183,8 +186,12 @@ func checkServerConfig(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.ValidateVolumePaths(); err != nil {
+	warnings, err := server.Check(cfg)
+	if err != nil {
 		return err
+	}
+	for _, w := range warnings {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s is valid\n", path)
 	return nil

@@ -231,7 +231,7 @@ func (c *ConfinedLoopbackFileSystem) recordConfinementDenial(name string) {
 	if !c.warnLast.CompareAndSwap(prev, now) {
 		return
 	}
-	log.Log.Warn("confinement boundary denial: wire path tried to escape the volume root",
+	log.Log.Warn("denied a path that leads out of the volume (through `..`, a symlink, or another file system mounted inside it)",
 		zap.String("volume", c.volume),
 		zap.String("path", name))
 }

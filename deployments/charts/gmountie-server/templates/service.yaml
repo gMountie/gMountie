@@ -18,6 +18,9 @@ spec:
       targetPort: grpc
       protocol: TCP
       name: grpc
+      {{- with .Values.service.nodePort }}
+      nodePort: {{ . }}
+      {{- end }}
       {{- with .Values.service.appProtocol }}
       # appProtocol steers how Gateway-API implementations talk to the
       # backend. Leave empty (default) for a TLS gRPC server fronted by a

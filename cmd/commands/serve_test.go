@@ -30,6 +30,7 @@ func (s *ServeCmdTestSuite) SetupTest() {
 	s.tempDir, _ = os.MkdirTemp("", "serveCmd_test")
 	utils.Must0(s.T(), os.Setenv("HOME", s.tempDir))
 	s.T().Setenv("XDG_CONFIG_HOME", filepath.Join(s.tempDir, ".config"))
+	s.T().Setenv("XDG_DATA_HOME", filepath.Join(s.tempDir, ".local", "share"))
 	configFile = ""
 	s.T().Setenv("XDG_STATE_HOME", filepath.Join(s.tempDir, ".local", "state"))
 

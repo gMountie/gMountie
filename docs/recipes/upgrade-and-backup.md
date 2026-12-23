@@ -15,6 +15,8 @@ gMountie is still at version 0.x: a release may change the configuration or the 
 3. Upgrade the server: replace the binary and restart, `docker compose pull && docker compose up -d`, or `helm upgrade`.
 4. Upgrade the clients: run the installer again, or replace the binary. Mount again.
 
+Image tags are written with a `v`, for example `v0.36.0`.
+
 `gmountie version <user>@<host>:<port>` shows both versions. The server refuses to start with a setting it doesn't know, and names the line.
 
 You can restart a server without unmounting. Clients wait for about a minute and then continue. Programs get an error if it takes longer.
@@ -30,6 +32,15 @@ gMountie stores your files as ordinary files in the folders you share. It is **n
 | The certificate and state | `/var/lib/gmountie` (systemd recipe), `/state` (Docker), the `-state` PVC (Helm), otherwise `~/.local/state/gmountie` |
 
 Back up the folders on the server itself, not through a mount. That is faster, and it keeps owners and permissions.
+
+The state of a container is in a named volume. Copy it out and back in like this:
+
+```bash
+docker cp gmountie:/state ./state-backup       # back up
+docker cp ./state-backup/. gmountie:/state     # restore, then: docker restart gmountie
+```
+
+**To restore a server**, put the folders, the configuration and the state back in their places with their owners, then start the same version of gMountie. Clients that were mounted continue or can mount again without a question about the certificate.
 
 Without the old certificate everything still works, but each client reports a changed certificate until you [accept the new one](../troubleshooting.mdx).
 

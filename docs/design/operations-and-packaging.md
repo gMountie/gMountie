@@ -47,7 +47,7 @@ surprises.
 - **No init container.** The image creates `/data` and `/state` owned by uid
   1000, and a fresh named volume takes over that ownership, so the server runs
   as `user: "1000:1000"` with every capability dropped from the first start.
-- **Safe with the shipped login.** Users can only be set in `config.yaml` (there
+- **Safe with the shipped login.** Users can only be set in `config/server.yaml` (there
   is no env override for `auth.users`), and it ships `demo`/`demo`. The port
   therefore binds loopback until `GRPC_BIND` is set in `.env`.
 - **Tested in CI.** `scripts/image-test.sh` builds the image and starts this

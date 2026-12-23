@@ -42,6 +42,13 @@ sudo systemctl reload caddy
 The certificate comes from `certbot` or a similar tool. `http2 on;` needs nginx 1.25.1; before that, write `listen 443 ssl http2;`.
 
 ```nginx
+# Keeps connections to the server open. Without it nginx makes a new one for
+# every request, which is several times slower.
+upstream gmountie {
+    server 127.0.0.1:9449;
+    keepalive 16;
+}
+
 server {
     listen 443 ssl;
     http2 on;
@@ -55,7 +62,7 @@ server {
     client_body_timeout  1h;
 
     location / {
-        grpc_pass grpcs://127.0.0.1:9449;
+        grpc_pass grpcs://gmountie;
         grpc_read_timeout 1h;
         grpc_send_timeout 1h;
     }
@@ -109,7 +116,7 @@ server:
     disabled: true
 ```
 
-Then use `reverse_proxy h2c://127.0.0.1:9449` in Caddy, `grpc_pass grpc://127.0.0.1:9449;` in nginx, or `url: h2c://127.0.0.1:9449` in Traefik.
+Then use `reverse_proxy h2c://127.0.0.1:9449` in Caddy, `grpc_pass grpc://gmountie;` in nginx, or `url: h2c://127.0.0.1:9449` in Traefik.
 
 ## See also
 

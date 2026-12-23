@@ -56,13 +56,18 @@ Description=gMountie server
 Documentation=https://docs.gmountie.dev
 After=network-online.target
 Wants=network-online.target
+# Every volume's path. If one is on a disk of its own, the server then starts
+# after that disk is mounted, and not on the empty folder below it.
+RequiresMountsFor=/srv/shared
 
 [Service]
 # The owner of the shared files: everything clients do happens as this user.
 User=gmountie
 Group=gmountie
 ExecStart=/usr/local/bin/gmountie serve -c /etc/gmountie/server.yaml
-# Re-reads users, passwords, volumes and certificates without a restart.
+# Applies changed users, passwords and access rules without a restart. Other
+# changes need `systemctl restart`. A file with a mistake fails the reload.
+ExecReload=/usr/local/bin/gmountie serve --check -c /etc/gmountie/server.yaml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s
@@ -96,7 +101,7 @@ RestrictRealtime=true
 WantedBy=multi-user.target
 ```
 
-When you add a volume with another path, add the path to `ReadWritePaths=` too. A folder that is missing there is read-only for the server.
+When you add a volume with another path, add the path to `RequiresMountsFor=` and `ReadWritePaths=` too. A folder that is missing in `ReadWritePaths=` is read-only for the server.
 
 ## 4. Enable and start
 
@@ -108,7 +113,18 @@ sudo systemctl status gmountie
 
 If the status is `active (running)`, mount it from a client as in the [Quickstart](../quickstart.mdx).
 
-After a change to users, passwords or volumes, `sudo systemctl reload gmountie` applies it without a restart. `gmountie user add` and `gmountie user passwd` edit the file for you ([Server CLI](../server/cli.md)).
+## Change users and volumes
+
+`gmountie user` edits the config for you. Pass `-c`, because the service's file is not in the default place:
+
+```bash
+sudo gmountie user add alice --volumes shared -c /etc/gmountie/server.yaml
+sudo systemctl reload gmountie
+```
+
+A reload applies users, passwords and access rules, and people who stay connected don't notice. **A new or changed volume needs `sudo systemctl restart gmountie`**, and so does anything under `server:`. If the file has a mistake, the reload fails and the old settings stay; `systemctl status gmountie` names the line.
+
+To compare the certificate that a client asks about, run `sudo gmountie fingerprint` on the server.
 
 ## Logs
 

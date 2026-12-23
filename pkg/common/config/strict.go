@@ -38,9 +38,53 @@ func CheckYAML(doc string, schema reflect.Type) error {
 	return fmt.Errorf("config error:\n  - %s", strings.Join(c.problems, "\n  - "))
 }
 
-type yamlChecker struct{ problems []string }
+// CheckEnv checks the environment variables that override single settings, the
+// way CheckYAML checks the file: `GMOUNTIE_SERVER_METRICS=yes` used to mean
+// false. lookup is os.LookupEnv; empty variables count as unset, as in viper.
+func CheckEnv(schema reflect.Type, lookup func(string) (string, bool)) error {
+	c := &yamlChecker{}
+	c.checkEnv(schema, "", lookup)
+	if len(c.problems) == 0 {
+		return nil
+	}
+	sort.Strings(c.problems)
+	return fmt.Errorf("environment error:\n  - %s", strings.Join(c.problems, "\n  - "))
+}
+
+func (c *yamlChecker) checkEnv(t reflect.Type, path string, lookup func(string) (string, bool)) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		fields := map[string]reflect.Type{}
+		collectFields(t, fields)
+		for key, ft := range fields {
+			c.checkEnv(ft, joinPath(path, key), lookup)
+		}
+	case reflect.Slice, reflect.Map: // only the file can set these
+	default:
+		name := EnvironmentPrefix + "_" + strings.ToUpper(strings.ReplaceAll(path, ".", "_"))
+		value, ok := lookup(name)
+		if !ok || value == "" {
+			return
+		}
+		env := &yamlChecker{env: name}
+		env.checkScalar(&yaml.Node{Kind: yaml.ScalarNode, Value: value}, t, path)
+		c.problems = append(c.problems, env.problems...)
+	}
+}
+
+type yamlChecker struct {
+	problems []string
+	env      string // the variable being checked, instead of a file
+}
 
 func (c *yamlChecker) add(n *yaml.Node, path, format string, args ...any) {
+	if c.env != "" {
+		c.problems = append(c.problems, c.env+" "+fmt.Sprintf(format, args...))
+		return
+	}
 	where := path
 	if where == "" {
 		where = "the config"

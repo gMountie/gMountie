@@ -2,8 +2,8 @@ package grpc
 
 import (
 	"context"
-	"fmt"
 	"net"
+	"strconv"
 	"sync"
 
 	grpc2 "go.gmountie.dev/gmountie/pkg/common/grpc"
@@ -223,7 +223,7 @@ func (s *Server) createListener() (net.Listener, error) {
 	// behaviour today (we pass Background) — the linter just wants the
 	// ctx-aware shape so a future refactor can plumb cancellation.
 	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp",
-		fmt.Sprintf("%s:%v", s.config.Server.Address, s.config.Server.Port))
+		net.JoinHostPort(s.config.Server.Address, strconv.FormatUint(uint64(s.config.Server.Port), 10)))
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create listener")
 	}

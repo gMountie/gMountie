@@ -3,8 +3,12 @@ package ops
 import (
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 
 	"go.gmountie.dev/gmountie/pkg"
+	"go.gmountie.dev/gmountie/pkg/utils/log"
+
+	"go.uber.org/zap"
 )
 
 // LivenessHandler always returns 200 — the binary is alive enough to
@@ -18,9 +22,20 @@ func LivenessHandler() http.Handler {
 
 // ReadinessHandler defers to a ReadinessChecker; 200 on Ready, 503
 // otherwise. Decoder/encoder is thin; the checker is the service.
+//
+// A change of state is logged once, since probes only keep the status code.
 func ReadinessHandler(rc ReadinessChecker) http.Handler {
+	var notReady atomic.Bool
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := rc.Ready(r.Context()); err != nil {
+		err := rc.Ready(r.Context())
+		if was := notReady.Swap(err != nil); was != (err != nil) {
+			if err != nil {
+				log.Log.Warn("server is not ready", zap.Error(err))
+			} else {
+				log.Log.Info("server is ready again")
+			}
+		}
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}

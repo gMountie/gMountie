@@ -26,6 +26,7 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 | **File watching** (`inotify`, editors that reload) | Reports only changes made through the same mount. |
 | **Locks** (`flock`, `fcntl`) | Held on the server, so they work between clients: whoever gets the lock sees what the previous holder wrote. A server restart drops them. |
 | **Databases** | Not a good place for a busy database. SQLite works with `PRAGMA journal_mode=DELETE`; its WAL mode does not. |
+| **A disk or bind mount inside a volume** | Listed, but nobody can open it: a volume is one file system. Share it as a volume of its own. The server names it in a warning at start. |
 | **Shared writable `mmap`** | Can crash a program when the server is unreachable. [`fuse.direct_io`](./client/config.md#fuse-options) makes it fail cleanly instead. |
 | **Two clients writing one file** | Without locks the last write wins. |
 | **Offline use** | None. The cache speeds up reads, but the server must be reachable. |

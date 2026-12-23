@@ -86,10 +86,11 @@ These edit the server config file and leave its comments and layout alone. Pass 
 ## Applying changes without a restart
 
 ```bash
+gmountie serve --check   # optional: is the file valid, and would the server start with it?
 gmountie reload
 ```
 
-The running server re-reads its config and applies the `auth` section: users, passwords, volume grants and revoked certificates. Anyone who was removed, lost their last volume or got a new password is disconnected at once; everyone else keeps working. Changes to other sections need a restart, and the command names them. A file with a mistake is refused and changes nothing.
+The running server re-reads its config and applies the `auth` section: users, passwords, volume grants and revoked certificates. Anyone who was removed, lost their last volume or got a new password is disconnected at once; everyone else keeps working. Changes to other sections need a restart, and the command names them. It also prints the file that the server read. With `-c` for the server, pass the same `-c` here. A file with a mistake is refused and changes nothing.
 
 `gmountie reload` talks to the [ops endpoint](./config.md) on this machine. When that endpoint has its own credentials, send the server a SIGHUP instead (`systemctl reload gmountie`), which does the same and logs the result.
 

@@ -105,3 +105,19 @@ func (s *VolumeConfigSuite) TestMappingUnmarshalErrorSurfaces() {
 	s.Require().Error(err, "non-numeric uid must fail the mapping unmarshal")
 	s.Contains(err.Error(), "Mapping.uid")
 }
+
+// TestMappingMistakesAreRefused: each of these used to be ignored, leaving
+// clients with another identity than the file seems to say.
+func (s *VolumeConfigSuite) TestMappingMistakesAreRefused() {
+	for mapping, want := range map[string]string{
+		"{users: {alice: {uid: 1, gid: 1}}}":                                    "mapping.users has no effect with mode: squash",
+		"{mode: static, uid: 1000, gid: 1000}":                                  "mapping.gid has no effect with mode: static",
+		"{mode: system, uid: 1000}":                                             "mapping.uid has no effect with mode: system",
+		"{mode: static, users: {alice: {uid: 1, gid: 1, groups: [editors]}}}":   `group "editors" is not declared`,
+		"{mode: static, users: {alice: {uid: 1, gid: 1, caps: [dac_overide]}}}": `unknown capability "dac_overide"`,
+		"{mode: system, admin_groups: {dac_all: [wheel]}}":                      `unknown capability "dac_all"`,
+	} {
+		_, err := NewVolumeConfig(s.volume("name: v\npath: /srv/v\nmapping: " + mapping + "\n"))
+		s.Require().ErrorContains(err, want, mapping)
+	}
+}

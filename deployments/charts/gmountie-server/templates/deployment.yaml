@@ -5,6 +5,9 @@
 {{- if and (ne $policy "off") (not .Values.statePersistence.enabled) }}
 {{- fail (printf "config.server.delegation.policy=%s needs statePersistence.enabled=true: watermark.db (dedup watermark, delegation fence and grant table) must survive restarts" $policy) }}
 {{- end }}
+{{- if not (or .Values.persistence.enabled .Values.volumeMounts) }}
+{{- fail "persistence.enabled=false leaves the volumes on the container's read-only file system: mount your own storage with volumes and volumeMounts, or use persistence.existingClaim" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -280,8 +279,18 @@ func Start(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 
-	if err := cfg.ValidateVolumePaths(); err != nil {
-		return errors.Wrap(err, "invalid volume configuration")
+	// An embedder's config may leave the address empty; net/http would read that
+	// as every interface.
+	if cfg.Server.Ops.Addr == "" {
+		cfg.Server.Ops.Addr = config.DefaultOpsAddr
+	}
+	// Everything that can be checked is checked before any socket is bound.
+	warnings, err := Check(cfg)
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		log.Log.Warn(w)
 	}
 
 	appCtx, err := NewServerAppContext(cfg)
@@ -291,7 +300,6 @@ func Start(ctx context.Context, cfg *config.Config) error {
 
 	// Resolve TLS before building the listener so a cert failure aborts
 	// before any socket is bound.
-	bind := net.JoinHostPort(cfg.Server.Address, strconv.FormatUint(uint64(cfg.Server.Port), 10))
 	var serverCreds credentials.TransportCredentials
 	if !cfg.Server.TLS.Disabled {
 		certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
@@ -314,16 +322,9 @@ func Start(ctx context.Context, cfg *config.Config) error {
 		}
 		// mTLS: require + verify client certificates against the configured CA.
 		if cfg.Auth.GetType() == commonconfig.AuthConfigTypeMTLS {
-			if cfg.Server.TLS.ClientCAFile == "" {
-				return errors.New("auth.type: mtls requires server.tls.client_ca_file")
-			}
-			caPEM, err := os.ReadFile(cfg.Server.TLS.ClientCAFile)
+			pool, err := loadClientCAs(cfg.Server.TLS.ClientCAFile)
 			if err != nil {
-				return errors.Wrap(err, "read client CA file")
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(caPEM) {
-				return errors.New("server.tls.client_ca_file: no valid PEM certificates found")
+				return err
 			}
 			tlsCfg.ClientCAs = pool
 			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
@@ -338,14 +339,8 @@ func Start(ctx context.Context, cfg *config.Config) error {
 			zap.String("cert_path", certPath),
 			zap.String("fingerprint", fp))
 	} else {
-		if cfg.Auth.GetType() == commonconfig.AuthConfigTypeMTLS {
-			return errors.New("auth.type: mtls is incompatible with server.tls.disabled")
-		}
-		if !isLoopback(bind) {
-			return errors.Errorf("server.tls.disabled=true requires a loopback bind address (got %q)", bind)
-		}
 		log.Log.Warn("server TLS DISABLED — every connection is plaintext (dev mode)",
-			zap.String("bind", bind))
+			zap.String("bind", bindAddress(cfg)))
 	}
 
 	grpcOpts := []grpc.ServerOption{
@@ -373,16 +368,6 @@ func Start(ctx context.Context, cfg *config.Config) error {
 		appCtx.GetGrpcServices(),
 		grpcOpts...,
 	)
-
-	// An embedder's config may leave the address empty; net/http would read that
-	// as every interface.
-	if cfg.Server.Ops.Addr == "" {
-		cfg.Server.Ops.Addr = config.DefaultOpsAddr
-	}
-	// Validate ops config before binding any socket.
-	if err := validateOpsConfig(cfg.Server.Ops); err != nil {
-		return errors.Wrap(err, "ops config")
-	}
 
 	// Build the ops HTTP server (/metrics, /healthz, /readyz, /version,
 	// /ops/acl/reload) with operator mTLS applied when configured.
@@ -521,8 +506,7 @@ func EnsureCertificate(cfg *config.Config) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
 		return "", errors.Wrap(err, "ensure cert dir")
 	}
-	bind := net.JoinHostPort(cfg.Server.Address, strconv.FormatUint(uint64(cfg.Server.Port), 10))
-	_, _, fp, err := servertls.LoadOrGenerate(certPath, keyPath, hostFromBind(bind))
+	_, _, fp, err := servertls.LoadOrGenerate(certPath, keyPath, hostFromBind(bindAddress(cfg)))
 	if err != nil {
 		return "", errors.Wrap(err, "load/generate server cert")
 	}

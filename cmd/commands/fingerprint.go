@@ -18,6 +18,10 @@ import (
 
 var fingerprintVerbose bool
 
+// serviceCertPath is where a server run by packaging/systemd/gmountie.service
+// keeps its generated certificate. A var for tests.
+var serviceCertPath = "/var/lib/gmountie/server.crt"
+
 var fingerprintCmd = &cobra.Command{
 	Use:   "fingerprint",
 	Short: "Print the server certificate fingerprint",
@@ -58,12 +62,18 @@ func runFingerprint(cmd *cobra.Command, _ []string) error {
 
 	certPath, fromConfig := resolveCertPath(v)
 	pemBytes, err := servertls.LoadCertOnly(certPath)
+	if err != nil && !fromConfig && errors.Is(err, fs.ErrNotExist) {
+		// The systemd unit keeps the server's state here, not in anyone's home.
+		if data, serviceErr := servertls.LoadCertOnly(serviceCertPath); !errors.Is(serviceErr, fs.ErrNotExist) {
+			certPath, pemBytes, err = serviceCertPath, data, serviceErr
+		}
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if fromConfig {
 				return fmt.Errorf("no server cert at %s; set server.tls.cert_file to an existing file or run 'gmountie serve' to auto-generate", certPath)
 			}
-			return fmt.Errorf("no server cert at %s; run 'gmountie serve' once to auto-generate, or set server.tls.cert_file", certPath)
+			return fmt.Errorf("no server cert at %s or %s; run 'gmountie serve' once to auto-generate, or set server.tls.cert_file", certPath, serviceCertPath)
 		}
 		return err
 	}
@@ -74,7 +84,7 @@ func runFingerprint(cmd *cobra.Command, _ []string) error {
 
 	out := cmd.OutOrStdout()
 	if !fingerprintVerbose {
-		_, _ = fmt.Fprint(out, renderFingerprint(fp))
+		_, _ = fmt.Fprint(out, renderFingerprint(fp, certPath))
 		return nil
 	}
 
@@ -97,8 +107,8 @@ func runFingerprint(cmd *cobra.Command, _ []string) error {
 
 // renderFingerprint formats the one-line (non-verbose) output: the raw
 // fingerprint plus a copy-paste-ready client config snippet.
-func renderFingerprint(fp string) string {
-	return fmt.Sprintf("%s\n\n# Add to client.yaml under server.tls:\n#   verify: tofu\n#   expected_fingerprint: %s\n", fp, fp)
+func renderFingerprint(fp, certPath string) string {
+	return fmt.Sprintf("%s\n\n# From %s\n# Add to client.yaml under server.tls:\n#   verify: tofu\n#   expected_fingerprint: %s\n", fp, certPath, fp)
 }
 
 // resolveCertPath returns the cert path the command will read, and a flag

@@ -124,8 +124,8 @@ persistence:
 
 The pod runs non-root, drops all capabilities, and uses a **read-only root
 filesystem** (`securityContext.readOnlyRootFilesystem`); HOME and the XDG base
-dirs are redirected to a writable `state` emptyDir so the default self-signed
-TLS path still works. The ServiceAccount token is **not** mounted by default
+dirs are redirected to the writable `state` volume, where the default
+self-signed TLS certificate is kept. The ServiceAccount token is **not** mounted by default
 (`serviceAccount.automount: false`) — the server never calls the Kubernetes
 API.
 
@@ -162,9 +162,9 @@ off loopback additionally requires ops TLS.
 
 The hardened default `securityContext` (non-root, drop ALL) disables
 the identity feature: `system`/`static`/`passthrough` volume mapping
-modes need the server to run as root with a small capability set. Use
-the commented `securityContext` preset in `values.yaml` when a volume
-configures one of those modes.
+modes, and a `squash` mapping to another user than uid 1000, need the
+server to run as root with a small capability set. Set
+`identity.enforce: true` for them.
 
 ## Shutdown
 

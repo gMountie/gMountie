@@ -1,6 +1,10 @@
 package config
 
 import (
+	"maps"
+	"slices"
+	"strings"
+
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/pkg/errors"
 )
@@ -73,6 +77,52 @@ func (m MappingConfig) validateRoot() error {
 	return nil
 }
 
+// mappingSettings lists the settings each mode reads, besides `mode`.
+var mappingSettings = map[MappingMode][]string{
+	MappingModeSquash:      {"uid", "gid", "allow_root"},
+	MappingModeStatic:      {"users", "groups", "allow_root"},
+	MappingModeSystem:      {"admin_groups"},
+	MappingModePassthrough: {"root_squash", "anon_uid"},
+}
+
+// capabilities a mapping can grant (see io.CapDacReadSearch, io.CapDacOverride).
+var capabilities = []string{"dac_read_search", "dac_override"}
+
+// checkNames rejects what would otherwise be ignored and leave clients with
+// another identity than the file seems to say: settings of another mode, groups
+// that are not declared, unknown capabilities.
+func (m MappingConfig) checkNames(raw any) error {
+	allowed, known := mappingSettings[m.Mode]
+	if !known {
+		return nil // reported by validation
+	}
+	if block, ok := raw.(map[string]any); ok {
+		for _, key := range slices.Sorted(maps.Keys(block)) {
+			if k := strings.ToLower(key); k != "mode" && block[key] != nil && !slices.Contains(allowed, k) {
+				return errors.Errorf("mapping.%s has no effect with mode: %s (which uses: %s)", key, m.Mode, strings.Join(allowed, ", "))
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Users)) {
+		for _, g := range m.Users[name].Groups {
+			if _, ok := m.Groups[g]; !ok {
+				return errors.Errorf("mapping.users.%s: the group %q is not declared in mapping.groups", name, g)
+			}
+		}
+		for _, c := range m.Users[name].Caps {
+			if !slices.Contains(capabilities, c) {
+				return errors.Errorf("mapping.users.%s: unknown capability %q (known: %s)", name, c, strings.Join(capabilities, ", "))
+			}
+		}
+	}
+	for _, c := range slices.Sorted(maps.Keys(m.AdminGroups)) {
+		if !slices.Contains(capabilities, c) {
+			return errors.Errorf("mapping.admin_groups: unknown capability %q (known: %s)", c, strings.Join(capabilities, ", "))
+		}
+	}
+	return nil
+}
+
 type VolumeConfig struct {
 	Name string `validate:"required"`
 	Path string `validate:"required"`
@@ -96,6 +146,13 @@ func NewVolumeConfig(raw map[string]any) (*VolumeConfig, error) {
 	}
 	if vc.Mapping.Mode == "" {
 		vc.Mapping.Mode = MappingModeSquash
+	}
+	for key, value := range raw {
+		if strings.EqualFold(key, "mapping") {
+			if err := vc.Mapping.checkNames(value); err != nil {
+				return nil, errors.Wrapf(err, "volume %q", vc.Name)
+			}
+		}
 	}
 	if err := vc.Mapping.validateRoot(); err != nil {
 		return nil, errors.Wrapf(err, "volume %q", vc.Name)

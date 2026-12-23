@@ -25,8 +25,9 @@ services:
     # (/data), its state volume (/state: the self-signed TLS cert generated on
     # first start, the write-caching watermark/grant store) and /tmp (tmpfs).
     # The state volume keeps the certificate across restarts and upgrades, so
-    # clients' pinned fingerprint stays valid. The config is mounted read-only
-    # via `configs:` at /config.yaml.
+    # clients' pinned fingerprint stays valid. The config folder is
+    # mounted read-only; the folder and not the file, because a container keeps
+    # the old file when an edit replaces it.
     read_only: true
     tmpfs:
       - /tmp
@@ -34,16 +35,14 @@ services:
     volumes:
       - data-volume:/data
       - state-volume:/state
-    configs:
-      - source: server-config
-        target: /config.yaml
+      - ./config:/config:ro
     # Only the gRPC port is published. The ops HTTP endpoint (/metrics,
     # /healthz) binds loopback INSIDE the container (server.ops.addr default),
     # so publishing it would forward to a port that never answers. Check
     # health from inside instead:
     #   docker compose exec server wget -qO- http://127.0.0.1:9090/healthz
     #
-    # Loopback by default, because config.yaml ships a demo login. Set your own
+    # Loopback by default, because config/server.yaml ships a demo login. Set your own
     # password there first, then GRPC_BIND=0.0.0.0 in .env to accept other hosts.
     ports:
       - "${GRPC_BIND:-127.0.0.1}:${GRPC_PORT:-9449}:9449"
@@ -54,7 +53,3 @@ services:
 volumes:
   data-volume:
   state-volume:
-
-configs:
-  server-config:
-    file: config.yaml

@@ -4,6 +4,8 @@ package commands
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -124,6 +126,46 @@ func (s *UserCmdSuite) TestPasswdChangesOnlyTheHash() {
 	}
 }
 
+// TestEditKeepsChangesMadeMeanwhile: the password prompt can be open for long,
+// and what others change in the file by then must survive.
+func (s *UserCmdSuite) TestEditKeepsChangesMadeMeanwhile() {
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	err := editUsers(cmd, func(*userList) error { // "asking for the password"
+		_, err := s.run(userRemoveCmd, "", "bob")
+		return err
+	}, func(u *userList) error { return u.add("carol", exampleHash, []string{"photos"}) })
+	s.Require().NoError(err)
+	_, users := s.config()
+	s.Contains(users, "carol")
+	s.NotContains(users, "bob")
+}
+
+func (s *UserCmdSuite) TestParallelEditsAllCount() {
+	const n = 20
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			cmd := &cobra.Command{}
+			cmd.SetOut(io.Discard)
+			errs <- editUsers(cmd, nil, func(u *userList) error {
+				return u.add(fmt.Sprintf("user%d", i), exampleHash, []string{"photos"})
+			})
+		}()
+	}
+	for range n {
+		s.Require().NoError(<-errs)
+	}
+	_, users := s.config()
+	s.Len(users, n+2)
+}
+
+func (s *UserCmdSuite) TestHintNamesTheConfigFile() {
+	out, err := s.run(userRemoveCmd, "", "bob")
+	s.Require().NoError(err)
+	s.Contains(out, "`gmountie reload -c "+s.path+"`")
+}
+
 func (s *UserCmdSuite) TestRemove() {
 	_, err := s.run(userRemoveCmd, "", "bob")
 	s.Require().NoError(err)
@@ -145,7 +187,10 @@ func (s *UserCmdSuite) TestList() {
 }
 
 func (s *UserCmdSuite) TestReloadReportsTheOutcome() {
-	status, body := http.StatusOK, `{"reaped":2,"revoked_serials":[],"restart_required":["volumes"]}`
+	answer := func(path string) string {
+		return `{"config_path":"` + path + `","reaped":2,"revoked_serials":[],"restart_required":["volumes"]}`
+	}
+	status, body := http.StatusOK, answer(s.path)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.Equal(http.MethodPost, r.Method)
 		s.Equal("/ops/acl/reload", r.URL.Path)
@@ -159,6 +204,12 @@ func (s *UserCmdSuite) TestReloadReportsTheOutcome() {
 	s.Require().NoError(err)
 	s.Contains(out, "Sessions ended: 2")
 	s.Contains(out, "Restart the server to apply the changes to: volumes")
+
+	other := filepath.Join(s.T().TempDir(), "server.yaml")
+	s.Require().NoError(os.WriteFile(other, []byte(userCmdConfig), 0o600))
+	body = answer(other)
+	_, err = s.run(reloadCmd, "")
+	s.Require().ErrorContains(err, "uses another config file, "+other)
 
 	status, body = http.StatusBadRequest, "reload rejected: why"
 	_, err = s.run(reloadCmd, "")
