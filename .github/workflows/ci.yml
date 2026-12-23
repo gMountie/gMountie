@@ -144,12 +144,21 @@ jobs:
           go test -c -o /tmp/io.test ./pkg/server/io/
           go test -c -o /tmp/service.test ./pkg/server/service/
           # Run each binary from its package dir, like `go test` does.
-          (cd pkg/server/io && sudo GMOUNTIE_E2E_VM=1 /tmp/io.test -test.count=1)
-          (cd pkg/server/service && sudo GMOUNTIE_E2E_VM=1 /tmp/service.test -test.count=1)
-      - name: Mount for other users (needs a second user)
+          (cd pkg/server/io && sudo /tmp/io.test -test.count=1)
+          (cd pkg/server/service && sudo /tmp/service.test -test.count=1)
+      - name: Mounts that need root or a second user
+        # `shell: bash` adds pipefail. A skipped test means that nothing
+        # covers it: every other job skips these suites.
+        shell: bash
         run: |
           go test -c -o /tmp/fs.test ./test/e2e/fs/
-          (cd test/e2e/fs && sudo /tmp/fs.test -test.count=1 -test.run TestAllowOtherSuite -test.v)
+          cd test/e2e/fs
+          sudo /tmp/fs.test -test.count=1 -test.v \
+            -test.run '^(TestAllowOtherSuite|TestIdentityRewriteSuite|TestAdminCapsSuite)$' | tee /tmp/fs-root.log
+          if grep -E -- '--- SKIP|no tests to run' /tmp/fs-root.log; then
+            echo "::error::a root-only test was skipped"
+            exit 1
+          fi
 
   test-race:
     runs-on: ubuntu-latest
@@ -202,9 +211,6 @@ jobs:
       # exact, digest-verified release from the Taskfile (setup:protoc) — the
       # one the committed stubs were generated with (their "protoc vX.Y.Z"
       # header).
-      - name: Install pinned protoc plugins
-        # Installs go.mod's `tool (...)` block (protoc-gen-go, protoc-gen-go-grpc).
-        run: go install tool
       - name: Regenerate mocks and proto stubs
         run: |
           task gen:mocks

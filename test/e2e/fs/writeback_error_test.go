@@ -36,7 +36,7 @@ func (s *WritebackErrorSuite) SetupSuite() {
 	}
 	s.tmpfsDir = dir
 	// mode=1777 so the (non-root) server process can create files in the tmpfs.
-	out, err := exec.Command("sudo", "mount", "-t", "tmpfs", "-o", "size=2m,mode=1777", "tmpfs", dir).CombinedOutput()
+	out, err := exec.Command("sudo", "-n", "mount", "-t", "tmpfs", "-o", "size=2m,mode=1777", "tmpfs", dir).CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		s.T().Skipf("cannot mount tmpfs (need passwordless sudo): %v: %s", err, out)
@@ -48,7 +48,7 @@ func (s *WritebackErrorSuite) SetupSuite() {
 		utils.WithFUSE(func(c *clientConfig.FUSEConfig) { c.WritebackCache = true }),
 	)
 	if err != nil {
-		_ = exec.Command("sudo", "umount", dir).Run()
+		_ = exec.Command("sudo", "-n", "umount", dir).Run()
 		_ = os.RemoveAll(dir)
 		s.T().Fatal(err)
 	}
@@ -70,7 +70,7 @@ func (s *WritebackErrorSuite) TearDownSuite() {
 		}
 	}
 	if s.tmpfsDir != "" {
-		_ = exec.Command("sudo", "umount", s.tmpfsDir).Run()
+		_ = exec.Command("sudo", "-n", "umount", s.tmpfsDir).Run()
 		_ = os.RemoveAll(s.tmpfsDir)
 	}
 }

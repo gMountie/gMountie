@@ -33,11 +33,8 @@ const seedSize = 8 * 1024 * 1024 // 8 MiB
 // bytes arrive over fresh server-side Read RPCs (not from the kernel page
 // cache), proving the surviving fd is actually exercised.
 //
-// Env gate: the suite runs only when GMOUNTIE_E2E_VM=1 (the dedicated
-// kubevirt VM, where fusermount3 is present and the ubuntu user can
-// FUSE-mount without sudo). Once that gate passes, FUSE is part of the
-// contract: a mount failure FAILS the suite rather than skipping it, so a
-// mount regression cannot silently void the reconnect coverage.
+// A mount failure fails the suite instead of skipping it, so a mount regression
+// cannot silently void the reconnect coverage.
 type ReconnectOpenFDSuite struct {
 	suite.Suite
 	ctx      *utils.AppTestingContext
@@ -59,16 +56,6 @@ func (s *ReconnectOpenFDSuite) countingReadInterceptor() grpc.StreamServerInterc
 }
 
 func (s *ReconnectOpenFDSuite) SetupSuite() {
-	// VM-only gate (MUST be the first statement, before any server/mount setup).
-	// This suite severs the connection while an fd is open; that is safe only on
-	// the dedicated kubevirt VM. CI runners DO have /dev/fuse, so without this
-	// gate the suite would mount and execute in CI — where a stranded in-flight
-	// FUSE request can hang teardown until the job timeout. The relied-upon
-	// "mount fails => skip" guard is not enough because the mount does not fail
-	// in CI. The VM run sets GMOUNTIE_E2E_VM=1.
-	if os.Getenv("GMOUNTIE_E2E_VM") != "1" {
-		s.T().Skip("GMOUNTIE_E2E_VM not set to 1; skipping VM-only reconnect suite")
-	}
 	testAppCtx, err := utils.NewAppTestingContext(
 		utils.WithTCPTransport(),
 		utils.WithProxy(),
@@ -90,10 +77,7 @@ func (s *ReconnectOpenFDSuite) SetupSuite() {
 	s.volume = s.ctx.GetVolumes()[0]
 	s.Require().NotNil(s.volume)
 
-	// The env gate above asserted "this is the VM", so FUSE must work here:
-	// a mount failure is a regression, not a skip condition.
-	s.Require().NoError(s.ctx.MountVolumeErr(s.volume),
-		"FUSE mount must work when GMOUNTIE_E2E_VM=1")
+	s.Require().NoError(s.ctx.MountVolumeErr(s.volume))
 }
 
 func (s *ReconnectOpenFDSuite) TearDownSuite() {

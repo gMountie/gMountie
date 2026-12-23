@@ -26,7 +26,7 @@
 ## Checklist
 
 - [ ] PR is focused on a single logical change
-- [ ] Commits follow Conventional Commits (`feat:`, `fix:`, `docs:` …)
-- [ ] Regenerated stubs/mocks/bindings if `api/proto/`, mocks, or exported UI methods changed (`task gen:grpc` / `task gen:mocks`)
+- [ ] The PR title follows Conventional Commits (`feat:`, `fix:`, `docs:` …)
+- [ ] Regenerated stubs/mocks if `api/proto/` or a mocked interface changed (`task gen:grpc` / `task gen:mocks`)
 - [ ] Docs updated if behavior or config changed
 - [ ] Used the `gMountie` / `gmountie` / `GMOUNTIE_` naming conventions
