@@ -88,6 +88,21 @@ and drops a name another client deleted or renamed something over
 (`KernelNotifier`). Otherwise an op could reach whatever file now holds a
 stale name.
 
+**A file replaced by a rename** (how most programs save) puts another inode
+behind the same path, so a path alone does not say which file a handle reads.
+The server returns the inode with every open (`OpenReply.ino`), and it is
+compared in three places:
+
+- *Cache:* a read through a handle whose inode is not the cached attr's goes to
+  the server; its chunks belong to the other file.
+- *FUSE adapter:* if an open by path reaches another inode than the one the
+  kernel looked up, it fails with `ESTALE`, and Linux repeats the lookup once.
+  Without this, one kernel inode would hold pages of both files. A file
+  replaced again during that retry gives the program the `ESTALE`. Other kernels
+  do not retry, so there the check is off.
+- *Reconnect:* a handle is reopened by path; if that finds another file, the
+  handle becomes stale instead of moving to it.
+
 ### 2.2 Directory cache
 
 Caches the `[]io.DirEntry` result of `ListDir`. Keyed by directory path.
@@ -107,7 +122,8 @@ Caches the `[]io.DirEntry` result of `ListDir`. Keyed by directory path.
   a known-empty `Mkdir`, and every later local change was applied to it, so
   it answers absence too — see §2.5.
 - **Local listings are not served to `ListDir`.** A listing seeded by `Mkdir`
-  or edited in place is marked *local* (persisted with the entry). It answers
+  or edited in place is marked *local* and lives in memory only (writing a large
+  listing to disk for every created file is costly). It answers
   absent-name lookups, but `ListDir` treats it as a miss and fetches a server
   listing — only that carries the per-entry attrs and xattr names that keep
   the follow-up `ls -la` (one `listxattr` per file) free. So a create burst
@@ -507,7 +523,7 @@ read is preferable to a stale-data bug.
 | `Create(parent, name, ...)` | Parent listing **edited** (dirent added from the reply ino/mode); attr for `parent` mtime bumped in place; drops any negative attr for `joinPath(parent, name)` |
 | `Symlink(target, path)` | Parent listing edited (dirent added); parent attr bumped in place; attr for `path` primed from the reply |
 | `Mkdir(path, mode)` | Parent listing edited (dirent added); attr for parent; drops any negative attr for `path`; **seeds an empty listing** for `path` |
-| `Unlink(path)` | Attr + all data for `path`; parent listing edited (dirent removed); **adds** negative attr for `path` |
+| `Unlink(path)` | Attr + all data for `path`; parent listing edited (dirent removed); parent attr bumped in place; **adds** negative attr for `path` |
 | `Rmdir(path)` | Attr + dir for `path`; parent listing edited (dirent removed); adds negative attr for `path` |
 | `Rename(old, new)` | Attr + data for both subtrees; parent listings edited (dirent moved, an overwritten target replaced); adds negative attr for `old`; drops any negative attr for `new` |
 | `SetXAttr(path, attr, ...)` / `RemoveXAttr(path, attr)` | XAttr names + attr for `path`, on success only. An xattr write changes the inode's ctime, so the cached attr version is stale too |
@@ -564,7 +580,7 @@ files for typical cache sizes.
 
 | Bucket | Key | Value |
 |---|---|---|
-| `meta` | `format_version` | uvarint, currently `1` |
+| `meta` | `format_version` | uvarint, currently `4` |
 | `meta` | `created_at` | unix nanos (big-endian uint64) |
 | `attr` | path bytes | gob `persistedAttr{Attr, Version, ExpiresAt, Negative}` |
 | `dir` | path bytes | gob `persistedDir{Entries []DirEntry, ExpiresAt time.Time}` |
@@ -610,18 +626,25 @@ Properties that follow from content addressing:
   perspective.
 
 xxh3-128 throughput is ~30 GB/s single-threaded (~35 µs per 1 MiB chunk).
-It is not cryptographic; the local disk cache is trusted.
+It is not cryptographic: it detects damage, not tampering by someone who can
+write to the cache directory.
 
 ### 6.4 `format_version` and wipe-on-mismatch
 
 On `persist.Open`, the code checks `meta.db`'s stored `format_version`
-against the compiled-in constant (currently `1`). On mismatch:
+against the compiled-in constant (currently `4`). On mismatch:
 
 1. Drop all buckets in `meta.db` and recreate the schema at the current
    version.
 2. Remove the entire `chunks/` tree and recreate the directory.
 
 No migration code. Release notes document the wipe when the version bumps.
+
+**Damage.** bbolt panics on a damaged page, which would make every later mount
+crash. So `persist.Open` first reads the whole index, with panics and memory
+faults caught, and runs bbolt's own consistency check. If that fails, it logs a
+warning and starts with an empty cache. A chunk's hash is checked whenever it is
+read from disk; a damaged chunk is deleted and counts as a miss.
 
 ### 6.5 LOCK file and single-process ownership
 

@@ -25,7 +25,7 @@ import (
 // instead of SIGBUS-ing (and bricking the DB via leftover sidecars).
 func (s *NodeAdapterTestSuite) TestRootOpen_ShmGetsDirectIO() {
 	child := s.childNode("notes.db-shm", 99)
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	s.backend.EXPECT().Open(mock.Anything, "notes.db-shm", uint32(0)).Return(fh, proto.FsError_FS_OK)
 
 	_, flags, errno := child.(fs.NodeOpener).Open(context.Background(), 0)
@@ -39,7 +39,7 @@ func (s *NodeAdapterTestSuite) TestRootOpen_ShmGetsDirectIO() {
 // the data path.
 func (s *NodeAdapterTestSuite) TestRootOpen_RegularFileNoDirectIO() {
 	child := s.childNode("bigdata.bin", 100)
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	s.backend.EXPECT().Open(mock.Anything, "bigdata.bin", uint32(0)).Return(fh, proto.FsError_FS_OK)
 
 	_, flags, errno := child.(fs.NodeOpener).Open(context.Background(), 0)
@@ -54,7 +54,7 @@ func (s *NodeAdapterTestSuite) TestRootOpen_GlobalDirectIO() {
 	root := gofusepkg.NewMountieRoot(backend, true /* directIOAlways */)
 	fs.NewNodeFS(root, &fs.Options{})
 
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	backend.EXPECT().Open(mock.Anything, "", uint32(0)).Return(fh, proto.FsError_FS_OK)
 	_, flags, errno := root.(fs.NodeOpener).Open(context.Background(), 0)
 	s.Require().Equal(syscall.Errno(0), errno)
@@ -65,7 +65,7 @@ func (s *NodeAdapterTestSuite) TestRootOpen_GlobalDirectIO() {
 // TestRootCreate_ShmGetsDirectIO: a freshly created -shm sidecar is mmap'd
 // too, so Create must also return FOPEN_DIRECT_IO.
 func (s *NodeAdapterTestSuite) TestRootCreate_ShmGetsDirectIO() {
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	s.backend.EXPECT().Create(mock.Anything, "", "notes.db-shm", uint32(0), uint32(0o644)).Return(
 		fh, &backend.Attr{Ino: 7, Mode: fuse.S_IFREG | 0o644}, proto.FsError_FS_OK,
 	)

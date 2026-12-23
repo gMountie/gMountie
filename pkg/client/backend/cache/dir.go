@@ -19,7 +19,9 @@ type dirEntry struct {
 	// local marks a listing this client synthesized (a Mkdir's known-empty
 	// listing) or edited in place: complete, so it answers absent-name
 	// lookups, but ListDir refetches it — only a server listing carries the
-	// per-entry attrs and xattr names that keep `ls -la` free.
+	// per-entry attrs and xattr names that keep `ls -la` free. It is kept in
+	// memory only: writing a big listing to disk for each file created in it
+	// cost more than fetching it again.
 	local bool
 	// ins is the gen/edit state the listing was inserted under. mutate edits
 	// it only if every gen bump since was an edit: an invalidation that has
@@ -218,7 +220,18 @@ func (c *dirCache) mutate(path string, tok editToken, servable func(epoch uint64
 	copy(cloned, old.entries)
 	de := &dirEntry{entries: fn(cloned), expiresAt: old.expiresAt, local: true, ins: editToken{gen: post, edits: ed0 + 1}}
 	de.epoch.Store(old.epoch.Load())
+	if !old.local {
+		c.dropDiskCopy(path)
+	}
 	return c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, post) })
+}
+
+// dropDiskCopy deletes path's listing from the disk tier: a local listing is
+// about to supersede it, and is not written there itself.
+func (c *dirCache) dropDiskCopy(path string) {
+	if c.st.remover != nil {
+		c.st.remover(path)
+	}
 }
 
 // insertedUnder is the ins stamp for a listing inserted with gen token tok
@@ -234,6 +247,7 @@ func (c *dirCache) insertedUnder(path string, tok genToken) editToken {
 func (c *dirCache) putEmptyIf(path string, epoch uint64, tok genToken) {
 	de := &dirEntry{expiresAt: c.now().Add(c.dirTTL), local: true, ins: c.insertedUnder(path, tok)}
 	de.epoch.Store(epoch)
+	c.dropDiskCopy(path)
 	c.st.putChecked(path, de, dirEntrySize(path, de), func() bool { return c.gen.current(path, tok) })
 }
 
@@ -297,7 +311,6 @@ type persistedDir struct {
 	Entries   []backend.DirEntry
 	ExpiresAt int64  // unix nanos
 	Epoch     uint64 // trust epoch (see persistedAttr.Epoch)
-	Local     bool   // see dirEntry.local
 }
 
 // newDirCacheWithPersist constructs a dirCache that fronts the persist
@@ -319,13 +332,16 @@ func newDirCacheWithPersist(acct *accountant, dirTTL time.Duration, now func() t
 		if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&pd); err != nil {
 			return nil, 0, false
 		}
-		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt), local: pd.Local, ins: c.editToken(key)}
+		de := &dirEntry{entries: pd.Entries, expiresAt: time.Unix(0, pd.ExpiresAt), ins: c.editToken(key)}
 		de.epoch.Store(pd.Epoch) // trusted only if still the live epoch
 		return de, dirEntrySize(key, de), true
 	}
 	putter := func(key string, value any, _ int) {
 		de, _ := value.(*dirEntry) // dir store only holds *dirEntry
-		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano(), Epoch: de.epoch.Load(), Local: de.local}
+		if de.local {
+			return
+		}
+		pd := persistedDir{Entries: de.entries, ExpiresAt: de.expiresAt.UnixNano(), Epoch: de.epoch.Load()}
 		var buf bytes.Buffer
 		if err := gob.NewEncoder(&buf).Encode(pd); err != nil {
 			return

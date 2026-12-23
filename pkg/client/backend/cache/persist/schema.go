@@ -18,7 +18,8 @@ import (
 // v3: ChunkRef.Version is now populated and enforced on read (chunks are
 // version-checked against the file's trusted attr version); v2 caches carry
 // Version=0 for every chunk, so they are wiped rather than mass-invalidated.
-const formatVersion uint64 = 3
+// v4: v3 caches may hold a replaced file's old bytes under the new file's version.
+const formatVersion uint64 = 4
 
 // Bucket name constants. Sibling files use these directly; external
 // packages reach them via typed methods.

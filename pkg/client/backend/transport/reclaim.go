@@ -88,11 +88,27 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 	if reply.Status != proto.FsError_FS_OK {
 		return errFromStatus(reply.Status)
 	}
+	if cur.ino != 0 && reply.Ino != 0 && reply.Ino != cur.ino {
+		// Another client replaced the file before we got here.
+		h.releaseFd(reply.Fd, live)
+		return errFromStatus(proto.FsError_FS_ESTALE)
+	}
 	log.Log.Info("reclaimed file handle after server restart",
 		zap.String("path", h.path.Get()),
 		zap.Uint64("old_fd", cur.fd), zap.Uint64("new_fd", reply.Fd))
-	h.state.Store(&fdState{fd: reply.Fd, sessionID: live, epoch: liveEpoch})
+	h.state.Store(&fdState{fd: reply.Fd, sessionID: live, epoch: liveEpoch, ino: reply.Ino})
 	return nil
+}
+
+// releaseFd gives back a server fd the handle does not keep.
+func (h *grpcFileHandle) releaseFd(fd uint64, sessionID string) {
+	ctx, cancel := context.WithTimeout(h.client.Lifetime(), h.ioTimeout)
+	go func() {
+		defer cancel()
+		_, _ = h.fileClient.Release(ctx, &proto.ReleaseRequest{
+			Volume: h.volume, Fd: fd, SessionId: sessionID,
+		})
+	}()
 }
 
 // reclaimError wraps a proto.FsError from a failed reclaim as a non-retryable

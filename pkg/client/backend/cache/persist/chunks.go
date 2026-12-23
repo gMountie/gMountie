@@ -16,24 +16,7 @@ import (
 // stored before) — callers that ref-count should still incRef on every
 // WriteChunk regardless of dedup.
 func (p *Persist) WriteChunk(data []byte) (hash [16]byte, dedup bool, err error) {
-	h := xxh3.Hash128(data)
-	hash[0] = byte(h.Hi >> 56)
-	hash[1] = byte(h.Hi >> 48)
-	hash[2] = byte(h.Hi >> 40)
-	hash[3] = byte(h.Hi >> 32)
-	hash[4] = byte(h.Hi >> 24)
-	hash[5] = byte(h.Hi >> 16)
-	hash[6] = byte(h.Hi >> 8)
-	hash[7] = byte(h.Hi)
-	hash[8] = byte(h.Lo >> 56)
-	hash[9] = byte(h.Lo >> 48)
-	hash[10] = byte(h.Lo >> 40)
-	hash[11] = byte(h.Lo >> 32)
-	hash[12] = byte(h.Lo >> 24)
-	hash[13] = byte(h.Lo >> 16)
-	hash[14] = byte(h.Lo >> 8)
-	hash[15] = byte(h.Lo)
-
+	hash = xxh3.Hash128(data).Bytes()
 	final := p.chunkPath(hash)
 	if fi, statErr := os.Stat(final); statErr == nil {
 		if fi.Size() == int64(len(data)) {
@@ -115,11 +98,18 @@ func fsyncDir(dir string) error {
 }
 
 // ReadChunk loads the chunk at hash. Returns an error (wrapping
-// os.ErrNotExist via pkg/errors) when the chunk is missing.
+// os.ErrNotExist via pkg/errors) when the chunk is missing, or when its content
+// is damaged.
 func (p *Persist) ReadChunk(hash [16]byte) ([]byte, error) {
 	data, err := os.ReadFile(p.chunkPath(hash))
 	if err != nil {
 		return nil, errors.Wrap(err, "read chunk")
+	}
+	if xxh3.Hash128(data).Bytes() != hash {
+		// Damaged on disk. Remove it, or writing the right bytes again would be
+		// skipped as a duplicate.
+		_ = p.unlinkChunk(hash, unlinkReasonDamaged)
+		return nil, errors.New("read chunk: content does not match its hash")
 	}
 	return data, nil
 }

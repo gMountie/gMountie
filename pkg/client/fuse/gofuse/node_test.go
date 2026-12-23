@@ -2,6 +2,7 @@ package gofuse_test
 
 import (
 	"context"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -117,7 +118,7 @@ func (s *NodeAdapterTestSuite) TestRootReaddir_Happy() {
 // --- Open ---
 
 func (s *NodeAdapterTestSuite) TestRootOpen_Happy() {
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	s.backend.EXPECT().Open(mock.Anything, "", uint32(0)).Return(fh, proto.FsError_FS_OK)
 	got, flags, errno := rootAs[fs.NodeOpener](s).Open(context.Background(), 0)
 	s.Require().Equal(syscall.Errno(0), errno)
@@ -131,7 +132,7 @@ func (s *NodeAdapterTestSuite) TestRootOpen_Happy() {
 // surfaced as "execve: Invalid argument" (no binary on the mount can run). The
 // node must strip it before forwarding to the backend.
 func (s *NodeAdapterTestSuite) TestRootOpen_StripsFModeExec() {
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	const fmodeExec = uint32(0x20) // __FMODE_EXEC
 	// Backend must receive the flags with __FMODE_EXEC stripped (here: plain 0).
 	s.backend.EXPECT().Open(mock.Anything, "", uint32(0)).Return(fh, proto.FsError_FS_OK)
@@ -150,7 +151,7 @@ func (s *NodeAdapterTestSuite) TestRootOpen_Error() {
 // --- Create ---
 
 func (s *NodeAdapterTestSuite) TestRootCreate_Happy() {
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	s.backend.EXPECT().Create(mock.Anything, "", "new.txt", uint32(0), uint32(0o644)).
 		Return(fh, nil, proto.FsError_FS_OK)
 	// proto.CreateReply carries no Attr today; createAt falls back to Stat.
@@ -181,7 +182,7 @@ func (s *NodeAdapterTestSuite) TestRootCreate_Error() {
 // rather than swallowed. Returning the handle with a zero EntryOut
 // would poison the kernel dentry cache for EntryTimeout seconds.
 func (s *NodeAdapterTestSuite) TestRootCreate_StatFailureSurfacesError() {
-	fh := iomocks.NewMockFileHandle(s.T())
+	fh := s.newHandle()
 	s.backend.EXPECT().Create(mock.Anything, "", "new.txt", uint32(0), uint32(0o644)).
 		Return(fh, nil, proto.FsError_FS_OK)
 	s.backend.EXPECT().Stat(mock.Anything, "new.txt").Return(nil, proto.FsError_FS_ENOENT)
@@ -521,7 +522,7 @@ func (s *NodeAdapterTestSuite) TestNodeLookup_BuildsChildPath() {
 // the helper returns it as fs.FileHandle and the underlying mock so
 // per-handle EXPECTs can be set up.
 func (s *NodeAdapterTestSuite) openFile() (fs.FileHandle, *iomocks.MockFileHandle) {
-	mockFH := iomocks.NewMockFileHandle(s.T())
+	mockFH := s.newHandle()
 	s.backend.EXPECT().Open(mock.Anything, "", uint32(0)).Return(mockFH, proto.FsError_FS_OK).Once()
 	fh, _, errno := rootAs[fs.NodeOpener](s).Open(context.Background(), 0)
 	s.Require().Equal(syscall.Errno(0), errno)
@@ -621,7 +622,7 @@ func (s *NodeAdapterTestSuite) TestFileSetlkw() {
 // openFileOn opens a file node with a distinct mock handle and returns
 // the fs.FileHandle (a *gMountieFile) plus the mock leaf.
 func (s *NodeAdapterTestSuite) openFileOn(node fs.InodeEmbedder, path string) (fs.FileHandle, *iomocks.MockFileHandle) {
-	mfh := iomocks.NewMockFileHandle(s.T())
+	mfh := s.newHandle()
 	s.backend.EXPECT().Open(mock.Anything, path, uint32(0)).Return(mfh, proto.FsError_FS_OK).Once()
 	fh, _, errno := node.(fs.NodeOpener).Open(context.Background(), 0)
 	s.Require().Equal(syscall.Errno(0), errno)
@@ -758,4 +759,61 @@ func (s *NodeAdapterTestSuite) TestHardLinkedFileSurvivesItsNewestNamesFolder() 
 
 func TestNodeAdapterTestSuite(t *testing.T) {
 	suite.Run(t, new(NodeAdapterTestSuite))
+}
+
+// inodeHandle is a leaf handle that knows its inode.
+type inodeHandle struct {
+	backend.FileHandle
+	ino uint64
+}
+
+func (h *inodeHandle) Ino() uint64                { return h.ino }
+func (h *inodeHandle) Unwrap() backend.FileHandle { return nil }
+
+// openChild looks up "f" as inode known and opens it, getting a handle on inode
+// opened; a stat then says that the name is inode now.
+func (s *NodeAdapterTestSuite) openChild(known, opened, now uint64) (syscall.Errno, bool) {
+	child := s.childNode("f", known)
+	h := &inodeHandle{ino: opened}
+	released := false
+	s.backend.EXPECT().Open(mock.Anything, "f", mock.Anything).Return(h, proto.FsError_FS_OK).Once()
+	s.backend.EXPECT().Stat(mock.Anything, "f").Return(
+		&backend.Attr{Ino: now, Mode: fuse.S_IFREG | 0o644}, proto.FsError_FS_OK).Maybe()
+	s.backend.EXPECT().Release(mock.Anything, h).RunAndReturn(
+		func(context.Context, backend.FileHandle) proto.FsError {
+			released = true
+			return proto.FsError_FS_OK
+		}).Maybe()
+	_, _, errno := child.(fs.NodeOpener).Open(context.Background(), syscall.O_RDONLY)
+	return errno, released
+}
+
+// TestOpenOfReplacedFileIsStale: the name moved to another file between lookup
+// and open. The kernel must not read the new file into the old one's pages.
+func (s *NodeAdapterTestSuite) TestOpenOfReplacedFileIsStale() {
+	if runtime.GOOS != "linux" {
+		s.T().Skip("other kernels do not retry ESTALE")
+	}
+	errno, released := s.openChild(10, 11, 11)
+	s.Equal(syscall.ESTALE, errno)
+	s.True(released, "the refused handle must not leak")
+}
+
+func (s *NodeAdapterTestSuite) TestOpenOfSameFile() {
+	errno, released := s.openChild(10, 10, 10)
+	s.Equal(syscall.Errno(0), errno)
+	s.False(released)
+}
+
+// TestOpenWithUnknownInode: a handle that cannot tell is not refused.
+func (s *NodeAdapterTestSuite) TestOpenWithUnknownInode() {
+	errno, _ := s.openChild(10, 0, 10)
+	s.Equal(syscall.Errno(0), errno)
+}
+
+// newHandle is a handle that does not know its inode.
+func (s *NodeAdapterTestSuite) newHandle() *iomocks.MockFileHandle {
+	h := iomocks.NewMockFileHandle(s.T())
+	h.EXPECT().Unwrap().Return(nil).Maybe()
+	return h
 }

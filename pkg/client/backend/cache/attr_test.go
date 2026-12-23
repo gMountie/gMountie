@@ -64,7 +64,7 @@ func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
 	s.False(hit(), "expired")
 
 	put()
-	s.c.bumpSize("b", 10, 10, 0) // a write through the other name
+	s.c.bumpSize("b", 0, 10, 10, 0) // a write through the other name
 	s.False(hit(), "a write under another name")
 
 	put()
@@ -77,7 +77,7 @@ func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
 	s.False(hit(), "the change happened while the attr was being fetched")
 
 	put()
-	s.False(s.c.bumpSize("a", 5, 5, 0))
+	s.False(s.c.bumpSize("a", 0, 5, 5, 0))
 	s.False(hit(), "never edited in place")
 
 	put()
@@ -101,18 +101,40 @@ func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
 // be cached after it, whether or not an entry existed to bump.
 func (s *AttrCacheTestSuite) TestWriteDiscardsStatInFlight() {
 	tok := s.c.token("f")
-	s.c.bumpSize("f", 10, 10, 0)
+	s.c.bumpSize("f", 0, 10, 10, 0)
 	s.c.putPositiveIf("f", &backend.Attr{Size: 0}, 0, tok)
 	_, _, ok := s.c.get("f")
 	s.False(ok, "no entry to bump: the older size must still be rejected")
 
 	s.c.putPositive("f", &backend.Attr{Size: 10})
 	tok = s.c.token("f")
-	s.c.bumpSize("f", 20, 10, 0)
+	s.c.bumpSize("f", 0, 20, 10, 0)
 	s.c.putPositiveIf("f", &backend.Attr{Size: 10}, 0, tok)
 	a, _, _ := s.c.get("f")
 	s.Require().NotNil(a)
 	s.Equal(uint64(20), a.Size)
+}
+
+// TestRefusedBumpDropsTheOldSize: the clock is read between reading the entry
+// and putting back the updated one; an unrelated rename lands right there.
+func (s *AttrCacheTestSuite) TestRefusedBumpDropsTheOldSize() {
+	s.c.putPositive("f", &backend.Attr{Size: 10})
+	clock := s.c.now
+	fired := false
+	s.c.now = func() time.Time {
+		// Only once an entry was read: a change elsewhere, sharing the generation.
+		if !fired && s.c.st.size() > 0 {
+			fired = true
+			defer s.c.gen.bumpPrefix()
+		}
+		return clock()
+	}
+	s.c.attrTTL = 0
+	s.False(s.c.bumpSize("f", 0, 20, 10, 0))
+	s.c.now = clock
+	s.True(fired)
+	_, hit, _ := s.c.get("f")
+	s.False(hit, "the size from before the write must not be served")
 }
 
 func (s *AttrCacheTestSuite) TestPositiveExpiry() {

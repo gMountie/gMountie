@@ -591,15 +591,65 @@ func (s *CachedBackendTestSuite) TestUnlinkInvalidatesAndNegativesPath() {
 	s.Assert().Empty(listing)
 }
 
-func (s *CachedBackendTestSuite) TestUnlinkInvalidatesParentAttr() {
-	s.b.attr.putPositive("", &backend.Attr{Ino: 1}) // parent attr cached
+// TestUnlinkRefreshesParentAttr: the parent's mtime moves, without a round trip
+// per deleted file.
+func (s *CachedBackendTestSuite) TestUnlinkRefreshesParentAttr() {
+	s.b.attr.putPositive("", &backend.Attr{Ino: 1, Mode: syscall.S_IFDIR | 0o755, Nlink: 4})
 	s.inner.EXPECT().Unlink(mock.Anything, "/f").Return(proto.FsError_FS_OK).Once()
-	st := s.b.Unlink(context.Background(), "/f")
+	s.Require().Equal(proto.FsError_FS_OK, s.b.Unlink(context.Background(), "/f"))
+	a, _, pos := s.b.attr.get("")
+	s.Require().True(pos)
+	s.InDelta(time.Now().Unix(), a.Mtime, 5)
+	s.Equal(uint32(4), a.Nlink)
+}
+
+// inodeHandle is a leaf handle that knows its inode, as the transport's does.
+type inodeHandle struct{ ino uint64 }
+
+func (inodeHandle) Path() string                 { return "/f" }
+func (h inodeHandle) Unwrap() backend.FileHandle { return h }
+func (h inodeHandle) Ino() uint64                { return h.ino }
+
+// TestReplacedFileBypassesCache: another client replaced /f while it was open
+// here. The old file's bytes must not be cached as the new file's, nor the new
+// file's served to the old handle, nor a write to the old one grow the new one.
+func (s *CachedBackendTestSuite) TestReplacedFileBypassesCache() {
+	ctx := context.Background()
+	old := inodeHandle{ino: 1}
+	s.inner.EXPECT().Open(mock.Anything, "/f", mock.Anything).Return(old, proto.FsError_FS_OK).Once()
+	h, st := s.b.Open(ctx, "/f", 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
-	// Unlink removes a dir entry, bumping the parent's mtime — parent attr
-	// must be invalidated so the originating client doesn't serve stale mtime.
-	_, parentHit, _ := s.b.attr.get("")
-	s.Assert().False(parentHit, "parent attr must be invalidated on Unlink")
+	s.b.attr.putPositive("/f", &backend.Attr{Ino: 2, Size: 3, Version: 9})
+	s.b.data.putGen("/f", 0, []byte("new"), s.b.data.currentGen("/f"), 9)
+
+	s.inner.EXPECT().Read(mock.Anything, old, int64(0), mock.Anything).
+		RunAndReturn(func(_ context.Context, _ backend.FileHandle, _ int64, dest []byte) (int, proto.FsError) {
+			return copy(dest, "old"), proto.FsError_FS_OK
+		}).Once()
+	buf := make([]byte, 3)
+	n, st := s.b.Read(ctx, h, 0, buf)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Equal("old", string(buf[:n]))
+	s.Equal("new", string(s.b.data.get("/f", 0)))
+
+	s.inner.EXPECT().Write(mock.Anything, old, int64(0), mock.Anything).Return(uint32(10), proto.FsError_FS_OK).Once()
+	_, st = s.b.Write(ctx, h, 0, make([]byte, 10))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	a, _, _ := s.b.attr.get("/f")
+	s.Require().NotNil(a)
+	s.Equal(uint64(3), a.Size)
+}
+
+// TestFailedWriteDropsCache: part of the data may have reached the server.
+func (s *CachedBackendTestSuite) TestFailedWriteDropsCache() {
+	h, _ := s.openCachedHandle("/f")
+	s.b.data.put("/f", 0, []byte("DATA"))
+	s.inner.EXPECT().Write(mock.Anything, mock.Anything, int64(0), mock.Anything).Return(uint32(0), proto.FsError_FS_ENOSPC).Once()
+	_, st := s.b.Write(context.Background(), h, 0, make([]byte, 10))
+	s.Require().Equal(proto.FsError_FS_ENOSPC, st)
+	_, hit, _ := s.b.attr.get("/f")
+	s.False(hit)
+	s.Nil(s.b.data.get("/f", 0))
 }
 
 func (s *CachedBackendTestSuite) TestRenameInvalidatesBothPaths() {

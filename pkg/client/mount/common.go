@@ -123,6 +123,8 @@ func buildFSOptions(mountOpts *fuse.MountOptions, cfg *config.FUSEConfig) *gofs.
 		MountOptions: *mountOpts,
 		AttrTimeout:  &attrTimeout,
 		EntryTimeout: &entryTimeout,
+		// Show mode 000 as it is, instead of 644.
+		NullPermissions: true,
 	}
 }
 

@@ -2348,7 +2348,7 @@ func (s *BackendClientTestSuite) TestFsync_WriteDuringFsyncKeepsHandleDirty() {
 // TestRenameMovesOpenHandle: a handle opened before a rename follows the file
 // to its new path, and per-path writer drains find it there.
 func (s *BackendClientTestSuite) TestRenameMovesOpenHandle() {
-	fh := s.backend.newFileHandle(s.client, "testVolume", "/dir/f", 3, 0, nil, 30*time.Second,
+	fh := s.backend.newFileHandle(s.client, "testVolume", "/dir/f", 3, 7, 0, nil, 30*time.Second,
 		"test-session", "epoch-1", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
 	s.fsClient.EXPECT().Rename(mock.Anything, mock.Anything, mock.Anything).
 		Return(&proto.RenameReply{Status: proto.FsError_FS_OK}, nil).Once()

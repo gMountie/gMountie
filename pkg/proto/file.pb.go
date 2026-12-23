@@ -177,6 +177,7 @@ type OpenReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Fd            uint64                 `protobuf:"varint,1,opt,name=fd" json:"fd,omitempty"`
 	Status        FsError                `protobuf:"varint,2,opt,name=status,enum=gmountie.FsError" json:"status,omitempty"`
+	Ino           uint64                 `protobuf:"varint,3,opt,name=ino" json:"ino,omitempty"` // the opened file's inode, 0 if unknown: tells it from a later file of the same name
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -223,6 +224,13 @@ func (x *OpenReply) GetStatus() FsError {
 		return x.Status
 	}
 	return FsError_FS_OK
+}
+
+func (x *OpenReply) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
 }
 
 type CreateReply struct {
@@ -2240,10 +2248,11 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x05 \x01(\tR\tsessionId\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x06 \x01(\tR\trequestId\"F\n" +
+	"request_id\x18\x06 \x01(\tR\trequestId\"X\n" +
 	"\tOpenReply\x12\x0e\n" +
 	"\x02fd\x18\x01 \x01(\x04R\x02fd\x12)\n" +
-	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\"\xa9\x01\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12\x10\n" +
+	"\x03ino\x18\x03 \x01(\x04R\x03ino\"\xa9\x01\n" +
 	"\vCreateReply\x12\x0e\n" +
 	"\x02fd\x18\x01 \x01(\x04R\x02fd\x12)\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12.\n" +

@@ -558,6 +558,11 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 	if ast != proto.FsError_FS_OK || cur == nil {
 		return b.Inner.Read(ctx, ch.inner, off, dest)
 	}
+	if ino := backend.HandleIno(ch.inner); ino != 0 && ino != cur.Ino {
+		// Another client replaced the file: the path's version and chunks are
+		// the new file's, the bytes this handle reads are the old one's.
+		return b.Inner.Read(ctx, ch.inner, off, dest)
+	}
 	ver, size := cur.Version, int64(cur.Size)
 	chunkSize := int64(b.cfg.ChunkSizeBytes)
 	// Decide once per FUSE read whether this is a sequential stream: if so, a
@@ -732,7 +737,7 @@ func (b *cachedBackend) Link(ctx context.Context, oldPath, newPath string) (*bac
 	untouched := b.attr.current(newPath, tok)
 	oldUntouched := b.attr.current(oldPath, oldTok)
 	b.addToParent(parent, ptok, backend.BaseName(newPath), a, untouched)
-	b.attr.bumpParentEntryAdded(parent)
+	b.attr.bumpParentEntry(parent)
 	for _, p := range []string{oldPath, newPath} {
 		b.attr.invalidate(p)
 		b.access.invalidate(p)
@@ -754,7 +759,7 @@ func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*
 	}
 	untouched := b.attr.current(linkPath, tok)
 	b.addToParent(parent, ptok, backend.BaseName(linkPath), a, untouched)
-	b.attr.bumpParentEntryAdded(parent) // #158: symlink create doesn't change parent nlink (see Create)
+	b.attr.bumpParentEntry(parent) // #158: symlink create doesn't change parent nlink (see Create)
 	b.attr.invalidate(linkPath)
 	b.access.invalidate(linkPath)
 	b.attr.putReply(linkPath, a, epoch, untouched)
@@ -840,6 +845,11 @@ func (b *cachedBackend) Open(ctx context.Context, p string, flags uint32) (backe
 	if st != proto.FsError_FS_OK {
 		return nil, st
 	}
+	if a, _, pos := b.attr.get(p); pos && a.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		if ino := backend.HandleIno(h); ino != 0 && ino != a.Ino {
+			b.InvalidatePath(p) // the file was replaced; what is cached is the old one's
+		}
+	}
 	return b.track(newCachedHandle(h, p)), proto.FsError_FS_OK
 }
 
@@ -866,7 +876,7 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 	// default_permissions checks) or nlink, so the cached parent stays correct
 	// and the kernel's ancestor permission checks + the app's dir stats keep
 	// hitting cache rather than taking a full GetAttr per created child.
-	b.attr.bumpParentEntryAdded(parent)
+	b.attr.bumpParentEntry(parent)
 	b.attr.invalidate(full) // drop any negative entry from a prior failed Stat
 	b.access.invalidate(full)
 	// #160: a brand-new file provably has no file capabilities, so prime a
@@ -884,6 +894,7 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 	}
 	n, st := b.Inner.Write(ctx, unwrapHandle(fh), off, data)
 	if st != proto.FsError_FS_OK {
+		b.writeBackFailed(fh, st) // part of it may be on the server
 		return n, st
 	}
 	if ch, ok := fh.(*cachedHandle); ok && !ch.path.Detached() {
@@ -895,7 +906,7 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 		// Evicting here turned a 1 GB Finder copy into ~28k GetAttr RPCs (Linux
 		// hides it behind the kernel attr cache; macOS does not). Release
 		// reconciles with the server's authoritative attrs.
-		b.attr.bumpSize(ch.path.Get(), off+int64(n), int64(n), b.validity.currentEpoch())
+		b.attr.bumpSize(ch.path.Get(), backend.HandleIno(ch.inner), off+int64(n), int64(n), b.validity.currentEpoch())
 	}
 	return n, proto.FsError_FS_OK
 }
@@ -961,7 +972,7 @@ func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off
 			// Same optimistic-update rationale as Write: allocation can grow
 			// the file, so bump the cached size and keep the entry verified
 			// rather than evicting it. Release reconciles with the server.
-			b.attr.bumpSize(ch.path.Get(), int64(off+size), int64(size), b.validity.currentEpoch())
+			b.attr.bumpSize(ch.path.Get(), backend.HandleIno(ch.inner), int64(off+size), int64(size), b.validity.currentEpoch())
 		}
 	}
 	return proto.FsError_FS_OK
@@ -1100,7 +1111,7 @@ func (b *cachedBackend) Unlink(ctx context.Context, p string) proto.FsError {
 	b.data.invalidatePath(p)
 	b.open.Unlink(p)
 	b.removeFromParent(parent, ptok, backend.BaseName(p), untouched)
-	b.attr.invalidate(parent) // Unlink changes the parent's mtime
+	b.attr.bumpParentEntry(parent) // mtime and ctime, like Create
 	b.attr.putNegativeReply(p, b.validity.currentEpoch(), untouched)
 	return proto.FsError_FS_OK
 }

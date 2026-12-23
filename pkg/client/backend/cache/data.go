@@ -264,6 +264,10 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 	// so a deferred or disk-promoted write-through could otherwise resurrect
 	// stale-serving — see the putter's NOTE).
 	var poisoned sync.Map // path -> struct{}
+	// persisting is the chunk the persist worker is writing right now. Its ref
+	// may already be on disk although an invalidation has run since: until the
+	// worker has checked (and undone) that, the loader must not serve it.
+	var persisting atomic.Pointer[string]
 	curGen := c.currentGen
 	loader := func(key string) (any, int, bool) {
 		path, idx, ok := parseChunkKey(key)
@@ -275,6 +279,9 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 		}
 		ref, ok, err := p.GetChunkRef(path, idx)
 		if err != nil || !ok {
+			return nil, 0, false
+		}
+		if k := persisting.Load(); k != nil && *k == key {
 			return nil, 0, false
 		}
 		data, err := p.ReadChunk(ref.Hash)
@@ -299,6 +306,8 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 		if !ok {
 			return
 		}
+		persisting.Store(&job.key)
+		defer persisting.Store(nil)
 		// Drop if the path was invalidated after this job was queued: writing now
 		// would re-add a chunk the invalidation already removed from disk.
 		if curGen(path) != job.gen {
@@ -339,6 +348,9 @@ func newDataCacheWithChunkPersist(acct *accountant, chunkSizeBytes int, p chunkP
 				log.Log.Warn("persist write-vs-invalidation race undo failed; poisoning path",
 					zap.String("path", path), zap.Int("idx", idx), zap.Error(err))
 			}
+			// A loader that read the ref before the undo, and looks at persisting
+			// only after it is cleared, is refused by the new generation.
+			c.bumpGen(path)
 		}
 	}
 	// Per-key Remover is a no-op for data: the bulk persistCleaner and
