@@ -1,6 +1,6 @@
 package transport
 
-// wal_drain_test.go — tests for WithWriteDrain and the WriteDrain seam (Task 10a).
+// wal_drain_test.go — tests for WithWriteDrain and the WriteDrain seam.
 //
 // Tests:
 //   1. WithWriteDrain: a WriteDrain injected via the option is called by walHandle.flush

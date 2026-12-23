@@ -15,7 +15,7 @@ type HealthService struct {
 	srv *health.Server
 	// serving mirrors the overall gRPC health status so readiness checks can
 	// consult it cheaply without an RPC. SetNotServing flips it false during
-	// graceful shutdown (OB-M1).
+	// graceful shutdown.
 	serving atomic.Bool
 }
 

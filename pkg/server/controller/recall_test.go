@@ -102,6 +102,25 @@ func ctxWithSession(ctx context.Context, sessionID string) context.Context {
 	return metadata.NewIncomingContext(ctx, md)
 }
 
+// TestRecall_EndsWithSession: the user behind it may have lost access.
+func (s *RecallStreamSuite) TestRecall_EndsWithSession() {
+	srv, _, mgr := s.newRecallServer()
+	id, err := mgr.Create("alice", "")
+	s.Require().NoError(err)
+	ctx, cancel := context.WithTimeout(ctxWithSession(principal.WithPrincipal(context.Background(), "alice"), id), 2*time.Second)
+	defer cancel()
+	stream := newStubRecallStream(ctx, &proto.RecallAck{WalEpoch: "e", Volume: "vol"})
+	done := make(chan error, 1)
+	go func() { done <- srv.Recall(stream) }()
+	s.Require().Eventually(func() bool { // it answered the hello, so it is running
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+		return len(stream.sent) == 1
+	}, time.Second, time.Millisecond)
+	s.Equal(1, mgr.ReapIf(func(string, string) bool { return true }))
+	s.Equal(codes.Aborted, status.Code(<-done))
+}
+
 // TestRecall_NoSession returns Unauthenticated when the stream context has no
 // session_id.
 // TestRecall_RefusedWhenDelegationOff: with server.delegation.policy=off no

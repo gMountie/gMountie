@@ -32,9 +32,13 @@ type ServiceRegistrar interface {
 
 // Server is a struct that contains a gRPC server.
 type Server struct {
-	config      *config.Config
-	services    []ServiceRegistrar
+	config   *config.Config
+	services []ServiceRegistrar
+	// mu guards server and stopped: Stop may run while Serve is still
+	// building the server, or before it.
+	mu          sync.Mutex
 	server      *grpc.Server
+	stopped     bool
 	authService service.AuthService
 	// sessionManager is the SAME instance used by the SessionController so
 	// that principals written at Create are visible to the AuthInterceptor.
@@ -51,7 +55,7 @@ type Server struct {
 	extraStreamInterceptors []grpc.StreamServerInterceptor
 	metricsServer           *prometheus.ServerMetrics
 	// metrics is the custom server-collector set, threaded to the
-	// AuthInterceptor so auth denials are counted. Nil-safe (OB-H1).
+	// AuthInterceptor so auth denials are counted. Nil-safe.
 	metrics *metrics.Metrics
 	// HealthService implements grpc.health.v1.Health. It's always set so
 	// probes work regardless of the metrics toggle, and the
@@ -144,7 +148,8 @@ func NewServer(config *config.Config, authService service.AuthService, services 
 	return s
 }
 
-// Serve starts the gRPC server.
+// Serve starts the gRPC server and blocks until it stops. After Stop it returns
+// nil at once, without serving.
 func (s *Server) Serve() error {
 	// Create a new listener.
 	lis, err := s.createListener()
@@ -159,38 +164,46 @@ func (s *Server) Serve() error {
 	}
 
 	// Create a new gRPC server.
-	s.server = grpc.NewServer(s.getOptions()...)
+	server := grpc.NewServer(s.getOptions()...)
 	// Register the services.
 	for _, svc := range s.services {
-		svc.Register(s.server)
+		svc.Register(server)
 	}
 	// Register the gRPC health service. Always on — probes don't depend
 	// on the metrics toggle.
-	s.HealthService.Register(s.server)
+	s.HealthService.Register(server)
 	// Add reflection only when explicitly enabled — off by default so
 	// production deployments don't expose the service surface to anonymous callers.
 	if s.config != nil && s.config.Server != nil && s.config.Server.GRPC.Reflection {
-		reflection.Register(s.server)
+		reflection.Register(server)
 	}
 	// Log enabled services.
-	for name := range s.server.GetServiceInfo() {
+	for name := range server.GetServiceInfo() {
 		log.Log.Info("gRPC service is enabled", zap.String("service", name))
 	}
 	log.Log.Info("gRPC server is running", zap.String("address", lis.Addr().String()))
 	// Finalize Prometheus metrics initialization now that handlers are
 	// registered (NoOp when metrics are disabled).
 	if s.metricsServer != nil {
-		s.metricsServer.InitializeMetrics(s.server)
+		s.metricsServer.InitializeMetrics(server)
 	}
-	// Serve the gRPC server.
-	return s.server.Serve(lis)
+	s.mu.Lock()
+	s.server = server
+	stopped := s.stopped
+	s.mu.Unlock()
+	if stopped {
+		return errors.Wrap(lis.Close(), "close listener of a stopped server")
+	}
+	return server.Serve(lis)
 }
 
-// Stop stops the gRPC server.
+// Stop stops the gRPC server. A Serve that has not begun serving yet returns
+// without doing so.
 func (s *Server) Stop(gracefully bool) {
-	if s.server == nil {
-		return
-	}
+	s.mu.Lock()
+	s.stopped = true
+	server := s.server
+	s.mu.Unlock()
 	// Flip health to NOT_SERVING so probes drain before we stop
 	// accepting requests.
 	if s.HealthService != nil {
@@ -200,10 +213,13 @@ func (s *Server) Stop(gracefully bool) {
 	if s.guard != nil {
 		s.guard.stop()
 	}
+	if server == nil {
+		return
+	}
 	if gracefully {
-		s.server.GracefulStop()
+		server.GracefulStop()
 	} else {
-		s.server.Stop()
+		server.Stop()
 	}
 }
 

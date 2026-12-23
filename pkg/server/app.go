@@ -127,7 +127,6 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 		wmStore watermark.Store
 		recalls *delegation.RecallRegistry
 		arbiter *delegation.Arbiter
-		onReap  func(string)
 	)
 	if policy := cfg.Server.Delegation.Policy; policy == "" || policy == config.DelegationPolicyOff {
 		if o.watermarkStore != nil {
@@ -149,37 +148,45 @@ func NewServerAppContext(cfg *config.Config, opts ...AppContextOption) (*AppCont
 				return nil, errors.Wrap(err, "open watermark store")
 			}
 		}
-		// Construct the registry + arbiter before the SessionManager so the
-		// arbiter.ReleaseSession hook can be wired as OnReap.
 		recalls, arbiter = newDelegation(cfg, bus, wmStore, m)
-		onReap = arbiter.ReleaseSession
 	}
-	sessionMgr := service.NewSessionManager(service.SessionManagerOptions{
-		Metrics:              m,
-		GracePeriod:          cfg.Server.Session.GracePeriod,
-		IdempotencyCacheSize: cfg.Server.Session.IdempotencyCacheSize,
-		MaxOpenFiles:         cfg.Server.Session.MaxOpenFiles,
-		MaxOpenFilesPerUser:  cfg.Server.Session.MaxOpenFilesPerUser,
-		MaxSessionsPerUser:   cfg.Server.Session.MaxPerUser,
-		OnReap:               onReap,
-	})
 	revocation := service.NewRevocationStore()
 	revocation.Set(revokedSerialsFromConfig(cfg))
-	bootEpoch := uuid.NewString()
 
-	return &AppContext{
-		Config:         cfg,
-		VolumeService:  volumeService,
-		AuthService:    authService,
-		SessionManager: sessionMgr,
-		Metrics:        m,
-		Bus:            bus,
-		Revocation:     revocation,
-		BootEpoch:      bootEpoch,
-		Delegation:     arbiter,
-		Recalls:        recalls,
-		Watermark:      wmStore,
-	}, nil
+	appCtx := &AppContext{
+		Config:        cfg,
+		VolumeService: volumeService,
+		AuthService:   authService,
+		Metrics:       m,
+		Bus:           bus,
+		Revocation:    revocation,
+		Delegation:    arbiter,
+		Recalls:       recalls,
+		Watermark:     wmStore,
+	}
+	appCtx.RebuildSessions()
+	return appCtx, nil
+}
+
+// RebuildSessions starts an empty session table under a new boot epoch, as a
+// new server process has. A reaped session lets go of its delegations, so
+// rebuild those (RebuildDelegation) first if both are replaced.
+func (c *AppContext) RebuildSessions() {
+	var onReap func(string)
+	if c.Delegation != nil {
+		onReap = c.Delegation.ReleaseSession
+	}
+	cfg := c.Config.Server.Session
+	c.SessionManager = service.NewSessionManager(service.SessionManagerOptions{
+		Metrics:              c.Metrics,
+		GracePeriod:          cfg.GracePeriod,
+		IdempotencyCacheSize: cfg.IdempotencyCacheSize,
+		MaxOpenFiles:         cfg.MaxOpenFiles,
+		MaxOpenFilesPerUser:  cfg.MaxOpenFilesPerUser,
+		MaxSessionsPerUser:   cfg.MaxPerUser,
+		OnReap:               onReap,
+	})
+	c.BootEpoch = uuid.NewString()
 }
 
 // revokedSerialsFromConfig extracts the startup blocklist from config. Both
@@ -211,6 +218,70 @@ func (c *AppContext) GetGrpcServices() []grpc.ServiceRegistrar {
 		controller.NewSessionController(c.SessionManager, c.VolumeService, c.BootEpoch, c.Watermark),
 		controller.NewVersionController(c.Config.Server.FrameSizeBytes),
 	}
+}
+
+// NewGRPCServer assembles the gRPC server for this context: the services, the
+// metrics, and the session and revocation state that its login check reads.
+// creds is nil for plaintext. opts are applied last.
+func (c *AppContext) NewGRPCServer(creds credentials.TransportCredentials, opts ...grpc.ServerOption) *grpc.Server {
+	base := []grpc.ServerOption{
+		grpc.WithExtraUnaryInterceptors(grpc.UnaryServerMetricsInterceptor(c.Metrics)),
+		grpc.WithExtraStreamInterceptors(grpc.StreamServerMetricsInterceptor(c.Metrics)),
+		// The same instances that the controllers and a reload write to.
+		grpc.WithSessionManager(c.SessionManager),
+		grpc.WithRevocation(c.Revocation),
+		grpc.WithMetrics(c.Metrics),
+	}
+	if creds != nil {
+		base = append(base, grpc.WithCredentials(creds))
+	}
+	return grpc.NewServer(c.Config, c.AuthService, c.GetGrpcServices(), append(base, opts...)...)
+}
+
+// serverCredentials returns the TLS side of the listener, nil when TLS is
+// disabled. It fails before any socket is bound.
+func serverCredentials(cfg *config.Config, appCtx *AppContext) (credentials.TransportCredentials, error) {
+	if cfg.Server.TLS.Disabled {
+		log.Log.Warn("server TLS DISABLED — every connection is plaintext (dev mode)",
+			zap.String("bind", bindAddress(cfg)))
+		return nil, nil //nolint:nilnil // no credentials is what plaintext is
+	}
+	certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
+	// EnsureCertificate keeps the generate-on-first-boot + fail-fast
+	// behavior; the Reloader then owns the pair so a rotated cert is
+	// picked up at the next handshake without a restart.
+	fp, err := EnsureCertificate(cfg)
+	if err != nil {
+		return nil, err
+	}
+	reloader, err := servertls.NewReloader(certPath, keyPath,
+		servertls.WithMetrics(appCtx.Metrics))
+	if err != nil {
+		return nil, errors.Wrap(err, "init server cert reloader")
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:     minTLSVersion(cfg.Server.TLS.MinVersion),
+		NextProtos:     []string{"h2"},
+		GetCertificate: reloader.GetCertificate,
+	}
+	// mTLS: require + verify client certificates against the configured CA.
+	if cfg.Auth.GetType() == commonconfig.AuthConfigTypeMTLS {
+		pool, err := loadClientCAs(cfg.Server.TLS.ClientCAFile)
+		if err != nil {
+			return nil, err
+		}
+		tlsCfg.ClientCAs = pool
+		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+		tlsCfg.VerifyPeerCertificate = func(_ [][]byte, verifiedChains [][]*x509.Certificate) error {
+			return rejectIfRevoked(appCtx.Revocation, verifiedChains)
+		}
+		log.Log.Info("mTLS client authentication enabled",
+			zap.String("client_ca_file", cfg.Server.TLS.ClientCAFile))
+	}
+	log.Log.Info("server TLS enabled",
+		zap.String("cert_path", certPath),
+		zap.String("fingerprint", fp))
+	return grpc.CloseOnCertExpiry(credentials.NewTLS(tlsCfg)), nil
 }
 
 // allVolumePaths returns the roots of every configured volume. Empty when no
@@ -299,76 +370,11 @@ func Start(ctx context.Context, cfg *config.Config, opts ...AppContextOption) er
 		return errors.Wrap(err, "build app context")
 	}
 
-	// Resolve TLS before building the listener so a cert failure aborts
-	// before any socket is bound.
-	var serverCreds credentials.TransportCredentials
-	if !cfg.Server.TLS.Disabled {
-		certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
-		// EnsureCertificate keeps the generate-on-first-boot + fail-fast
-		// behavior; the Reloader then owns the pair so a rotated cert is
-		// picked up at the next handshake without a restart.
-		fp, err := EnsureCertificate(cfg)
-		if err != nil {
-			return err
-		}
-		reloader, err := servertls.NewReloader(certPath, keyPath,
-			servertls.WithMetrics(appCtx.Metrics))
-		if err != nil {
-			return errors.Wrap(err, "init server cert reloader")
-		}
-		tlsCfg := &tls.Config{
-			MinVersion:     minTLSVersion(cfg.Server.TLS.MinVersion),
-			NextProtos:     []string{"h2"},
-			GetCertificate: reloader.GetCertificate,
-		}
-		// mTLS: require + verify client certificates against the configured CA.
-		if cfg.Auth.GetType() == commonconfig.AuthConfigTypeMTLS {
-			pool, err := loadClientCAs(cfg.Server.TLS.ClientCAFile)
-			if err != nil {
-				return err
-			}
-			tlsCfg.ClientCAs = pool
-			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
-			tlsCfg.VerifyPeerCertificate = func(_ [][]byte, verifiedChains [][]*x509.Certificate) error {
-				return rejectIfRevoked(appCtx.Revocation, verifiedChains)
-			}
-			log.Log.Info("mTLS client authentication enabled",
-				zap.String("client_ca_file", cfg.Server.TLS.ClientCAFile))
-		}
-		serverCreds = grpc.CloseOnCertExpiry(credentials.NewTLS(tlsCfg))
-		log.Log.Info("server TLS enabled",
-			zap.String("cert_path", certPath),
-			zap.String("fingerprint", fp))
-	} else {
-		log.Log.Warn("server TLS DISABLED — every connection is plaintext (dev mode)",
-			zap.String("bind", bindAddress(cfg)))
+	creds, err := serverCredentials(cfg, appCtx)
+	if err != nil {
+		return err
 	}
-
-	grpcOpts := []grpc.ServerOption{
-		grpc.WithExtraUnaryInterceptors(
-			grpc.UnaryServerMetricsInterceptor(appCtx.Metrics),
-		),
-		grpc.WithExtraStreamInterceptors(
-			grpc.StreamServerMetricsInterceptor(appCtx.Metrics),
-		),
-		// Wire the same SessionManager the SessionController uses so that
-		// principals bound at Create are visible to the AuthInterceptor.
-		grpc.WithSessionManager(appCtx.SessionManager),
-		// Wire the shared RevocationStore so the AuthInterceptor can deny
-		// blocked cert serials per-RPC (covers already-established conns).
-		grpc.WithRevocation(appCtx.Revocation),
-		// Wire the custom collectors so auth denials are counted/logged.
-		grpc.WithMetrics(appCtx.Metrics),
-	}
-	if serverCreds != nil {
-		grpcOpts = append(grpcOpts, grpc.WithCredentials(serverCreds))
-	}
-	s := grpc.NewServer(
-		cfg,
-		appCtx.AuthService,
-		appCtx.GetGrpcServices(),
-		grpcOpts...,
-	)
+	s := appCtx.NewGRPCServer(creds)
 
 	// Build the ops HTTP server (/metrics, /healthz, /readyz, /version,
 	// /ops/acl/reload) with operator mTLS applied when configured.

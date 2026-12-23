@@ -179,6 +179,17 @@ func (s *SessionControllerTestSuite) TestKeepaliveEndsWithSession() {
 	}
 }
 
+// TestKeepaliveOfAnotherUser: opening and closing one would end the session of
+// the user it belongs to.
+func (s *SessionControllerTestSuite) TestKeepaliveOfAnotherUser() {
+	id, err := s.mgr.Create("alice", "")
+	s.Require().NoError(err)
+	ctx, cancel := context.WithTimeout(principal.WithPrincipal(context.Background(), "bob"), 2*time.Second)
+	defer cancel()
+	err = s.controller.Keepalive(&proto.KeepaliveRequest{SessionId: id}, keepaliveStream{ctx: ctx})
+	s.Equal(codes.PermissionDenied, status.Code(err))
+}
+
 func (s *SessionControllerTestSuite) TestCreateAtTheUsersLimit() {
 	c := NewSessionController(service.NewSessionManager(service.SessionManagerOptions{MaxSessionsPerUser: 1}), nil, "boot", nil)
 	_, err := c.Create(context.Background(), &proto.SessionCreateRequest{})

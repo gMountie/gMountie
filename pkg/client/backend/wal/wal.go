@@ -1,4 +1,4 @@
-// Package wal — wal.go: WAL Coordinator (Task 10a).
+// Package wal — wal.go: WAL Coordinator.
 //
 // The Coordinator is the central object that ties the WAL log, the in-memory
 // overlay, and the delegation Manager together into the single WriteDrain
@@ -128,7 +128,7 @@ type Coordinator struct {
 	// succeeded (nothing left pending): the WAL identity is leaving cleanly.
 	onCleanClose func()
 	// quarantine, when set, keeps ops the server permanently refused instead
-	// of discarding them (D8); nil = the old discard-and-log behaviour.
+	// of discarding them; nil = the old discard-and-log behaviour.
 	quarantine *Quarantine
 	// refusals holds the errors of quarantined ops until somebody was told.
 	refusals refusals
@@ -454,8 +454,8 @@ func (c *Coordinator) commitFlushed(through uint64) {
 
 // ── Read accessors (thin pass-throughs to Overlay) ────────────────────────────
 //
-// These keep the Overlay encapsulated behind the Coordinator so Task 10b's
-// layer calls the Coordinator rather than the Overlay directly.
+// These keep the Overlay encapsulated behind the Coordinator: the Layer never
+// calls it directly.
 
 // Stat returns the pending overlay state for path.
 // See Overlay.Stat for the full contract.
@@ -464,7 +464,7 @@ func (c *Coordinator) Stat(path string) (attr *backend.Attr, ok bool, tombstoned
 }
 
 // Has returns true if path has any pending state in the overlay (including a
-// tombstone). Used by Task 10b to decide whether to consult the overlay at all.
+// tombstone). Used by the Layer to decide whether to consult the overlay at all.
 func (c *Coordinator) Has(path string) bool {
 	return c.overlay.Has(path)
 }
@@ -559,7 +559,7 @@ func (c *Coordinator) RebuildOverlay() error {
 // StartupReplay runs the dead-process recovery flush in the background.  It
 // reads all durable ops from wal.db (fromSeq=0) and sends them to the server
 // via the Apply RPC.  It is called at mount time, after establishMount, when
-// wal.db may contain un-acked ops from a previous crashed process (CRIT-2).
+// wal.db may contain un-acked ops from a previous crashed process.
 //
 // The goroutine is tracked by flusherWg so Close() waits for it before
 // closing the log — preventing a data race between the goroutine's
@@ -609,7 +609,7 @@ func (c *Coordinator) StartupReplay(ctx context.Context) {
 //     unclean unmount.
 //   - Transport failure (server unreachable): onLoss does NOT fire and the log
 //     is NOT truncated — ops remain durably in wal.db for next-mount replay
-//     (CRIT-2). The joined error still signals an unclean unmount so callers
+//     . The joined error still signals an unclean unmount so callers
 //     can log or surface it.
 //
 // If applyFactory is nil (coordinator built without flush options — should not

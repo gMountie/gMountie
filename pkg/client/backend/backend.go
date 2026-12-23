@@ -68,8 +68,7 @@ type Attr struct {
 	Rdev      uint32
 	Blksize   uint32
 	// Version is the server-side version stamp (VersionFromAttr) used for
-	// lightweight revalidation via GetAttrIfChanged. Zero from servers that
-	// predate Sub-spec D.
+	// lightweight revalidation via GetAttrIfChanged. Zero when unknown.
 	Version uint64
 	// Gen tells this file from an earlier one that had the same Ino; 0 if the
 	// server's file system cannot say.
@@ -166,8 +165,8 @@ type FileHandle interface {
 	// Unwrap returns the next FileHandle in a decorator chain, or the
 	// receiver itself for a leaf handle. A FileSystemBackend that needs
 	// to type-assert to a concrete handle (BackendClient -> *grpcFileHandle)
-	// walks the Unwrap chain to reach the leaf — this lets Sub-spec B+
-	// wrap handles (cache decorator etc.) without confusing the gRPC
+	// walks the Unwrap chain to reach the leaf — this lets layers
+	// wrap handles (the cache does) without confusing the gRPC
 	// backend. Leaf handles return themselves; the walk terminates when
 	// cur.Unwrap() == cur.
 	Unwrap() FileHandle
@@ -210,7 +209,7 @@ type FileSystemBackend interface {
 	// Stat returns the attributes of path. Used by Getattr.
 	Stat(ctx context.Context, path string) (*Attr, proto.FsError)
 
-	// GetAttrIfChanged is a lightweight revalidation check (Sub-spec D).
+	// GetAttrIfChanged is a lightweight revalidation check.
 	// Returns (nil, true, OK) when the server's current version matches
 	// knownVersion; (newAttr, false, OK) when version changed; (nil, false,
 	// ENOENT) when the path is gone. RPC errors return (nil, false, EIO) so

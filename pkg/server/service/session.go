@@ -134,12 +134,8 @@ type SessionManager interface {
 	// ErrTooManySessions when the principal is at its limit.
 	Create(principal, serial string) (string, error)
 	Get(id string) (Session, error)
-	// Resume cancels a pending reap timer for the given session if there is
-	// one. Returns (true, nil) if the session existed and was reattached;
-	// (false, nil) if the session is unknown (caller should Create a new one).
-	Resume(id string) (bool, error)
 	// MarkDisconnected starts the grace-period reap timer for the given
-	// session. Idempotent: calling twice without a Resume in between is a
+	// session. Idempotent: calling twice without an Attach in between is a
 	// no-op.
 	MarkDisconnected(id string)
 	// Attach records a live Keepalive stream on the session and cancels any
@@ -183,7 +179,7 @@ type SessionMetrics interface {
 	SessionsActiveInc()
 	SessionsActiveDec()
 	// SessionsReapedInc counts a reaped session by reason (grace_expired,
-	// revoked, shutdown) so the reap rate is observable per cause (OB-L1).
+	// revoked, shutdown) so the reap rate is observable per cause.
 	SessionsReapedInc(reason string)
 	OpenFilesInc(volume string)
 	OpenFilesDec(volume string)
@@ -510,10 +506,8 @@ func (m *sessionManagerImpl) Create(principal, serial string) (string, error) {
 	m.sessions.Store(id, sess)
 	m.metrics.SessionsActiveInc()
 	// Arm the grace reaper immediately: a session is only kept alive by an
-	// attached Keepalive stream (which Resumes it). Previously the reaper was
-	// armed only when a Keepalive stream CLOSED, so a session that never
-	// opened one (a client that died right after Create, or a Create loop)
-	// lived forever with its fds and idempotency cache.
+	// attached Keepalive stream. A client that dies right after Create never
+	// opens one.
 	m.MarkDisconnected(id)
 	return id, nil
 }
@@ -526,16 +520,6 @@ func (m *sessionManagerImpl) Get(id string) (Session, error) {
 		return nil, errors.Errorf("session not found: %s", common.FingerprintID(id))
 	}
 	return sess, nil
-}
-
-func (m *sessionManagerImpl) Resume(id string) (bool, error) {
-	if _, ok := m.sessions.Load(id); !ok {
-		return false, nil
-	}
-	if reaper, ok := m.reapers.LoadAndDelete(id); ok {
-		reaper.cancel()
-	}
-	return true, nil
 }
 
 func (m *sessionManagerImpl) Attach(id string) (func(), bool) {
@@ -579,7 +563,7 @@ func (m *sessionManagerImpl) MarkDisconnected(id string) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			// Only proceed if our reaper entry is still present. If Resume
+			// Only proceed if our reaper entry is still present. If Attach
 			// raced and won the LoadAndDelete, abort without touching the
 			// session.
 			if _, ok := m.reapers.LoadAndDelete(sess.id); !ok {

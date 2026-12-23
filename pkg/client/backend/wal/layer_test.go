@@ -1,6 +1,6 @@
 package wal_test
 
-// layer_test.go — TDD tests for the WAL backend layer (Task 10b).
+// layer_test.go — tests for the WAL backend layer.
 //
 // Test setup:
 //   - inner: real memfs.MemFS (in-memory reference backend)
@@ -335,7 +335,7 @@ func (s *LayerSuite) TestBaseDelta_SizeGrowsAfterWritePastEOF() {
 	s.grant("data.bin") // grant the specific file path
 
 	// Inject a write-past-EOF op into the overlay manually via RecordOp.
-	// (The actual byte-write routing is Task 10a's drain; here we simulate
+	// (The coordinator's drain routes the bytes; here we simulate
 	// what the drain produces in the overlay.)
 	recErr := s.coord.RecordOp(wal.Op{
 		Kind:   wal.OpWrite,
@@ -748,7 +748,7 @@ func (s *LayerSuite) TestGetXAttr_OverlayState() {
 
 // ── Test 11: HEADLINE — Create → Write → Read, no flush, memfs untouched ─────
 //
-// THE HEADLINE TEST (Task 14b): a delegated Create returns a syntheticHandle
+// THE HEADLINE TEST: a delegated Create returns a syntheticHandle
 // that is immediately writable and readable through the overlay, before any
 // WAL flush. inner (memfs) must never see the file.
 
@@ -870,7 +870,7 @@ func (s *LayerSuite) TestNonDelegated_Create_PassthroughToInner() {
 // ── Test 15: undelegated mutation falls back to inner (contract pin) ─────────
 //
 // This pins the post-refactor contract: admission now lives in
-// Coordinator.RecordOp (Task 3), not an IsDelegated gate in the Layer. With no
+// Coordinator.RecordOp, not an IsDelegated gate in the Layer. With no
 // grant applied, every mutating op must still reach inner synchronously, and
 // nothing may be recorded in the WAL.
 
@@ -1042,7 +1042,7 @@ func (s *LayerSuite) TestMutationBlocksOnDrainThenRedefersAfterFailedRecall() {
 // ── Test 17: flushed synthetic handle reads through to inner ─────────────────
 //
 // TestSyntheticHandleReadsAfterFlushServeFromInner is the headline regression
-// test (Task 5): a still-open syntheticHandle whose overlay node was cleared
+// test: a still-open syntheticHandle whose overlay node was cleared
 // by a completed flush must serve reads from inner (the server), not empty
 // data from a nil-base overlay merge.
 

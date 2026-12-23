@@ -1,6 +1,6 @@
 // Package tls owns the client's TLS verification policy: strict chain
 // verification, trust-on-first-use pinning, an explicit fingerprint pin,
-// or skip-verification for prototyping. See Phase 7 spec §3.2.
+// or skip-verification for prototyping.
 package tls
 
 import (

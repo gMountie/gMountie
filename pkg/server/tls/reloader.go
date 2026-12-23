@@ -39,7 +39,7 @@ func statStamp(path string) (stamp, error) {
 
 // ReloadMetrics is the optional metrics sink for a Reloader. *metrics.Metrics
 // satisfies it. Defined here (not imported) so the tls package stays decoupled
-// from the metrics package and the sink is trivially fakeable in tests (OB-M2).
+// from the metrics package and the sink is trivially fakeable in tests.
 type ReloadMetrics interface {
 	// TLSReloadFailureInc is called once per failed reload/stat attempt.
 	TLSReloadFailureInc()
@@ -57,7 +57,7 @@ func WithMetrics(m ReloadMetrics) ReloaderOption {
 }
 
 // Reloader serves a TLS cert+key pair from disk, transparently reloading
-// it when the cert file changes (Task 3). Safe for concurrent use as a
+// it when the cert file changes. Safe for concurrent use as a
 // tls.Config.GetCertificate callback.
 type Reloader struct {
 	certPath string
@@ -72,7 +72,7 @@ type Reloader struct {
 	fingerprint string
 	failing     atomic.Bool
 	// metrics is an optional sink for reload-failure / last-success metrics.
-	// Nil-guarded at every call site (OB-M2).
+	// Nil-guarded at every call site.
 	metrics ReloadMetrics
 }
 

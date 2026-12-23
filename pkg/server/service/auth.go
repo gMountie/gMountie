@@ -205,8 +205,8 @@ func (a *BasicAuthService) Authorize(ctx context.Context, _ string) (*UserDetail
 // mtlsAuthService authenticates by the verified client certificate. The TLS
 // layer (RequireAndVerifyClientCert) has already validated the chain against
 // the configured client CA, so a present verified cert is a trusted identity.
-// The principal is the cert CN, or the first DNS SAN when CN is empty
-// (Phase 7 decision #6). Per-volume authorization is the ACL's job
+// The principal is the cert CN, or the first DNS SAN when CN is
+// empty. Per-volume authorization is the ACL's job
 // (VolumeService.PrincipalCanAccess), run later in BindIdentity.
 type mtlsAuthService struct{}
 

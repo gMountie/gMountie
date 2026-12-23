@@ -1,6 +1,6 @@
 package wal
 
-// flush.go — WAL flush triggers and Apply client-streaming (Task 11).
+// flush.go — WAL flush triggers and Apply client-streaming.
 //
 // # Flush contract
 //
@@ -161,7 +161,7 @@ func WithApplyFactory(f func(ctx context.Context) (proto.RpcFs_ApplyClient, erro
 }
 
 // WithOnLoss sets the hook called when ops are permanently lost after an ordered
-// halt. Task 13 wires this to loud logging.
+// halt; logDataLost by default.
 func WithOnLoss(fn func(reason string, lostOps []Op, fe proto.FsError)) Option {
 	return func(c *Coordinator) {
 		c.onLoss = fn
@@ -354,7 +354,7 @@ func (c *Coordinator) flushRangeOnce(ctx context.Context, from, throughSeq uint6
 // processAck handles the ApplyAck and transport error from applyOps.
 // reason is the loss reason label passed to onLoss: "apply-failure" from Flush
 // — including a recall-window flush, since FlushForRecall routes through the
-// same Flush path and does not distinguish the caller (design doc §7.4) — or
+// same Flush path and does not distinguish the caller — or
 // "gen-fenced" from Replay. It must be called while holding flushMu.
 func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, transportErr error) error {
 	if transportErr != nil {
@@ -394,8 +394,7 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 		// or a foreign delegation contended). Commit the applied prefix only;
 		// ops ≥ failedSeq stay durably in the log and the overlay for the next
 		// flush attempt (interval / fsync / recall). NOT a data-loss event —
-		// no onLoss, no tail truncation. Implements design §7.3's
-		// "transient (EAGAIN) → retry from committed_watermark + 1".
+		// no onLoss, no tail truncation.
 		c.commitFlushed(committed)
 		c.watermark.Store(committed)
 		c.capCond.Broadcast()
@@ -552,8 +551,8 @@ func (c *Coordinator) FsyncOf(ctx context.Context, path string) proto.FsError {
 //
 // The result is a bounded, contiguous prefix through ops[len(ops)-1].Seq — a
 // correct superset of everything the recalled root will ever need flushed
-// (design doc §7.4: recall flushes the contiguous prefix up to the last op
-// touching the recalled delegation, not the whole future of the log).
+// (a recall flushes up to the last op touching the recalled delegation, not the
+// whole future of the log).
 //
 // # Why NOT loop until empty
 //

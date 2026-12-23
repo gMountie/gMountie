@@ -39,7 +39,7 @@ func (s *VolumeAPITestSuite) TestListFiles() {
 	for _, v := range reply.Volumes {
 		clientVolumes = append(clientVolumes, v.Name)
 	}
-	// VolumeService.List filters by the authenticated principal (Phase 7 ACL).
+	// VolumeService.List filters by the authenticated principal.
 	// The client dials authenticated as "test", so the server-side view we
 	// compare against must be resolved for that same principal — a bare
 	// context.Background() carries no principal and (correctly) yields no

@@ -37,7 +37,7 @@ func (s *OverlaySuite) TestApplyCreate_SetsRegTypeBit() {
 }
 
 // TestHasSubtree pins Overlay.HasSubtree's "/"-bounded prefix matching, which
-// Task 6's Layer.Rename relies on to decide whether a rename must flush
+// Layer.Rename relies on to decide whether a rename must flush
 // pending state touching either endpoint before running synchronously.
 func (s *OverlaySuite) TestHasSubtree() {
 	ov := s.newOverlay()
@@ -661,7 +661,7 @@ func (s *OverlaySuite) TestBaseDeltaSetAttrModeOnly() {
 	// Only FATTR_MODE should be set — uid/gid/size/times were not touched.
 	s.Equal(uint32(backend.FATTR_MODE), valid, "only FATTR_MODE should be set")
 	// The mode field carries only the perm bits — type bits are zero because
-	// the delta has no type information (Task 10 supplies the base type bits).
+	// the delta has no type information (the Layer supplies the base type bits).
 	// setAttrOp uses Mode=0o100600; applySetAttr strips S_IFMT: 0o100600 & 0o7777 = 0o600.
 	s.Equal(uint32(0o600), attr.Mode, "perm bits only, no type bits in base-delta mode")
 }

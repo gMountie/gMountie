@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// TLSE2ESuite covers Phase 7 PR 1 transport behaviour end-to-end:
+// TLSE2ESuite covers TLS transport behaviour end-to-end:
 //   - Auto-generated server cert on first start (fingerprint is non-empty and
 //     SHA256-shaped).  Cert reuse across starts is covered by
 //     TestLoadOrGenerate_SubsequentLoadDoesNotRegenerate in

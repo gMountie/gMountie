@@ -14,6 +14,7 @@ import (
 	"go.gmountie.dev/gmountie/internal/mocks/pkg/client/grpc"
 	mockProto "go.gmountie.dev/gmountie/internal/mocks/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
+	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/pkg/proto"
 )
@@ -173,6 +174,10 @@ func (s *SingleVolumeMounterTestSuite) TestMountFailsWithLockedCacheDir() {
 	stub, err := persist.Open(persist.Options{Root: CacheRoot(cacheRoot, "localhost:8080", volume)})
 	s.Require().NoError(err)
 	defer stub.Close()
+	// That mount has the write log open, too.
+	log, err := wal.Open(filepath.Join(CacheRoot(cacheRoot, "localhost:8080", volume), wal.LogFile))
+	s.Require().NoError(err)
+	defer log.Close()
 
 	cacheCfg := config.CacheConfig{
 		Enabled:        true,
@@ -188,6 +193,20 @@ func (s *SingleVolumeMounterTestSuite) TestMountFailsWithLockedCacheDir() {
 	err = m.Mount(volume, s.T().TempDir())
 	s.Require().Error(err)
 	s.Assert().ErrorIs(err, persist.ErrCacheLocked)
+}
+
+// TestBrokenWriteLogFailsTheMount and leaves nothing open behind.
+func (s *SingleVolumeMounterTestSuite) TestBrokenWriteLogFailsTheMount() {
+	cacheRoot := s.T().TempDir()
+	root := CacheRoot(cacheRoot, "localhost:8080", "vol")
+	s.Require().NoError(os.MkdirAll(filepath.Join(root, wal.LogFile), 0o700)) // a folder in its place
+	m := NewSingleVolumeMounter(s.client, defaultTestFUSEConfig(),
+		config.CacheConfig{Enabled: true, Path: cacheRoot, ChunkSizeBytes: config.DefaultCacheChunkSizeBytes}, walEnabledTestConfig(), false)
+	s.Require().ErrorContains(m.Mount("vol", s.T().TempDir()), "open wal log")
+
+	p, err := persist.Open(persist.Options{Root: root})
+	s.Require().NoError(err, "the cache is not locked any more")
+	s.Require().NoError(p.Close())
 }
 
 // TestMountFailureReleasesStateAndAllowsRetry is the regression test for the

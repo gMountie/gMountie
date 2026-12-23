@@ -84,7 +84,7 @@ func (l *layer) RemoveXAttr(ctx context.Context, path, attr string) proto.FsErro
 func (l *layer) Rename(ctx context.Context, oldPath, newPath string, flags uint32) proto.FsError {
 	// Cross-subtree rename can't be covered by one delegation: record both ends
 	// so the write-set may promote, but otherwise just delegate (the server
-	// arbitrates both paths and recalls as needed — Task 6).
+	// arbitrates both paths and recalls as needed).
 	l.mgr.Record(oldPath)
 	l.mgr.Record(newPath)
 	return l.inner.Rename(ctx, oldPath, newPath, flags)

@@ -1,6 +1,6 @@
 package wal
 
-// loss_test.go — TDD tests for Task 13: loud file-enumerating data-loss
+// loss_test.go — tests for the loud file-enumerating data-loss
 // logging + WalDataLost metric.
 //
 // Test coverage:

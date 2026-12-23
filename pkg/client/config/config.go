@@ -27,9 +27,7 @@ type Config struct {
 	Rpc *RpcConfig `validate:"required" yaml:"rpc,omitempty"`
 	// FUSE is the FUSE-kernel-side tuning configuration (mount options).
 	FUSE *FUSEConfig `validate:"required" yaml:"fuse,omitempty"`
-	// Cache is the client-side cache configuration. Sub-spec B of Phase 4
-	// adds an in-memory cache layer; Sub-spec C adds persistence (Path,
-	// DiskMaxBytes) and flips the default to enabled.
+	// Cache is the client-side cache configuration.
 	Cache *CacheConfig `validate:"required" yaml:"cache,omitempty"`
 	// WAL gates the client-side write-ahead-log / delegation feature.
 	// Defaults to disabled — WAL is opt-in for testing until it is

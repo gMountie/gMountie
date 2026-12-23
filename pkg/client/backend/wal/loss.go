@@ -1,6 +1,6 @@
 package wal
 
-// loss.go — loud, file-enumerating data-loss logging + metric (Task 13).
+// loss.go — loud, file-enumerating data-loss logging + metric.
 //
 // logDataLost is the onLoss implementation: on ANY discard of un-flushed WAL
 // ops it emits a SINGLE ERROR log that enumerates EVERY lost file path (not a
@@ -8,8 +8,8 @@ package wal
 // increments the WalDataLost metric (events +1, files +len(distinct paths)).
 //
 // Wire: logDataLost is called from the ordered-halt path in processAck (Flush
-// / Replay both route through it) and from any startup WAL-unreadable path
-// (Task 14). The Coordinator carries logDataLostHook (its Key) as the default
+// / Replay both route through it) and from any startup WAL-unreadable
+// path. The Coordinator carries logDataLostHook (its Key) as the default
 // onLoss; callers may override via WithOnLoss.
 //
 // Metrics seam: a package-level *metrics.Metrics handle (walMetrics, nil-safe)
@@ -51,8 +51,8 @@ func SetMetrics(m *metrics.Metrics) { walMetrics = m }
 // reason identifies the loss path:
 //   - "apply-failure"         — server ordered-halt during Flush
 //   - "gen-fenced"            — server rejected Replay (stale generation)
-//   - "recall-flush-failure"  — delegation-recall flush failed (Task 12)
-//   - "wal-unreadable"        — WAL db could not be read on startup (Task 14)
+//   - "recall-flush-failure"  — delegation-recall flush failed
+//   - "wal-unreadable"        — WAL db could not be read on startup
 //
 // key carries the (identity, volume) of the Coordinator that suffered the loss.
 func logDataLost(reason string, key Key, lostOps []Op, fserr proto.FsError) {

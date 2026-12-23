@@ -106,7 +106,7 @@ auth:
 	s.Require().Error(err)
 }
 
-// TestParse_TLSStructFields verifies the TLSConfig struct (Phase 7 PR 1)
+// TestParse_TLSStructFields verifies the TLSConfig struct
 // parses each field cleanly. The old `tls: true|false` toggle is gone —
 // TLS is always on at the wire layer; the struct controls how the client
 // verifies the server.

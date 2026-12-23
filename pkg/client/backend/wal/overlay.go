@@ -9,7 +9,7 @@ package wal
 // intermediaries that already exist in base.
 //
 // Tombstones are modelled as ordinary overlayNodes with tomb=true. They appear
-// in Paths() (needed for loud-data-loss logging in Task 13) and Stat returns
+// in Paths() (needed for loud-data-loss logging) and Stat returns
 // ok=true, tombstoned=true so the caller returns ENOENT without consulting base.
 //
 // Byte-range tracking: each overlayNode maintains a list of written intervals
@@ -26,7 +26,7 @@ package wal
 //   - baseDelta = true
 //   - valid carries the FATTR_* bitmask of which Attr fields the overlay
 //     actually modified (OR'd across all applied ops).
-//   - Stat returns baseDelta=true and the valid mask; the caller (Task 10)
+//   - Stat returns baseDelta=true and the valid mask; the caller
 //     MUST merge: apply only the fields whose FATTR_* bit is set in valid
 //     over the base Attr, and keep the base type bits / all unset fields.
 //
@@ -101,7 +101,7 @@ type overlayNode struct {
 	modeChanged bool
 
 	// baseDelta is true when this node was synthesised to record a mutation of
-	// a path that exists only in base (not created by this overlay). Task 10
+	// a path that exists only in base (not created by this overlay). The Layer
 	// must merge the overlay attrs (filtered by valid) over the base Attr.
 	baseDelta bool
 
@@ -300,7 +300,7 @@ func (ov *Overlay) newDirNode(mode uint32) *overlayNode {
 
 // newBaseDeltaNode returns a base-delta placeholder node (baseDelta=true).
 // It carries only the mutations explicitly applied to it; it must be merged
-// with the base Attr by the caller (Task 10) using the valid bitmask.
+// with the base Attr by the caller using the valid bitmask.
 func (ov *Overlay) newBaseDeltaNode() *overlayNode {
 	now := time.Now()
 	return &overlayNode{
@@ -472,7 +472,7 @@ func (ov *Overlay) applyRename(op Op) {
 
 // applySetAttr applies a SetAttr op to the overlay. op.Valid carries the FATTR_*
 // bitmask; only fields whose bit is set are applied. For base-delta nodes, the
-// valid mask is OR'd into n.valid so Task 10 knows which fields to merge.
+// valid mask is OR'd into n.valid so the Layer knows which fields to merge.
 func (ov *Overlay) applySetAttr(op Op) {
 	n, ok := ov.nodes[op.Path]
 	if !ok || n.tomb {
@@ -601,7 +601,7 @@ func (ov *Overlay) PendingModeChange(path string) bool {
 //	ok=true, baseDelta=false → full-create node; attr is authoritative.
 //	ok=true, baseDelta=true  → base-delta node; attr carries ONLY the fields
 //	                           whose FATTR_* bit is set in valid. The caller
-//	                           (Task 10) MUST merge: for each FATTR_* bit set
+//	                           MUST merge: for each FATTR_* bit set
 //	                           in valid, apply attr's field over the base Attr;
 //	                           keep all other base fields including type bits.
 //
@@ -916,7 +916,7 @@ func (ov *Overlay) DropSubtree(root string) {
 }
 
 // Paths returns all paths that have pending state, including tombstones.
-// Order is unspecified. Used by Task 13's loud-data-loss logging to enumerate
+// Order is unspecified. Used by the data-loss logging to enumerate
 // every in-flight path at delegation recall.
 func (ov *Overlay) Paths() []string {
 	ov.mu.RLock()

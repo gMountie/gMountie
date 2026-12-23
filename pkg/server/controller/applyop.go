@@ -1,7 +1,7 @@
 package controller
 
 // applyop.go — shared fs-op + emit dispatch called by both unary handlers and
-// the Apply streaming RPC (Task 5). This file contains only the inner closure
+// the Apply streaming RPC. This file contains only the inner closure
 // body: the fs call + the appropriate emit helper. The surrounding machinery
 // (resolveSession, BindIdentity, withIdempotency, arbitrateContention, grant
 // stamping) stays in the unary handlers untouched; Apply provides its own

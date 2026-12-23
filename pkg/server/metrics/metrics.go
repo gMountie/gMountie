@@ -29,12 +29,12 @@ type Metrics struct {
 	SessionsActive  prometheus.Gauge
 	// SessionsReaped counts sessions removed, by reason (grace_expired,
 	// revoked, shutdown), so operators can tell normal grace reaps from
-	// revocation-driven or shutdown reaps (OB-L1).
+	// revocation-driven or shutdown reaps.
 	SessionsReaped *prometheus.CounterVec
 	// AuthFailures counts denied authentications, per method and reason
 	// (no_credentials, unknown_user, wrong_password, authorize_error, nil_user, revoked). The AuthInterceptor sits ahead of
 	// the finish-call logger and the metrics interceptors, so without this a
-	// denial emits nothing at all (OB-H1).
+	// denial emits nothing at all.
 	AuthFailures *prometheus.CounterVec
 
 	// PreLoginDrops counts connections closed before they logged in, per
@@ -44,13 +44,13 @@ type Metrics struct {
 	// TLSReloadFailures counts failed server-cert reload attempts (stat blip,
 	// cert/key mismatch, unparsable PEM). The Reloader fails open — it keeps
 	// serving the last good pair — so without this counter a stuck-stale cert
-	// is invisible (OB-M2).
+	// is invisible.
 	TLSReloadFailures prometheus.Counter
 	// TLSLastReloadUnixtime is the wall-clock time of the last SUCCESSFUL cert
 	// reload. Alert on staleness to catch a reloader that's failing open.
 	TLSLastReloadUnixtime prometheus.Gauge
 
-	// Subscribe counters (Sub-spec D).
+	// Subscribe counters.
 	SubscribeEventsEmitted *prometheus.CounterVec
 	SubscribeSubscribers   *prometheus.GaugeVec
 	SubscribeDroppedSlow   *prometheus.CounterVec

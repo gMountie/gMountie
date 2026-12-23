@@ -22,7 +22,7 @@ type ServingChecker interface {
 // MultiPathReadinessChecker stats EVERY configured volume root and, when a
 // Health gate is wired, additionally requires the gRPC server to be serving.
 // Readiness fails if: no paths are configured, ANY path fails to stat, or the
-// server is draining (OB-M1). The all-paths sweep replaces the old single-path
+// server is draining. The all-paths sweep replaces the old single-path
 // probe that was blind to every volume but the first.
 type MultiPathReadinessChecker struct {
 	// Paths are the volume roots to stat. Empty ⇒ not ready (a server with no

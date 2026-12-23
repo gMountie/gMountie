@@ -15,7 +15,7 @@ type Metrics struct {
 	CacheMisses     *prometheus.CounterVec
 	CacheDedupeHits prometheus.Counter
 
-	// Subscribe / revalidation counters (Sub-spec D).
+	// Subscribe / revalidation counters.
 	CacheRevalidations          *prometheus.CounterVec
 	SubscribeEventsReceived     *prometheus.CounterVec
 	SubscribeStreamState        prometheus.Gauge

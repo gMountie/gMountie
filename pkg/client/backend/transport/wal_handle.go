@@ -1,7 +1,7 @@
 // wal_handle.go — composable per-fd write-coalescing handle.
 //
 // walHandle wraps a *grpcFileHandle leaf and owns the three pieces of per-fd
-// write state that the WAL layer (Task 10) needs to intercept:
+// write state that the WAL layer needs to intercept:
 //
 //   - WriteCoalescer (small-write accumulation)
 //   - dirty state   (Flush fast-path gate: write gen vs clean gen)
@@ -11,24 +11,13 @@
 // itself at the write/flush/release seam without touching the leaf's fd-level
 // RPC primitives.
 //
-// # Drain seam (WriteDrain, Task 10 extension point)
+// # Drain seam (WriteDrain)
 //
 // walHandle.flush delegates the fused WriteAndFlush call to a WriteDrain
 // interface. The default implementation (writeDrainToWire) drives
-// BackendClient.writeAndFlushImpl and preserves the one-RTT fusion. Task 10
-// replaces the drain target with a WAL drain that appends the op to the WAL
-// log before forwarding to the leaf; the walHandle itself is unmodified.
-//
-// # Obstacle resolution (from Task 9b spec)
-//
-// (a) No import cycle: walHandle lives in the transport package. The wal
-// package (pkg/client/backend/wal) has no dependency on transport; Task 10
-// will pass its drain target as a WriteDrain to newWalHandle — the wal package
-// imports transport, not the other way around.
-//
-// (b) Characterization tests exercise BackendClient (the transport layer).
-// Open/Create and the test newHandle helper wrap the leaf in walHandle when
-// WriteCoalesceBytes > 0, so coalescing is still visible through BackendClient.
+// BackendClient.writeAndFlushImpl and keeps the one-RTT fusion. With the
+// write cache on, a wal.Coordinator takes its place and may keep the write in
+// its log instead (WithWriteDrain); this package knows nothing about it.
 package transport
 
 import (
@@ -45,12 +34,12 @@ import (
 	"go.uber.org/zap"
 )
 
-// WriteDrain is the exported seam the WAL layer (Task 10) plugs into.
+// WriteDrain is the exported seam the WAL layer plugs into.
 // walHandle calls it on Flush to perform the fused drain+flush in one RTT.
 //
 // The default implementation (writeDrainToWire) writes straight to the wire
-// via BackendClient.writeAndFlushImpl. Task 10 injects a wal.Coordinator that
-// appends an Op to BboltLog before forwarding to the same leaf primitive.
+// via BackendClient.writeAndFlushImpl; a wal.Coordinator may append the write to
+// its log instead.
 //
 // Contract:
 //   - path is the handle's LIVE path: a rename or unlink may move or detach it

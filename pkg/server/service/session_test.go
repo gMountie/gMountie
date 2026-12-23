@@ -133,14 +133,14 @@ func (s *SessionManagerTestSuite) TestSessionWithoutKeepaliveIsReaped() {
 	}, time.Second, 10*time.Millisecond, "a session with no Keepalive must be reaped after grace")
 }
 
-// TestAttachedSessionSurvivesGrace: attaching (Resume, as Keepalive does)
+// TestAttachedSessionSurvivesGrace: attaching, as Keepalive does,
 // cancels the reaper armed at Create.
 func (s *SessionManagerTestSuite) TestAttachedSessionSurvivesGrace() {
 	id, err := s.mgr.Create("test-user", "")
 	s.Require().NoError(err)
-	resumed, err := s.mgr.Resume(id)
-	s.Require().NoError(err)
-	s.Require().True(resumed)
+	detach, ok := s.mgr.Attach(id)
+	s.Require().True(ok)
+	defer detach()
 	time.Sleep(250 * time.Millisecond) // > 100ms grace
 	_, err = s.mgr.Get(id)
 	s.Require().NoError(err)
@@ -187,7 +187,7 @@ func (s *SessionManagerTestSuite) TestOpenFilesPerSessionAreCapped() {
 	s.Require().NoError(mgr.Stop(context.Background()))
 }
 
-func (s *SessionManagerTestSuite) TestResumeBeforeGraceCancelsReap() {
+func (s *SessionManagerTestSuite) TestAttachBeforeGraceCancelsReap() {
 	id, err := s.mgr.Create("test-user", "")
 	s.Require().NoError(err)
 	sess, _ := s.mgr.Get(id)
@@ -195,10 +195,10 @@ func (s *SessionManagerTestSuite) TestResumeBeforeGraceCancelsReap() {
 
 	s.mgr.MarkDisconnected(id)
 
-	// Resume immediately — well within the 100ms grace period.
-	resumed, err := s.mgr.Resume(id)
-	s.Require().NoError(err)
-	s.Require().True(resumed)
+	// Attach immediately — well within the 100ms grace period.
+	detach, attached := s.mgr.Attach(id)
+	s.Require().True(attached)
+	defer detach()
 
 	// Wait long enough that the original timer *would* have fired.
 	time.Sleep(200 * time.Millisecond)
@@ -210,10 +210,9 @@ func (s *SessionManagerTestSuite) TestResumeBeforeGraceCancelsReap() {
 	s.Assert().Equal("/p", entry.Path())
 }
 
-func (s *SessionManagerTestSuite) TestResumeUnknownSessionReturnsFalse() {
-	resumed, err := s.mgr.Resume("nope")
-	s.Require().NoError(err)
-	s.Assert().False(resumed)
+func (s *SessionManagerTestSuite) TestAttachUnknownSessionFails() {
+	_, ok := s.mgr.Attach("nope")
+	s.False(ok)
 }
 
 func (s *SessionManagerTestSuite) TestStopReleasesAllFds() {
@@ -611,7 +610,7 @@ func (s *SessionManagerTestSuite) TestRegisterFileDuringReapNeverLeaks() {
 
 // TestSessionsReapedCounterByReason: a grace-expiry reap bumps the reaped
 // counter under the "grace_expired" reason so the reap rate is observable per
-// cause (OB-L1).
+// cause.
 func (s *SessionManagerTestSuite) TestSessionsReapedCounterByReason() {
 	fm := newFakeSessionMetrics()
 	mgr := NewSessionManager(SessionManagerOptions{Metrics: fm, GracePeriod: 50 * time.Millisecond})

@@ -18,7 +18,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// PHC tuning parameters — locked by Phase 7 spec §3.3 to match OWASP 2026
+// PHC tuning parameters — they match the OWASP 2026
 // argon2id guidance. Verify reads these from the stored hash so changing
 // the defaults later does not invalidate already-stored credentials.
 const (

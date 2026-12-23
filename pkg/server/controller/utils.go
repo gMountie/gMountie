@@ -15,7 +15,7 @@ import (
 // derived version. nil in -> nil out.
 //
 // id is the caller's resolved server-side identity, used to fill the hybrid
-// Owner.user_name / Owner.group_name fields per §3.6:
+// Owner.user_name / Owner.group_name fields:
 //   - user_name is set IFF the file is owned by the caller (a.Uid == id.Uid);
 //     we never leak other users' names through stat.
 //   - group_name is set IFF the file's gid has a name in id.GroupNames AND the

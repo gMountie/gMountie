@@ -1,6 +1,6 @@
 package wal
 
-// flush_test.go — TDD tests for WAL flush triggers and Apply streaming (Task 11).
+// flush_test.go — tests for WAL flush triggers and Apply streaming.
 //
 // Test coverage:
 //   1. applyOps streams WalOps in ascending seq order and returns the ApplyAck.
@@ -286,7 +286,7 @@ func (s *FlushSuite) TestFlush_ChunksLargeBacklogIntoBoundedBatches() {
 // the flush completes. The concurrent write (seq > throughSeq) must survive the
 // flush's overlay rebuild. Run under -race to exercise recordMu vs commitFlushed.
 func (s *FlushSuite) TestFlush_ConcurrentInFlightWriteSurvives() {
-	// RecordOp now admits only write-delegated paths (Task 3).
+	// RecordOp now admits only write-delegated paths.
 	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "pkg"})
 
 	s.appendOp(OpMkdir, "pkg")
@@ -423,7 +423,7 @@ func (s *FlushSuite) TestFlush_OrderedHalt_OnLossCalledAndPrefixTruncated() {
 }
 
 // TestFlush_EagainHaltRetainsTailAndSkipsLossHook verifies that transient
-// FS_EAGAIN halts are retried (design §7.3), not treated as permanent data loss.
+// FS_EAGAIN halts are retried, not treated as permanent data loss.
 // The tail is retained, onLoss is NOT fired, and a distinguishable error is returned.
 func (s *FlushSuite) TestFlush_EagainHaltRetainsTailAndSkipsLossHook() {
 	seq1 := s.appendOp(OpCreate, "dir/a")
@@ -504,7 +504,7 @@ func (s *FlushSuite) TestCapBytesFailsWriteWhenNotDraining() {
 	s.Equal(int64(1), coord.log.PendingOps(), "the refused op was not logged")
 }
 
-// TestRefusedOpIsQuarantinedNotDiscarded (D8): the server permanently refuses
+// TestRefusedOpIsQuarantinedNotDiscarded: the server permanently refuses
 // an op (ENOENT). It and the queued ops on its paths move to the quarantine —
 // kept, with their data — while unrelated queued ops still flush in the same
 // Flush; the poisoned paths stop being deferred.

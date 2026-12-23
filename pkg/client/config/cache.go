@@ -10,8 +10,7 @@ import (
 )
 
 const (
-	// DefaultCacheEnabled gates the cache decorator. Flipped to true
-	// in Sub-spec C now that persistence proves the disk side.
+	// DefaultCacheEnabled gates the cache decorator.
 	DefaultCacheEnabled = true
 	// DefaultCacheSubscribeEnabled gates the Subscribe-based push
 	// invalidation path. When true the client opens a persistent
@@ -37,7 +36,7 @@ const (
 	// listing cache hits. See DefaultCacheAttrTTL.
 	DefaultCacheDirTTL = 30 * time.Second
 	// DefaultCacheNegativeTTL is the per-entry lifetime for negative
-	// attribute cache entries. Relaxed from 2s to 30s in Sub-spec D;
+	// attribute cache entries.
 	// Subscribe push invalidates on delete/rename so the TTL is the
 	// last line of defence, not the first.
 	DefaultCacheNegativeTTL = 30 * time.Second
@@ -61,10 +60,9 @@ func defaultCachePath() string {
 	return filepath.Join(commonconfig.XDG().CacheHome, "gmountie")
 }
 
-// CacheConfig governs the client-side cache. Sub-spec B introduced the
-// in-memory tier; Sub-spec C adds persistence under Path with two
-// independent byte caps. Disabled-by-default in B, enabled-by-default
-// in C. Sub-spec D adds Subscribe-based push invalidation.
+// CacheConfig governs the client-side cache: a memory tier and
+// a disk tier under Path, each with its own byte cap, kept current by
+// Subscribe push invalidation.
 type CacheConfig struct {
 	// Enabled gates whether the cache decorator is inserted at mount time.
 	Enabled bool `mapstructure:"enabled"`
@@ -72,8 +70,7 @@ type CacheConfig struct {
 	// true the client opens a persistent gRPC Subscribe stream; the
 	// validity tracker starts unverified and flips to verified on the
 	// first HEARTBEAT. When false the cache is marked globally verified
-	// at construction and TTL alone drives eviction — equivalent to
-	// Sub-spec C behaviour.
+	// at construction and TTL alone drives eviction.
 	SubscribeEnabled bool `mapstructure:"subscribe_enabled"`
 	// Path is the per-mount cache root. Each volume gets a per-volume
 	// subdirectory under it holding a flock-based LOCK file, the bbolt

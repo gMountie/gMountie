@@ -1,7 +1,7 @@
 // Package delegation implements the server-side write-delegation arbiter:
 // it tracks which session holds a write-delegation over which subtree, grants
 // non-overlapping roots (carving around foreign subtrees), and drives recalls
-// on contention. Phase 1 governs coherence only — no durability semantics.
+// on contention.
 package delegation
 
 import (
@@ -97,7 +97,7 @@ func (t *delegationTable) ownerOf(volume, path string) (owner, root string, ok b
 //     orphans so the caller fences its gens.
 //
 // principal and epoch are stored in the entry for fence-key construction on
-// handoff (Task 6); they are NOT used for table containment logic.
+// handoff; they are NOT used for table containment logic.
 func (t *delegationTable) grant(owner, root, principal, volume, epoch string, gen uint64) (granted string, excluded []string, orphans []entry, ok bool) {
 	var kept []entry
 	var absorbed []uint64
@@ -258,25 +258,4 @@ func (t *delegationTable) release(volume, root string) {
 		}
 	}
 	t.entries = kept
-}
-
-// drainOwner drops every entry owned by owner and returns the dropped entries
-// so callers can inspect gen/principal/volume for fence-key revocation.
-func (t *delegationTable) drainOwner(owner string) []entry {
-	var drained []entry
-	kept := t.entries[:0]
-	for _, e := range t.entries {
-		if e.owner == owner {
-			drained = append(drained, e)
-		} else {
-			kept = append(kept, e)
-		}
-	}
-	t.entries = kept
-	return drained
-}
-
-// releaseOwner drops every entry owned by owner (session reap).
-func (t *delegationTable) releaseOwner(owner string) {
-	t.drainOwner(owner)
 }

@@ -18,7 +18,7 @@ type CacheConfigSuite struct{ suite.Suite }
 func (s *CacheConfigSuite) TestDefaultsHaveNewKeys() {
 	c, err := config.NewCacheConfig(nil)
 	s.Require().NoError(err)
-	s.Assert().True(c.Enabled, "Sub-spec C flips Enabled true by default")
+	s.Assert().True(c.Enabled, "the cache is on by default")
 	s.Assert().Equal(config.DefaultCacheMemoryMaxBytes, c.MemoryMaxBytes)
 	s.Assert().Equal(config.DefaultCacheDiskMaxBytes, c.DiskMaxBytes)
 	s.Assert().NotEmpty(c.Path)

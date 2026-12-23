@@ -24,6 +24,8 @@ pkg/client/
   ├─ cache/             — cachedBackend decorator (two-tier memory+disk)
   ├─ observer/          — metricsLayer observer decorator
   ├─ identity/          — IDRewriter (UID/GID rewrite for squash mode)
+  ├─ wal/               — write-ahead log, overlay, quarantine (wal.enabled)
+  ├─ delegation/        — grants and the write-path hook (wal.enabled)
   ├─ memfs/             — in-memory reference backend (testing)
   └─ contract/          — RunBackendContract conformance harness
 
@@ -32,12 +34,15 @@ pkg/client/
 
   mount/
     params.go           — MountParams, negotiateMountParams
-    single.go           — SingleVolumeMounter: stack assembly + FUSE mount
+    compose.go          — the named layer positions and composeBackend
+    writecache.go       — the write cache's log, grants and layers
+    single.go           — SingleVolumeMounter: puts the parts together, mounts
+    establish_gofuse.go — the FUSE mount itself
 ```
 
 The presentation split is one-way: `fuse/gofuse` consumes
-`backend.FileSystemBackend`; they have no knowledge of which layers are in the
-stack below them.
+`backend.FileSystemBackend`; it has no knowledge of which layers are in the
+stack below it.
 
 ---
 
@@ -70,9 +75,9 @@ The order is fixed by named positions in `mount/compose.go`.
 Observer layers sit above the cache so they see the boundary as the FUSE
 adapter does. The cache is a semantic layer between observers and the transport.
 
-Stack assembly lives in `pkg/client/mount/single.go` as named, ordered
-positions — not a free-form list and not an `if`-ladder. Adding a layer means
-inserting it at the appropriate named position.
+A layer declares its named position and `composeBackend` sorts by it, so the
+stack can't be misordered by the order in which `single.go` lists the layers.
+Adding a layer means giving it a position there.
 
 ### 2.2 Handle plane (per-fd)
 
@@ -140,22 +145,18 @@ bug; the compiler must catch it.
 ## 5. Capability negotiation — MountParams
 
 `mount.MountParams` is resolved **once, before the backend stack is built**,
-from the existing RPCs (`Version.Get` → `MaxWriteBytes`; `WhoAmI` →
-`MappingMode`, `DefaultPermissions`). It is then passed to each layer's
-constructor and to `establishMount`. This eliminates the positional-arg sprawl
-and the "backend built before negotiation" ordering hazard.
+from two RPCs (`Version` → `MaxWriteBytes`; `WhoAmI` →
+`DefaultPermissions` and the ids that new files get). The layers and the FUSE
+mount are then built from it.
 
 ```go
 // pkg/client/mount/params.go
 type MountParams struct {
-    MaxWriteBytes      uint32
+    MaxWriteBytes      int
     DefaultPermissions bool
-    // extended on future WhoAmI additions
+    OwnerUID, OwnerGID uint32 // who the server creates new files as
 }
 ```
-
-No new wire surface is introduced: `MountParams` is assembled from fields that
-already exist on `Version.GetReply` and `WhoAmIReply`.
 
 ---
 
@@ -165,10 +166,7 @@ already exist on `Version.GetReply` and `WhoAmIReply`.
 grpc) injected per-client into the observer layer, the cache layer, and the
 transport retry path. The Prometheus implementation (`*metrics.Metrics`) is the
 default; OTel and audit backends implement `Recorder` without touching any
-layer. This replaces the previous package-global dispatcher
-(`RegisterInstance`/`UnregisterInstance`, global `instances` slice) that existed
-only to dodge an import cycle — the cycle is gone because layers now depend on
-the `Recorder` interface, not on the concrete metrics package.
+layer.
 
 **Boundary vs. internal signals.** The observer layer (`backend/observer/`)
 emits boundary signals visible from outside (per-op latency, count, error code).
@@ -225,7 +223,7 @@ Key points:
 
 Three seams are visible in the design but intentionally not built now:
 
-- **Per-fd handle-layer seam for write-path layers** (`writeBatcher`, WAL).
+- **Per-fd handle-layer seam for write-path layers** (write batching, WAL).
   The `WriteCoalescer` drive logic is intentionally welded to the transport
   because it fuses coalesce-drain and flush into one RTT (`WriteAndFlush`).
   Lifting it into a composable layer severs that fusion and adds a new

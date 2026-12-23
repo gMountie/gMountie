@@ -2,7 +2,7 @@ package transport
 
 // CoalesceCharacterizationSuite pins the four observable write-coalescing
 // behaviours of grpcFileHandle + BackendClient. It is the behaviour-
-// preservation gate for the WAL handle-seam refactor (Task 9b): any change
+// preservation gate for the WAL handle-seam refactor: any change
 // that breaks one of these tests breaks the semantic contract.
 //
 // The four behaviours:

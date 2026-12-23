@@ -360,7 +360,7 @@ func (s *AuthInterceptorTestSuite) TestCertPresent_SkipsSessionFastPath() {
 	s.Assert().Equal("alice", p, "principal must be resolved by Authorize (cert path), not borrowed from the session")
 }
 
-// TestDeniedAuthorize_BumpsAuthFailures covers OB-H1: a denied Authorize (the
+// TestDeniedAuthorize_BumpsAuthFailures covers: a denied Authorize (the
 // only signal an operator gets that an auth attempt failed) increments the
 // auth-failure counter. RED before the fix: no counter existed.
 func (s *AuthInterceptorTestSuite) TestDeniedAuthorize_BumpsAuthFailures() {
@@ -379,7 +379,7 @@ func (s *AuthInterceptorTestSuite) TestDeniedAuthorize_BumpsAuthFailures() {
 	s.Assert().InDelta(before+1, after, 0.0001, "a denied Authorize must bump auth_failures_total")
 }
 
-// TestRevokedCert_BumpsAuthFailures covers OB-H1 for the per-RPC revocation
+// TestRevokedCert_BumpsAuthFailures covers the per-RPC revocation
 // deny branch.
 func (s *AuthInterceptorTestSuite) TestRevokedCert_BumpsAuthFailures() {
 	rs := service.NewRevocationStore()
@@ -401,7 +401,7 @@ func (s *AuthInterceptorTestSuite) TestRevokedCert_BumpsAuthFailures() {
 	s.Assert().InDelta(before+1, after, 0.0001, "a revoked-cert denial must bump auth_failures_total")
 }
 
-// TestDenialWarnIsThrottledButCounterIsNot covers the OB-H1 hardening: the
+// TestDenialWarnIsThrottledButCounterIsNot covers: the
 // per-denial Warn is sampled per reason (so a revoked client can't flood the
 // log), while AuthFailures counts EVERY denial.
 func (s *AuthInterceptorTestSuite) TestDenialWarnIsThrottledButCounterIsNot() {

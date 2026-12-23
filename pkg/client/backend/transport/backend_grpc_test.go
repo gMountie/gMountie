@@ -24,9 +24,7 @@ import (
 )
 
 // newBackendReadStreamStub returns a MockRpcFile_ReadClient that yields
-// the given frames in order via Recv(), then EOF. Identical to the
-// helper used by the legacy GrpcFile tests; duplicated here so this test
-// file stands alone once file_test.go goes away in Task 5.
+// the given frames in order via Recv(), then EOF.
 func newBackendReadStreamStub(t *testing.T, frames ...*proto.ReadFrame) *mockProto.MockRpcFile_ReadClient {
 	stub := mockProto.NewMockRpcFile_ReadClient(t)
 	for _, f := range frames {
@@ -712,7 +710,7 @@ func (s *BackendClientTestSuite) TestSetAttr_WireFattrContract() {
 	s.Assert().Equal(fuse.FATTR_MTIME, backend.FATTR_MTIME)
 }
 
-// TestSetAttr_RetryReusesRequestID — same Phase 1d idempotency property the
+// TestSetAttr_RetryReusesRequestID — same idempotency property the
 // Write/Mkdir suites pin: the request_id is allocated once outside the
 // retry loop so the server's dedup cache short-circuits the replay.
 //
@@ -756,7 +754,7 @@ func (s *BackendClientTestSuite) TestSetAttr_InBandErrorReturnsStatus() {
 	s.Assert().Nil(attr)
 }
 
-// TestMkdir_RetryReusesRequestID is the load-bearing Phase 1d assertion
+// TestMkdir_RetryReusesRequestID is the idempotency assertion
 // for path-level mutating ops: the same request_id must be reused across
 // retries so the server's dedup cache can short-circuit the duplicate.
 //
@@ -940,7 +938,7 @@ func (s *BackendClientTestSuite) TestWrite_RetriesOnUnavailable() {
 	s.Assert().NotEmpty(stub.reqs[0].RequestId)
 }
 
-// TestWrite_RetryReusesRequestID is the load-bearing Phase 1d invariant
+// TestWrite_RetryReusesRequestID is the idempotency invariant
 // for the fd-level streaming Write: requestID must be generated once
 // outside the retry closure so the server's idempotency LRU can
 // short-circuit the replay on the second attempt.
@@ -1089,7 +1087,7 @@ func (s *BackendClientTestSuite) TestFlush_RetriesOnUnavailable() {
 	s.fileClient.AssertNumberOfCalls(s.T(), "WriteAndFlush", 2)
 }
 
-// TestFlush_RetryReusesRequestID is the load-bearing Phase 1d assertion for
+// TestFlush_RetryReusesRequestID is the idempotency assertion for
 // WriteAndFlush: the request_id must be generated once outside the retry closure
 // so the server's idempotency cache can short-circuit a replay of the
 // coalesced-write half without re-executing it.
@@ -1394,7 +1392,7 @@ func (s *BackendClientTestSuite) TestStat_BareCtxStampsZeroCaller() {
 	s.Require().Equal(proto.FsError_FS_OK, st)
 }
 
-// fakeDecorator models a Sub-spec B-style FileHandle wrapper: it holds
+// fakeDecorator models a FileHandle wrapper, as the cache has: it holds
 // an inner FileHandle (typically the leaf *grpcFileHandle) and proxies
 // Path. Unwrap returns the inner handle so resolveHandle can find the
 // leaf.
@@ -1405,13 +1403,13 @@ type fakeDecorator struct {
 func (d *fakeDecorator) Path() string               { return d.inner.Path() }
 func (d *fakeDecorator) Unwrap() backend.FileHandle { return d.inner }
 
-// TestResolveHandle_UnwrapsDecorator is the load-bearing test for
-// Sub-spec B compatibility: a fakeDecorator wrapping a leaf
+// TestResolveHandle_UnwrapsDecorator is the test for
+// layers that wrap handles: a fakeDecorator wrapping a leaf
 // *grpcFileHandle must resolve back to the leaf, so per-fd backend ops
 // can reach the gRPC state (fd, sessionID, etc.) regardless of how
 // many decorator layers sit on top.
 //
-// After Task 9b, s.newHandle returns a *walHandle. The innermost
+// s.newHandle returns a *walHandle. The innermost
 // *grpcFileHandle (the leaf) is walHandle.leaf. resolveHandle must
 // unwrap through walHandle → grpcFileHandle.
 func (s *BackendClientTestSuite) TestResolveHandle_UnwrapsDecorator() {
@@ -1769,7 +1767,7 @@ func (s *BackendClientTestSuite) TestCopyFileRange_DrainOrdering() {
 	s.Assert().Equal(uint64(1024), n)
 }
 
-// TestCopyFileRange_RetryReusesRequestID is the load-bearing Phase 1d assertion
+// TestCopyFileRange_RetryReusesRequestID is the idempotency assertion
 // for CopyFileRange: the request_id must be generated once outside the retry
 // closure so the server's idempotency cache can short-circuit the replay without
 // re-executing the copy.
@@ -2091,7 +2089,7 @@ func TestBackendClientTestSuite(t *testing.T) {
 	suite.Run(t, new(BackendClientTestSuite))
 }
 
-// FdOpReclaimSuite proves the two properties that Task 4b's wiring must hold:
+// FdOpReclaimSuite proves two properties of file operations on a stale handle:
 //
 //  1. A stale handle (snapshotted sessionID != live session) causes reclaimIfStale
 //     to call Open exactly once, and the subsequent RPC uses the newly-issued fd.

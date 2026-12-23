@@ -40,11 +40,9 @@ func (s *FactoryTestSuite) SetupSuite() {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	s.Require().NoError(err)
 
-	// Phase 7 PR 1: the client always dials TLS. Spin up an ephemeral
+	// The client always dials TLS. Spin up an ephemeral
 	// self-signed cert and configure the test server with it; the client
-	// uses Mode=insecure so it skips chain verification. Test/e2e/utils
-	// gets the full fixture treatment in T5; this is the minimum to keep
-	// pkg/client/grpc unit tests passing.
+	// uses Mode=insecure so it skips chain verification.
 	certPEM, keyPEM, err := servertls.Generate("127.0.0.1")
 	s.Require().NoError(err)
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)

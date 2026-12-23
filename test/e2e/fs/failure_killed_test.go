@@ -121,8 +121,7 @@ func (s *ServerKilledSuite) TestKilledMidReadSurfacesError() {
 
 	mountPath := filepath.Join(s.volume.GetMountPath(), "big-read.bin")
 
-	// T1 gap guard: Close() drains serveErrCh and requires the server to be
-	// running when called. Ensure StartServer is called even on FailNow.
+	// The mount needs a server to unmount cleanly: start it even on FailNow.
 	serverRestarted := false
 	defer func() {
 		if !serverRestarted {
@@ -228,11 +227,9 @@ func (s *ServerKilledSuite) TestKilledMidReadSurfacesError() {
 // Therefore this test uses a different kill point: we complete a write,
 // verify it landed, kill the server, then assert a fresh write+read over the
 // same mount succeeds after restart — proving the client session self-heals
-// and no mount-level panic occurs. This is the accepted weaker property
-// documented in the plan (Task 3).
+// and no mount-level panic occurs. This is the accepted weaker property.
 func (s *ServerKilledSuite) TestKilledDuringWritesMountRecovery() {
-	// T1 gap guard: Close() drains serveErrCh and requires the server to be
-	// running when called. Ensure StartServer is called even on FailNow.
+	// The mount needs a server to unmount cleanly: start it even on FailNow.
 	serverRestarted := false
 	defer func() {
 		if !serverRestarted {

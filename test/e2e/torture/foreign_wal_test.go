@@ -43,6 +43,7 @@ func (s *TortureSuite) TestPendingWALNotReplayedIntoAnotherServer() {
 	rootA := clientmount.CacheRoot(cachePath, a.GetClient().GetEndpoint(), "shared")
 	a.KillServer() // A is gone: the pending writes can't flush
 	_ = a.UnmountVolume(va)
+	_ = a.Close()
 	_, err := os.Stat(filepath.Join(srcA, filepath.Base(dir), "pending-for-A"))
 	s.Require().Error(err, "precondition: the write never reached A")
 

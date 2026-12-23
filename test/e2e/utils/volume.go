@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
@@ -65,8 +66,20 @@ func NewTestVolume(name string, createRandomFiles bool) (*TestVolume, error) {
 // Only the mount subdirectory is created; the caller owns srcPath's
 // lifecycle (typically via t.TempDir()). Used by restart / dual-mount
 // tests that need to point multiple contexts at the same src and the
-// same per-volume cache directory.
-func NewTestVolumeWithExistingSrc(name, srcPath string) (*TestVolume, error) {
+// same per-volume cache directory. The mount folder goes when t ends.
+func NewTestVolumeWithExistingSrc(t testing.TB, name, srcPath string) *TestVolume {
+	t.Helper()
+	v, err := newVolumeOver(name, srcPath)
+	Must0(t, err)
+	t.Cleanup(func() {
+		// Not RemoveAll: if the unmount failed, that would empty srcPath.
+		_ = os.Remove(v.GetMountPath())
+		_ = os.Remove(v.path)
+	})
+	return v
+}
+
+func newVolumeOver(name, srcPath string) (*TestVolume, error) {
 	root, err := os.MkdirTemp("", "gmountie-test-*")
 	if err != nil {
 		return nil, err

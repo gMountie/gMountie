@@ -69,7 +69,7 @@ func (s *CacheEnabledFSSuite) TestWriteThenRead() {
 	s.Assert().Equal(want, got)
 	// Read again — should hit the data cache; we can't observe hits
 	// directly at the e2e layer, but identical bytes is the
-	// correctness signal Sub-spec B is required to maintain.
+	// correctness signal that the cache must maintain.
 	got2, err := os.ReadFile(path)
 	s.Require().NoError(err)
 	s.Assert().Equal(want, got2)

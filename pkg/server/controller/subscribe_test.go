@@ -153,7 +153,7 @@ func (s *SubscribeStreamSuite) TestCtxCancelTearsDownStream() {
 
 // newRpcServerWithAccessFilter builds an RpcServerImpl with explicit Access
 // expectations: allowedPaths return OK, denied return EACCES. This is the
-// per-path authorization filter under test (spec §11 follow-up).
+// per-path authorization filter under test.
 func newRpcServerWithAccessFilter(t *testing.T, bus serverio.EventBus, allowedPaths map[string]bool) *RpcServerImpl {
 	t.Helper()
 	fsService := new(mockservice.MockVolumeService)

@@ -215,6 +215,26 @@ func (s *BasicAuthServiceTestSuite) TestReloadUsers_RemovedUserStopsAuthenticati
 	s.Require().NoError(err, "retained user keeps authenticating")
 }
 
+// TestReloadDuringPasswordCheck: a check that began with the old password must
+// not log in after the reload that replaced it.
+func (s *BasicAuthServiceTestSuite) TestReloadDuringPasswordCheck() {
+	svc := NewBasicAuthService(map[string]string{"u": mustHash(s.T(), "old")})
+	for range cap(svc.verifySlots) { // hold the check back
+		svc.verifySlots <- struct{}{}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.Authorize(s.createContextWithBasicAuth("u", "old"), "")
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	svc.ReloadUsers(&config.BasicAuthConfig{Users: []config.BasicAuthConfigUser{
+		{Username: "u", PasswordHash: mustHash(s.T(), "new")},
+	}})
+	<-svc.verifySlots
+	s.Equal(codes.Unauthenticated, status.Code(<-done))
+}
+
 // TestReloadUsers_NonBasicConfigIgnored: a non-basic auth config must leave
 // the credential map untouched (auth TYPE cannot be hot-swapped).
 func (s *BasicAuthServiceTestSuite) TestReloadUsers_NonBasicConfigIgnored() {

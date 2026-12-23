@@ -237,7 +237,7 @@ func (c *ConfinedLoopbackFileSystem) recordConfinementDenial(name string) {
 }
 
 // errnoToStatus maps an error to the errno the client gets. EXDEV/ELOOP from
-// resolveBeneath map to fuse.EACCES per spec §3.10 (the client sees a
+// resolveBeneath map to EACCES (the client sees a
 // permission denial, not a system-internal cross-device hint).
 func errnoToStatus(err error) syscall.Errno {
 	if err == nil {

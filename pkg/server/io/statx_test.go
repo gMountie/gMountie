@@ -71,6 +71,21 @@ func (s *StatxSuite) TestEveryReplyAgrees() {
 	s.Equal(byPath.Flags, after.Flags)
 }
 
+// TestGeneration does not depend on the file system the tests run on.
+func (s *StatxSuite) TestGeneration() {
+	seen := map[uint32]bool{}
+	for i := range 1000 { // files created 4 ms (a kernel tick) apart
+		ns := int64(i) * 4_000_000
+		t := unix.StatxTimestamp{Sec: 1_800_000_000 + ns/1_000_000_000, Nsec: uint32(ns % 1_000_000_000)}
+		g := generation(t)
+		s.NotZero(g, "0 means unknown")
+		s.False(seen[g], "two files share generation %d", g)
+		s.Equal(g, generation(t))
+		seen[g] = true
+	}
+	s.NotZero(generation(unix.StatxTimestamp{}))
+}
+
 // TestReusedInodeNumber: a file system may give the number of a deleted file to
 // the next one (ext4 does; tmpfs does not, and then nothing is tested here).
 func (s *StatxSuite) TestReusedInodeNumber() {

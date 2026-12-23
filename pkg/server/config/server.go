@@ -169,11 +169,11 @@ type ServerKeepaliveConfig struct {
 
 // TLSConfig controls how the server presents TLS. When CertFile/KeyFile are
 // empty and Disabled is false, the server auto-generates a self-signed cert
-// on first startup (the SSH host-key pattern — see Phase 7 spec §3.1.1).
+// on first startup (as SSH does with host keys).
 type TLSConfig struct {
 	CertFile     string `mapstructure:"cert_file"`
 	KeyFile      string `mapstructure:"key_file"`
-	ClientCAFile string `mapstructure:"client_ca_file"` // mTLS — reserved for PR 3; left unused here
+	ClientCAFile string `mapstructure:"client_ca_file"` // verifies client certificates (mTLS)
 	MinVersion   string `mapstructure:"min_version" validate:"omitempty,oneof=1.2 1.3"`
 	Disabled     bool   `mapstructure:"disabled"`
 }
