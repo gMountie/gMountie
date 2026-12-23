@@ -76,6 +76,13 @@ func (o *outage) deadline(start time.Time, window time.Duration) time.Time {
 	return shared
 }
 
+// ongoing reports whether the server is known not to answer when an op starts.
+func (o *outage) ongoing(start time.Time, window time.Duration) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return !o.first.IsZero() && start.Sub(o.last) <= window
+}
+
 // over reports whether an outage is on and an op started at start has used up
 // its share of the window.
 func (o *outage) over(now, start time.Time, window time.Duration) bool {

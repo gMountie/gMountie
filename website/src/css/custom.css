@@ -917,6 +917,7 @@ table code { font-size: 12.5px; }
   height: auto;
   display: block;
 }
+.pacer-card__text,
 .pacer-card p {
   font-size: 12px;
   color: var(--fg-muted);
@@ -941,6 +942,7 @@ table code { font-size: 12.5px; }
   gap: 1rem;
 }
 .pacer-card--inline img { width: 64px; }
+.pacer-card--inline .pacer-card__text,
 .pacer-card--inline p { text-align: left; }
 
 /* ------------------------------------------------------------

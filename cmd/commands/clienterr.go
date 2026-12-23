@@ -45,8 +45,8 @@ func remediate(err error, addr, volume, user string) error {
 		return fmt.Errorf("no access to volume %q on %s — check its name (`gmountie ls %s` lists yours), "+
 			"or ask the server's admin to add it to your user: %s", volume, addr, login, cause)
 	case codes.NotFound:
-		return fmt.Errorf("volume %q not found on %s — run `gmountie ls %s` to list the available volumes: %s",
-			volume, addr, login, cause)
+		return fmt.Errorf("volume %q not found on %s — run `gmountie ls %s` to list the available volumes",
+			volume, addr, login)
 	}
 	if isUnreachable(err) {
 		return fmt.Errorf("server unreachable at %s — check the address/port, the firewall, and that "+
@@ -96,13 +96,10 @@ func isTLSFailure(cause string) bool {
 // rootCause strips the gRPC status / transport wrapping off err's message.
 func rootCause(err error) string {
 	msg := err.Error()
-	if st, ok := status.FromError(err); ok {
-		msg = st.Message()
-	} else {
-		var se interface{ GRPCStatus() *status.Status }
-		if errors.As(err, &se) {
-			msg = se.GRPCStatus().Message()
-		}
+	// Not status.FromError: for a wrapped error it returns the whole text.
+	var se interface{ GRPCStatus() *status.Status }
+	if errors.As(err, &se) {
+		msg = se.GRPCStatus().Message()
 	}
 	for _, p := range []string{
 		"connection error: desc = ",

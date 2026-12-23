@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	pkgerrors "github.com/pkg/errors"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -114,5 +115,14 @@ func (s *ClientErrSuite) TestLooksLikeAddress() {
 		"mnt/shared":             false,
 	} {
 		s.Equal(want, looksLikeAddress(arg), arg)
+	}
+}
+
+// TestCauseWithoutWrapping: errors arrive wrapped by the client library.
+func (s *ClientErrSuite) TestCauseWithoutWrapping() {
+	for _, code := range []codes.Code{codes.NotFound, codes.PermissionDenied, codes.Unauthenticated} {
+		err := remediate(pkgerrors.Wrap(status.Error(code, "the cause"), "resolve volume location"), "h:9449", "shared", "alice")
+		s.NotContains(err.Error(), "rpc error")
+		s.NotContains(err.Error(), "resolve volume location")
 	}
 }

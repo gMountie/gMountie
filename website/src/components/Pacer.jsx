@@ -31,7 +31,8 @@ export default function Pacer({ pose = 'thinking', inline = false, action, href,
     <aside className={cls}>
       <img src={src} alt="" />
       <div>
-        <p>{children}</p>
+        {/* not <p>: MDX wraps the text in one of its own */}
+        <div className="pacer-card__text">{children}</div>
         {action && href && (
           <a href={href} style={{ marginTop: 6, display: 'inline-block' }}>
             {action} ↗

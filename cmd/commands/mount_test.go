@@ -80,7 +80,7 @@ func (s *MountCmdTestSuite) TestMountCmd_NoVolumeName() {
 	// Verify
 	s.Require().Error(err)
 	s.Assert().NotContains(err.Error(), "volume name is required")
-	s.Assert().Contains(err.Error(), "list volumes for this credential")
+	s.Assert().Contains(err.Error(), "server unreachable")
 }
 
 func (s *MountCmdTestSuite) TestMountCmd_InvalidServerAddress() {

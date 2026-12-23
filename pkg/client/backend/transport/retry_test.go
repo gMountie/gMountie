@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/metrics"
@@ -348,6 +349,33 @@ func (s *RetryOpSuite) TestInterruptNeverDropsData() {
 }
 
 // The ops of one command share the retry window instead of waiting one each.
+// TestStepsShareAShortWindow: with a retry window below the timeout of a single
+// attempt, each step of one read took that whole timeout again.
+func (s *RetryOpSuite) TestStepsShareAShortWindow() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		c := &fakeRetryClient{id: "A", life: context.Background(), window: 2 * time.Second}
+		oc := struct {
+			*fakeRetryClient
+			sharedOutage
+		}{fakeRetryClient: c}
+		start := time.Now()
+		for _, op := range []string{"GetAttrIfChanged", "GetAttr", "Read"} {
+			_, err := retryOp[int](&oc, context.Background(), op, classIdempotentRead, 10*time.Second,
+				func(ctx context.Context) (int, error) {
+					<-ctx.Done() // swallows the request
+					return 0, status.FromContextError(ctx.Err()).Err()
+				})
+			s.Error(err)
+		}
+		// The first step finds out; the two after it make one short try each.
+		s.LessOrEqual(time.Since(start), 10*time.Second+2*(outageGrace+time.Second))
+	})
+}
+
+type sharedOutage struct{ out outage }
+
+func (o *sharedOutage) outage() *outage { return &o.out }
+
 func (s *RetryOpSuite) TestOutageSharesTheWindow() {
 	var o outage
 	const window = time.Minute
