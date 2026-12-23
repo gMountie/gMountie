@@ -38,8 +38,13 @@ func Check(cfg *config.Config) (warnings []string, err error) {
 	}
 	if !cfg.Server.TLS.Disabled {
 		certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
-		// A missing pair is generated at startup.
-		if _, _, err := servertls.Load(certPath, keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		_, _, err := servertls.Load(certPath, keyPath)
+		if errors.Is(err, os.ErrNotExist) && !ownCertificate(cfg.Server.TLS) {
+			if _, statErr := os.Lstat(certPath); os.IsNotExist(statErr) {
+				err = nil // the pair is generated at startup
+			}
+		}
+		if err != nil {
 			return nil, errors.Wrap(err, "load server cert")
 		}
 	}

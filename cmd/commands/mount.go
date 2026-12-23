@@ -560,6 +560,8 @@ func sessionProblem(err error) string {
 		switch cause := rootCause(err); {
 		case strings.Contains(cause, "fingerprint changed"):
 			return "server certificate changed, see the log"
+		case refusesClientCert(cause):
+			return "client certificate refused (expired?), see the log"
 		case isTLSFailure(cause):
 			return "server certificate not accepted, see the log"
 		}

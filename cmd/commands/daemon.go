@@ -68,6 +68,9 @@ func buildDaemonChildArgs(args []string) []string {
 		case a == "--daemon", strings.HasPrefix(a, "--daemon="), strings.HasPrefix(a, "--password="):
 		case a == "--password":
 			i++ // its value
+		case a == "--set" && i+1 < len(args) && setsPassword(args[i+1]):
+			i++
+		case strings.HasPrefix(a, "--set=") && setsPassword(a[len("--set="):]):
 		case short != nil:
 			if short[1] != "" { // -vp: keep the -v
 				out = append(out, "-"+short[1])
@@ -80,6 +83,12 @@ func buildDaemonChildArgs(args []string) []string {
 		}
 	}
 	return out
+}
+
+// setsPassword reports whether a --set value holds the password.
+func setsPassword(kv string) bool {
+	key, _, _ := strings.Cut(kv, "=")
+	return strings.EqualFold(strings.TrimSpace(key), "auth.password")
 }
 
 // shortPassword matches -p, -pVALUE and -vp, -v being the only other shorthand

@@ -45,8 +45,9 @@ are **fail-open to the last good pair**: a torn swap, briefly missing
 file, or unparsable PEM keeps serving the cached cert (one
 state-transition warning, recovery logged); a successful swap logs the
 old → new fingerprint. Existing connections are never re-handshaken, so
-rotation disturbs no live session. Out of scope: client-CA pool reload
-and client-side cert reload (client certs are long-lived by design);
+rotation disturbs no live session. The client reads its own `cert_file` and
+`key_file` again at each handshake (`pkg/client/tls.fileSource`), and keeps the
+last good pair when they can't be read. Out of scope: client-CA pool reload;
 there is no manual trigger surface (no SIGHUP, no ops endpoint).
 
 ### 2.1 Auto-generated cert — the SSH host-key pattern
@@ -62,9 +63,10 @@ generates a self-signed cert on **first** startup (`pkg/server/tls`):
 - The SHA-256 fingerprint (`SHA256:<base64>`, SSH form) is logged once
   at startup.
 - Subsequent starts load the existing files — no regeneration (rotate by
-  deleting + restarting). **An operator-provided `cert_file` wins** and
-  skips auto-gen entirely, so Let's Encrypt / internal-CA setups override
-  cleanly with no code-path divergence.
+  deleting both + restarting). An existing file is never replaced: one of the
+  two without the other is an error.
+- **An operator-provided `cert_file`/`key_file` is only ever read.** A missing
+  one is an error at start and in `serve --check`, never a reason to generate.
 
 ### 2.2 `gmountie fingerprint`
 
@@ -345,9 +347,8 @@ revocation reaps only the revoked ones).
   in-flight Read/Write then fails `EBADF` (~sub-second). The predicate is
   whole-session: a principal who loses **one** of several volumes (still has
   others) is **not** reaped — new ops on the now-denied volume are blocked by the
-  per-RPC `PrincipalCanAccess` gate, but fds already open on it at revocation
-  time keep working until closed. (In a one-volume-per-principal deployment,
-  losing the volume = losing all → exact reap.)
+  per-RPC `PrincipalCanAccess` gate, and the fds already open on it are closed
+  (`SessionManager.ReleaseFilesIf`).
 - **Three enforcement layers for a blocked serial:** the TLS handshake
   (`VerifyPeerCertificate`) rejects new connections; the gRPC auth interceptor
   rejects per-RPC (catching connections that handshook before revocation, before

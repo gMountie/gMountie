@@ -740,3 +740,15 @@ func (s *RpcFileServerTestSuite) TestLseek_BadFd() {
 func TestRpcFileServerTestSuite(t *testing.T) {
 	suite.Run(t, new(RpcFileServerTestSuite))
 }
+
+// TestLockRequestWithoutALockIsRefused: the message allows the field to be
+// missing, and a client must not be able to reach a nil lock.
+func (s *RpcFileServerTestSuite) TestLockRequestWithoutALockIsRefused() {
+	ctx := context.Background()
+	_, err := s.server.GetLk(ctx, &proto.GetLkRequest{SessionId: s.sessionID})
+	s.Equal(codes.InvalidArgument, status.Code(err))
+	_, err = s.server.SetLk(ctx, &proto.SetLkRequest{SessionId: s.sessionID})
+	s.Equal(codes.InvalidArgument, status.Code(err))
+	_, err = s.server.SetLkw(ctx, &proto.SetLkwRequest{SessionId: s.sessionID})
+	s.Equal(codes.InvalidArgument, status.Code(err))
+}

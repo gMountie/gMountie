@@ -12,6 +12,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/common/passhash"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -293,4 +294,30 @@ func (s *ReloadSuite) TestReloadRejectsGET() {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ops/acl/reload", nil))
 	s.Equal(http.StatusMethodNotAllowed, rec.Code)
+}
+
+// TestReloadClosesFilesOfALostVolume: who keeps one volume keeps the session,
+// but not the files they had open on the volume they lost.
+func (s *ReloadSuite) TestReloadClosesFilesOfALostVolume() {
+	cfgFor := func(volumes string) string {
+		return fmt.Sprintf("auth:\n  type: mtls\n  users:\n    - {username: alice, volumes: [%s]}\n"+
+			"volumes:\n  - {name: photos, path: /tmp}\n  - {name: music, path: /tmp}\n", volumes)
+	}
+	path := s.writeConfig(s.T().TempDir(), cfgFor("photos, music"))
+	vs, as, sm, rs, cfg := s.deps(path)
+	id, err := sm.Create("alice", "")
+	s.Require().NoError(err)
+	sess, err := sm.Get(id)
+	s.Require().NoError(err)
+	lost := sess.RegisterFile("photos", "f", vfs.DefaultFile{})
+	kept := sess.RegisterFile("music", "f", vfs.DefaultFile{})
+
+	s.Require().NoError(os.WriteFile(path, []byte(cfgFor("music")), 0o600))
+	res, err := NewReloader(cfg, vs, as, sm, rs).Reload()
+	s.Require().NoError(err)
+	s.Zero(res.Reaped)
+	_, ok := sess.GetFile(lost)
+	s.False(ok)
+	_, ok = sess.GetFile(kept)
+	s.True(ok)
 }

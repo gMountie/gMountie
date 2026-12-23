@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/suite"
@@ -162,4 +163,24 @@ func (s *FsyncPathSuite) TestMissingAndEscapingPathsFail() {
 	ctx := &fuse.Caller{}
 	s.Equal(fuse.ENOENT, s.fs.FsyncPath(context.Background(), "dir/missing", false, ctx))
 	s.NotEqual(fuse.OK, s.fs.FsyncPath(context.Background(), "../outside", false, ctx), "confined: cannot reach above the root")
+}
+
+// TestOpeningAPipeDoesNotWait: open(2) of a FIFO blocks until the other end is
+// there, and would hold a server thread for as long as a client likes.
+func (s *ConfinedOpenDirSuite) TestOpeningAPipeDoesNotWait() {
+	s.Require().NoError(unix.Mkfifo(filepath.Join(s.rootDir, "pipe"), 0o600))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, flags := range []uint32{unix.O_RDONLY, unix.O_WRONLY, unix.O_RDWR} {
+			_, st := s.fs.Open(context.Background(), "pipe", flags, nil)
+			s.Equal(unix.ENXIO, st)
+		}
+		s.fs.FsyncPath(context.Background(), "pipe", false, nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.Fail("still waiting for the other end of the pipe")
+	}
 }

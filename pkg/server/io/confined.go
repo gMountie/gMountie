@@ -528,6 +528,34 @@ func (c *ConfinedLoopbackFileSystem) Link(ctx context.Context, oldName, newName 
 	return fuse.OK
 }
 
+// openRegular opens a file, but no pipe or device: an open of those can wait for
+// ever, and hold a thread, or act on hardware. Clients open them themselves.
+func openRegular(parentFd int, leaf string, how unix.OpenHow) (int, error) {
+	how.Flags |= unix.O_CLOEXEC
+	nonblock := how
+	nonblock.Flags |= unix.O_NONBLOCK // has no effect on a regular file, but for leases
+	fd, err := unix.Openat2(parentFd, leaf, &nonblock)
+	if errors.Is(err, unix.EAGAIN) {
+		var st unix.Stat_t
+		if unix.Fstatat(parentFd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG {
+			fd, err = unix.Openat2(parentFd, leaf, &how) // leased (Samba): wait for the holder
+		}
+	}
+	if err != nil {
+		return -1, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	if t := st.Mode & unix.S_IFMT; t != unix.S_IFREG && t != unix.S_IFDIR {
+		_ = unix.Close(fd)
+		return -1, unix.ENXIO
+	}
+	return fd, nil
+}
+
 // Open opens an existing file for reading or writing. The fd is opened via
 // openat2 with RESOLVE_BENEATH so the returned vfs.File is confined to the
 // volume root.
@@ -545,10 +573,7 @@ func (c *ConfinedLoopbackFileSystem) Open(ctx context.Context, name string, flag
 		return nil, errnoToStatus(err)
 	}
 	defer func() { _ = unix.Close(parentFd) }()
-	fd, err := unix.Openat2(parentFd, leaf, &unix.OpenHow{
-		Flags:   uint64(flags) | unix.O_CLOEXEC,
-		Resolve: resolveHow,
-	})
+	fd, err := openRegular(parentFd, leaf, unix.OpenHow{Flags: uint64(flags), Resolve: resolveHow})
 	if err != nil {
 		return nil, errnoToStatus(err)
 	}
@@ -569,8 +594,8 @@ func (c *ConfinedLoopbackFileSystem) Create(ctx context.Context, name string, fl
 	// 12 permission/sticky/setuid/setgid bits are allowed. FUSE forwards the
 	// caller's full mode (often S_IFREG | 0o644 from libc), so we mask down
 	// before handing it to the kernel.
-	fd, err := unix.Openat2(parentFd, leaf, &unix.OpenHow{
-		Flags:   uint64(flags) | unix.O_CREAT | unix.O_CLOEXEC,
+	fd, err := openRegular(parentFd, leaf, unix.OpenHow{
+		Flags:   uint64(flags) | unix.O_CREAT,
 		Mode:    uint64(mode) & 0o7777,
 		Resolve: resolveHow,
 	})
@@ -591,7 +616,7 @@ func (c *ConfinedLoopbackFileSystem) FsyncPath(ctx context.Context, name string,
 	defer func() { _ = unix.Close(parentFd) }()
 	open := func(flags int) (int, error) {
 		return unix.Openat2(parentFd, leaf, &unix.OpenHow{
-			Flags:   uint64(flags | unix.O_CLOEXEC),
+			Flags:   uint64(flags | unix.O_CLOEXEC | unix.O_NONBLOCK), // see openRegular
 			Resolve: resolveHow,
 		})
 	}

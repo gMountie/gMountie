@@ -102,6 +102,7 @@ func (s *ClientErrSuite) TestStatusNamesACertificateProblem() {
 	}
 	s.Contains(sessionProblem(tlsErr("server cert fingerprint changed; remove the entry")), "certificate changed")
 	s.Contains(sessionProblem(tlsErr("x509: certificate has expired")), "certificate not accepted")
+	s.Contains(sessionProblem(tlsErr("remote error: tls: expired certificate")), "client certificate refused")
 	s.Equal("server unreachable", sessionProblem(status.Error(codes.Unavailable, "connection refused")))
 }
 

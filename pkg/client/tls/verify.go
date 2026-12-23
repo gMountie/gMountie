@@ -172,6 +172,12 @@ func BuildConfig(cfg Config) (*tls.Config, error) {
 			return nil, fmt.Errorf("client mTLS: a cert source and a static client cert/key are mutually exclusive")
 		}
 		out.GetClientCertificate = cfg.ClientCertSource.GetClientCertificate
+	} else if cfg.CertFile != "" && cfg.KeyFile != "" {
+		src, err := newFileSource(cfg.CertFile, cfg.KeyFile)
+		if err != nil {
+			return nil, err
+		}
+		out.GetClientCertificate = src.GetClientCertificate
 	} else if certPEM != nil {
 		cert, err := tls.X509KeyPair(certPEM, keyPEM)
 		if err != nil {

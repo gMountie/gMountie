@@ -104,3 +104,9 @@ func (s *LsSuite) TestLsCmd_ServerFlag() {
 	s.Require().Error(err)
 	s.Contains(err.Error(), "invalid server address")
 }
+
+// TestNamesCannotDriveTheTerminal: volume names come from the server.
+func (s *LsSuite) TestNamesCannotDriveTheTerminal() {
+	s.Equal("My Photos ελ", printable("My Photos ελ"))
+	s.Equal(`"a\x1b[2Jb"`, printable("a\x1b[2Jb"))
+}

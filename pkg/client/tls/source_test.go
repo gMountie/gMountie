@@ -2,6 +2,8 @@ package tls
 
 import (
 	"crypto/tls"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -74,4 +76,39 @@ func (s *SourceTestSuite) TestConcurrentSetAndGet() {
 		}()
 	}
 	wg.Wait()
+}
+
+// TestFileSourceFollowsTheFiles: a renewed certificate is used at the next
+// handshake; one that can't be read leaves the last good pair in use.
+func (s *SourceTestSuite) TestFileSourceFollowsTheFiles() {
+	dir := s.T().TempDir()
+	certFile, keyFile := filepath.Join(dir, "c.pem"), filepath.Join(dir, "k.pem")
+	write := func(host string) []byte {
+		certPEM, keyPEM, err := servertls.Generate(host)
+		s.Require().NoError(err)
+		s.Require().NoError(os.WriteFile(certFile, certPEM, 0o600))
+		s.Require().NoError(os.WriteFile(keyFile, keyPEM, 0o600))
+		cert, err := tls.X509KeyPair(certPEM, keyPEM)
+		s.Require().NoError(err)
+		return cert.Certificate[0]
+	}
+	served := func(src *fileSource) []byte {
+		got, err := src.GetClientCertificate(nil)
+		s.Require().NoError(err)
+		return got.Certificate[0]
+	}
+
+	_, err := newFileSource(certFile, keyFile)
+	s.Require().Error(err, "missing files are reported at the start")
+
+	first := write("first")
+	src, err := newFileSource(certFile, keyFile)
+	s.Require().NoError(err)
+	s.Equal(first, served(src))
+
+	second := write("second")
+	s.Equal(second, served(src))
+
+	s.Require().NoError(os.WriteFile(keyFile, []byte("half written"), 0o600))
+	s.Equal(second, served(src))
 }

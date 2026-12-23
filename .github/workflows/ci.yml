@@ -9,7 +9,7 @@ on:
       - master
 
 # Default to read-only; the badges commit is the only write in this
-# workflow and the `test` job elevates to contents:write for it alone.
+# workflow and the `badge` job elevates to contents:write for it alone.
 permissions:
   contents: read
   pull-requests: read
@@ -79,10 +79,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The only job that writes: go-test-coverage commits the coverage
-    # badge to the `badges` branch on master pushes.
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Non-GitHub-org mutable actions are pinned to commit SHAs (Renovate
@@ -110,6 +106,28 @@ jobs:
       - name: Run tests
         run: |
           task test:coverage
+      - name: Keep the coverage profile for the badge
+        if: github.ref_name == 'master'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 1
+
+  # The only job that writes: it commits the coverage badge to the `badges`
+  # branch on master pushes. It runs none of the repo's code.
+  badge:
+    needs: test
+    if: github.event_name == 'push' && github.ref_name == 'master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage
       - name: check test coverage
         # Intentionally badge-only: no coverage threshold is enforced (no
         # .testcoverage.yml); revisit once a meaningful floor is agreed.

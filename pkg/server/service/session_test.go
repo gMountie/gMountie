@@ -625,3 +625,28 @@ func (s *SessionManagerTestSuite) TestSessionsReapedCounterByReason() {
 		return fm.reapedFor("grace_expired") == 1
 	}, time.Second, 10*time.Millisecond, "a grace-expiry reap must bump the reaped counter for grace_expired")
 }
+
+// TestReleaseFilesIfClosesOnlyTheMatchingFiles: the session and its other files
+// stay.
+func (s *SessionManagerTestSuite) TestReleaseFilesIfClosesOnlyTheMatchingFiles() {
+	open := func(user, volume string) (Session, uint64) {
+		id, err := s.mgr.Create(user, "")
+		s.Require().NoError(err)
+		sess, err := s.mgr.Get(id)
+		s.Require().NoError(err)
+		return sess, sess.RegisterFile(volume, "f", vfs.DefaultFile{})
+	}
+	alice, lost := open("alice", "photos")
+	kept := alice.RegisterFile("music", "f", vfs.DefaultFile{})
+	bob, bobs := open("bob", "photos")
+
+	s.Equal(1, s.mgr.ReleaseFilesIf(func(principal, volume string) bool {
+		return principal == "alice" && volume == "photos"
+	}))
+	_, ok := alice.GetFile(lost)
+	s.False(ok)
+	_, ok = alice.GetFile(kept)
+	s.True(ok)
+	_, ok = bob.GetFile(bobs)
+	s.True(ok)
+}

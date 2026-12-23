@@ -84,3 +84,23 @@ func (s *PreflightSuite) TestParseMountPoints() {
 		"36 35 98:0 / /srv/my\\040files rw,noatime master:1 - ext4 /dev/sda rw\nshort line\n"))
 	s.Equal([]string{"/srv/my files"}, got)
 }
+
+// TestConfiguredCertificateIsNeverMade: a wrong path is an error, for the check
+// and for the start, and the file that does exist is left alone.
+func (s *PreflightSuite) TestConfiguredCertificateIsNeverMade() {
+	dir := s.T().TempDir()
+	cert := filepath.Join(dir, "mine.crt")
+	s.Require().NoError(os.WriteFile(cert, []byte("mine"), 0o600))
+	cfg := testConfig(s.T())
+	cfg.Server.TLS.Disabled = false
+	cfg.Server.TLS.CertFile, cfg.Server.TLS.KeyFile = cert, filepath.Join(dir, "typo.key")
+
+	_, err := Check(cfg)
+	s.Require().Error(err)
+	_, err = EnsureCertificate(cfg)
+	s.Require().Error(err)
+	got, err := os.ReadFile(cert)
+	s.Require().NoError(err)
+	s.Equal("mine", string(got))
+	s.NoFileExists(cfg.Server.TLS.KeyFile)
+}

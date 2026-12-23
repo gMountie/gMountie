@@ -55,10 +55,20 @@ func remediate(err error, addr, volume, user string) error {
 	return err
 }
 
+// refusesClientCert reports whether cause is the server's alert about the
+// client's certificate, or about its absence.
+func refusesClientCert(cause string) bool {
+	low := strings.ToLower(cause)
+	return strings.Contains(low, "remote error: tls:") && strings.Contains(low, "certificate")
+}
+
 // tlsRemediation explains a failed TLS handshake by its kind.
 func tlsRemediation(addr, cause string) error {
 	low := strings.ToLower(cause)
 	switch {
+	case refusesClientCert(cause):
+		return fmt.Errorf("%s did not accept the client certificate (server.tls.cert_file) — check that it has not "+
+			"expired and is signed by the CA the server trusts: %s", addr, cause)
 	case strings.Contains(low, "fingerprint changed"):
 		return fmt.Errorf("the TLS certificate of %s changed since it was first trusted — if the server "+
 			"was reinstalled or its certificate rotated, confirm the new fingerprint with `gmountie fingerprint` "+

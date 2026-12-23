@@ -190,7 +190,8 @@ shows per-op switching as a bottleneck for your workload.
 The `server.tls` block controls how the server presents TLS to connecting
 clients. When `cert_file`/`key_file` are unset and `disabled` is `false`, the
 server auto-generates a self-signed cert on first startup (the SSH host-key
-pattern). Setting `client_ca_file` enables client-cert verification (mTLS).
+pattern). Files that you configure are only read, never created: a wrong path is
+an error at start and in `gmountie serve --check`. Setting `client_ca_file` enables client-cert verification (mTLS).
 
 | Option            | Type    | Default | Description                                                                |
 |-------------------|---------|---------|----------------------------------------------------------------------------|

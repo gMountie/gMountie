@@ -78,3 +78,21 @@ func (s *CertSuite) TestLoadOrGenerate_SubsequentLoadDoesNotRegenerate() {
 	s.Require().NoError(err)
 	s.Equal(fp1, fp2, "second call must NOT regenerate the cert")
 }
+
+// TestLoadOrGenerate_NeverReplacesAFile: a certificate whose key is missing is
+// somebody's certificate, and so is a key without its certificate.
+func (s *CertSuite) TestLoadOrGenerate_NeverReplacesAFile() {
+	for _, name := range []string{"server.crt", "server.key"} {
+		dir := s.T().TempDir()
+		kept := filepath.Join(dir, name)
+		s.Require().NoError(os.WriteFile(kept, []byte("mine"), 0o600))
+		_, _, _, err := LoadOrGenerate(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"), "host")
+		s.Require().Error(err, name)
+		got, err := os.ReadFile(kept)
+		s.Require().NoError(err)
+		s.Equal("mine", string(got), name)
+		entries, err := os.ReadDir(dir)
+		s.Require().NoError(err)
+		s.Len(entries, 1, "nothing is written beside %s", name)
+	}
+}

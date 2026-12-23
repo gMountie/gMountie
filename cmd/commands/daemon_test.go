@@ -177,6 +177,7 @@ func (s *DaemonSuite) TestRotateIfLarge() {
 func (s *DaemonSuite) TestChildArgsNeverCarryThePassword() {
 	for _, given := range [][]string{
 		{"-p", "s3cret"}, {"-ps3cret"}, {"-p=s3cret"}, {"--password", "s3cret"}, {"--password=s3cret"}, {"-vp", "s3cret"},
+		{"--set", "auth.password=s3cret"}, {"--set=auth.password=s3cret"}, {"--set", "Auth.Password=s3cret"},
 	} {
 		args := append(append([]string{"mount", "a@h/v"}, given...), "/mnt", "--profile", "prod")
 		child := buildDaemonChildArgs(args)

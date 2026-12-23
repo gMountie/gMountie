@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -94,8 +95,9 @@ func Load(certPath, keyPath string) (tls.Certificate, []byte, error) {
 }
 
 // LoadOrGenerate atomically loads the certificate from disk if both files
-// already exist, or generates a new self-signed cert for host, writes it
-// (key 0600, cert 0644), and returns the result.
+// already exist, or generates a new self-signed cert for host if neither does,
+// writes it (key 0600, cert 0644), and returns the result. It never replaces a
+// file.
 //
 // The key is written with O_EXCL so that two concurrent server-starts
 // cannot clobber each other: if EEXIST is returned the caller that lost
@@ -112,6 +114,10 @@ func LoadOrGenerate(certPath, keyPath, host string) (tls.Certificate, []byte, st
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return tls.Certificate{}, nil, "", err
+	}
+
+	if _, statErr := os.Lstat(certPath); statErr == nil {
+		return tls.Certificate{}, nil, "", fmt.Errorf("%s exists but its key does not (move the certificate away to have a new pair made): %w", certPath, err)
 	}
 
 	// Generate a fresh cert.
@@ -145,9 +151,12 @@ func LoadOrGenerate(certPath, keyPath, host string) (tls.Certificate, []byte, st
 		return tls.Certificate{}, nil, "", err
 	}
 
-	// Write cert (not exclusive — if the key existed the cert might too,
-	// but since we took the O_EXCL lock on the key we're the sole writer).
-	if err = os.WriteFile(certPath, certPEM, 0o644); err != nil {
+	certFile, err := os.OpenFile(certPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return tls.Certificate{}, nil, "", err
+	}
+	_, err = certFile.Write(certPEM)
+	if err = errors.Join(err, certFile.Close()); err != nil {
 		return tls.Certificate{}, nil, "", err
 	}
 
