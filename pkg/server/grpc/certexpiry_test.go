@@ -52,15 +52,15 @@ func (s *CertExpirySuite) lives(ttl time.Duration) bool {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	s.Require().NoError(err)
 	defer lis.Close()
+	// Held until the end: the garbage collector closes a connection nobody keeps.
+	client, err := net.Dial("tcp", lis.Addr().String())
+	s.Require().NoError(err)
+	defer client.Close()
 	go func() {
-		raw, err := net.Dial("tcp", lis.Addr().String())
-		if err != nil {
-			return
-		}
 		_, _, _ = credentials.NewTLS(&tls.Config{
 			MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}, ServerName: "localhost",
 			Certificates: []tls.Certificate{clientCert}, RootCAs: serverCA,
-		}).ClientHandshake(context.Background(), "localhost", raw)
+		}).ClientHandshake(context.Background(), "localhost", client)
 	}()
 	raw, err := lis.Accept()
 	s.Require().NoError(err)
