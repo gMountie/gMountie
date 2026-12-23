@@ -5,6 +5,7 @@ package commands
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ func (s *UnmountSuite) SetupTest() {
 	pathMissing = func(string) bool { return false }
 	s.restoreTimeout, s.restorePoll = unmountWaitTimeout, unmountPollInterval
 	unmountWaitTimeout, unmountPollInterval = 250*time.Millisecond, 5*time.Millisecond
+	unmountDrainWait = 100 * time.Millisecond
 	s.signalled, s.fuseCalled = nil, nil
 	processAlive = func(int) bool { return true }
 	// Default: "can't tell" — matches the real check on the non-existent
@@ -56,6 +58,7 @@ func (s *UnmountSuite) TearDownTest() {
 	processAlive, signalMount, fuseUnmount = s.restoreAlive, s.restoreSignal, s.restoreFuse
 	checkMounted, pathMissing = s.restoreMounted, s.restoreMissing
 	unmountWaitTimeout, unmountPollInterval = s.restoreTimeout, s.restorePoll
+	unmountDrainWait = 2 * time.Second
 }
 
 // A gMountie-managed, live mount is stopped by signalling its process, not by
@@ -119,7 +122,7 @@ func (s *UnmountSuite) TestBusyMountDetachesWhileProcessDrains() {
 
 	var buf bytes.Buffer
 	s.Require().NoError(unmountTarget(&buf, "/mnt/busy"))
-	s.Contains(buf.String(), "releasing open files")
+	s.Contains(buf.String(), "is still finishing")
 	s.NotContains(buf.String(), "stuck")
 
 	_, ok, err := findMountState("/mnt/busy")
@@ -215,4 +218,29 @@ func (s *UnmountSuite) TestHungMountIsDetached() {
 	s.Equal([]string{"/mnt/stuck"}, detached)
 	s.Empty(s.fuseCalled, "no plain unmount of a hung mount")
 	s.Contains(out.String(), "Detached /mnt/stuck")
+}
+
+// TestOpenFilesAreMentionedOnlyWhenThereAreSome: the process of an idle mount
+// exits a moment after the mountpoint is detached.
+func (s *UnmountSuite) TestOpenFilesAreMentionedOnlyWhenThereAreSome() {
+	checkMounted = func(string) mountCheck { return mountNo }
+	for _, busy := range []bool{false, true} {
+		s.Require().NoError(writeMountState(mountState{Mountpoint: "/mnt/x", PID: 4242}))
+		processAlive = func(int) bool { return true }
+		signalMount = func(int) error {
+			end := time.Now().Add(20 * time.Millisecond)
+			processAlive = func(int) bool { return busy || time.Now().Before(end) }
+			return nil
+		}
+		var out bytes.Buffer
+		s.Require().NoError(unmountTarget(&out, "/mnt/x"))
+		s.Equal(busy, strings.Contains(out.String(), "is still finishing"), out.String())
+	}
+}
+
+func (s *UnmountSuite) TestLockedCacheNamesTheOtherMount() {
+	s.Require().NoError(writeMountState(mountState{Mountpoint: "/mnt/x", Server: "h:9449", Volume: "v", PID: 4242}))
+	checkMounted = func(string) mountCheck { return mountYes }
+	s.Require().ErrorContains(cacheLockedError("h:9449", "v"), "already mounted at /mnt/x (process 4242)")
+	s.Require().ErrorContains(cacheLockedError("h:9449", "other"), "an earlier mount")
 }

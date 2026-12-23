@@ -18,6 +18,9 @@ Every command, every flag, one page. The binary is `gmountie` — one binary, bo
 | `gmountie unmount`    | Unmount a gMountie volume (cleanly stops a `--daemon` mount). Alias: `umount`. |
 | `gmountie status`     | List active gMountie mounts on this machine (mountpoint, server, volume, pid, uptime). |
 | `gmountie ls`         | List the volumes a server exposes (same auth as `mount`).                 |
+| `gmountie user`       | Add, change, list or remove users in the server config (`user add`, `user passwd`, `user list`, `user remove`). |
+| `gmountie reload`     | Apply changed users and access rules to the running server.               |
+| `gmountie wal status` | List writes of the experimental write cache that the server refused.      |
 | `gmountie config show`| Print a config file (server or client) verbatim, with secrets redacted.   |
 | `gmountie profile`    | Manage client config profiles (`profile list`).                            |
 | `gmountie genpass`    | Read a password (no-echo) and print the argon2id PHC hash to paste into the server config. |
@@ -40,9 +43,10 @@ If `-c` is omitted, gMountie writes a default config to the per-role path on fir
 
 ```bash
 gmountie serve [-c path/to/server.yaml] [-v]
+gmountie serve --check      # check the config file and exit
 ```
 
-The server has no command-specific flags beyond the globals — everything else lives in the config file. See **[Server configuration](./server/config.md)** for every option.
+Everything else lives in the config file. See **[Server configuration](./server/config.md)** for every option.
 
 ## `gmountie mount`
 
@@ -71,7 +75,7 @@ CLI flags override the corresponding fields in the client config. With `-c`, any
 | `--rpc-timeout-meta` |      | _(config)_       | Per-attempt deadline for metadata RPCs (incl. connect/resolve; overrides `rpc.timeout_meta`). |
 | `--rpc-timeout-io`  |       | _(config)_       | Per-attempt deadline for data RPCs (overrides `rpc.timeout_io`). |
 
-**Password resolution order** (first non-empty wins): `--password` flag → `auth.password_command` → `auth.password_file` / `$GMOUNTIE_AUTH_PASSWORD_FILE` → `auth.password` (inline) → `$GMOUNTIE_AUTH_PASSWORD` → interactive no-echo prompt.
+**Password resolution order** (first non-empty wins): `--password` flag → `$GMOUNTIE_AUTH_PASSWORD` → `auth.password_command` → `auth.password_file` / `$GMOUNTIE_AUTH_PASSWORD_FILE` → `auth.password` (inline) → interactive no-echo prompt.
 
 The mountpoint is **required** unless `mount.path` is set in the config or profile — in that case it can be omitted.
 
@@ -145,8 +149,8 @@ mountpoint). `--profile` and `--config` are mutually exclusive.
 Keep secrets out of the profile with `auth.password_command` (run a command,
 e.g. a password manager) or `auth.password_file` (a 0600 file); inline
 `auth.password` and the interactive prompt still work. Resolution order:
-`--password` > `auth.password_command` > `auth.password_file` >
-`auth.password` > `$GMOUNTIE_AUTH_PASSWORD` > prompt.
+`--password` > `$GMOUNTIE_AUTH_PASSWORD` > `auth.password_command` >
+`auth.password_file` > `auth.password` > prompt.
 
 > **`--daemon` note:** when running in the background the mount process has no
 > terminal, so `auth.password_command` must be non-interactive (e.g. `pass`,
@@ -198,8 +202,10 @@ gmountie mount -v -c client.yaml /mnt/shared
 # Server with a custom config
 gmountie serve -c /etc/gmountie/server.yaml
 
-# Generate a new password hash to paste into server config
-gmountie genpass
+# Add a user, or change a password, then apply it without a restart
+gmountie user add alice
+gmountie user passwd admin
+gmountie reload
 
 # Print the server cert fingerprint for TOFU pinning on the client
 gmountie fingerprint
@@ -220,7 +226,7 @@ gmountie unmount /mnt/shared
 
 | Variable                       | Effect                                                                                       |
 | ------------------------------ | -------------------------------------------------------------------------------------------- |
-| `GMOUNTIE_AUTH_PASSWORD`       | Password for basic auth — checked after `--password`, `password_command`, and `password_file`, before prompt. |
+| `GMOUNTIE_AUTH_PASSWORD`       | Password for basic auth — checked after `--password`, before the config file and the prompt. |
 | `GMOUNTIE_AUTH_PASSWORD_FILE`  | Path to a 0600 password file — fallback when `auth.password_file` is not set in config.     |
 | `GMOUNTIE_CREDENTIALS`         | Base64-encoded single-blob mount credential (cert/key/CA/endpoint) — fallback when `--credentials` is not given. Used by `mount` and `ls`. |
 | `GMOUNTIE_PPROF_ADDR`          | If set (e.g. `127.0.0.1:6060`), the client serves `/debug/pprof/` on that address.         |

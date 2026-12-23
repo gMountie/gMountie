@@ -39,7 +39,7 @@ func newVersionCmd() *cobra.Command {
 			}
 			reply, err := grpc.ServerVersion(cfg)
 			if err != nil {
-				return remediate(err, addr, "")
+				return remediate(err, addr, "", loginName(cfg))
 			}
 			_, _ = io.WriteString(out, "Client:\n")
 			printBuildInfo(out, "  ", pkg.GetBuildInfo())

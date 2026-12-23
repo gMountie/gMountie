@@ -57,7 +57,7 @@ func runLs(cmd *cobra.Command, args []string, f *authFlags, tf *rpcTimeoutFlags,
 	// The mTLS cert / basic-auth creds authenticate the per-RPC List call.
 	names, err := grpc.ListVolumes(cfg)
 	if err != nil {
-		return remediate(err, addr, "")
+		return remediate(err, addr, "", loginName(cfg))
 	}
 	renderVolumes(cmd.OutOrStdout(), names)
 	return nil

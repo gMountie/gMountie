@@ -3,6 +3,7 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"go.gmountie.dev/gmountie/pkg/common/passhash"
 
@@ -31,6 +32,9 @@ func runGenpass(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// minGoodPassword is the length below which a new password gets a warning.
+const minGoodPassword = 12
+
 // readNewPasswordHash asks for a new password twice and returns its hash.
 func readNewPasswordHash(cmd *cobra.Command) (string, error) {
 	read := makePasswordReader(cmd.InOrStdin(), cmd.ErrOrStderr())
@@ -47,6 +51,10 @@ func readNewPasswordHash(cmd *cobra.Command) (string, error) {
 	}
 	if pw1 != pw2 {
 		return "", errors.New("passwords do not match")
+	}
+	if utf8.RuneCountInString(pw1) < minGoodPassword {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: this password is short. The server slows down guessing but does not "+
+			"block it: use %d characters or more if others can reach the port\n", minGoodPassword)
 	}
 	phc, err := passhash.Hash(pw1)
 	if err != nil {

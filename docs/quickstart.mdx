@@ -57,6 +57,7 @@ auth:
 volumes:
   - name: shared
     path: /srv/shared
+    mapping: {mode: squash, uid: 1000, gid: 1000}   # who owns the files; only matters when the server runs as root
 ```
 
 Then start it:

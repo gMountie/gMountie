@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"go.gmountie.dev/gmountie/pkg"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -12,10 +14,16 @@ import (
 // remediate turns a client-side error into one actionable line: what failed,
 // the likely fix, and the root cause — without the nested gRPC wrapping
 // ("rpc error: code = … desc = connection error: desc = \"transport: …\"").
-// addr is the server endpoint, volume the target volume (may be "").
-func remediate(err error, addr, volume string) error {
+// addr is the server endpoint, volume the target volume (may be ""), user the
+// name the command logged in with (may be ""), so that suggested commands work
+// when copied.
+func remediate(err error, addr, volume, user string) error {
 	if err == nil {
 		return nil
+	}
+	login := addr
+	if user != "" {
+		login = user + "@" + addr
 	}
 	cause := rootCause(err)
 	if isTLSFailure(cause) {
@@ -23,16 +31,22 @@ func remediate(err error, addr, volume string) error {
 	}
 	switch status.Code(err) {
 	case codes.Unauthenticated:
+		// Every request to log in carries a name, so a server that finds none
+		// expects it in another place: it is from another release.
+		if strings.Contains(cause, "user or password is not provided") {
+			return fmt.Errorf("%s did not understand the login — it probably runs another version than this client (%s). "+
+				"Run `gmountie version` on both machines and install the same release", addr, pkg.GetBuildInfo().Version)
+		}
 		return fmt.Errorf("login refused by %s — check the username and password: %s", addr, cause)
 	case codes.PermissionDenied:
 		if volume == "" {
 			return fmt.Errorf("access denied by %s: %s", addr, cause)
 		}
 		return fmt.Errorf("no access to volume %q on %s — check its name (`gmountie ls %s` lists yours), "+
-			"or ask the server's admin to add it to your user: %s", volume, addr, addr, cause)
+			"or ask the server's admin to add it to your user: %s", volume, addr, login, cause)
 	case codes.NotFound:
 		return fmt.Errorf("volume %q not found on %s — run `gmountie ls %s` to list the available volumes: %s",
-			volume, addr, addr, cause)
+			volume, addr, login, cause)
 	}
 	if isUnreachable(err) {
 		return fmt.Errorf("server unreachable at %s — check the address/port, the firewall, and that "+

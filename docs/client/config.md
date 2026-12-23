@@ -449,7 +449,7 @@ The `auth` section configures client authentication:
 
 Authentication is required. With `type: basic` the client must supply at least `username`; the password can be omitted from the config file and supplied at runtime. With `type: mtls` no username/password is needed — the verified client certificate (`server.tls.cert_file`/`key_file` or the `*_pem` variants) is the identity.
 
-**Password resolution order** (first non-empty wins): `--password` flag → `auth.password_command` → `auth.password_file` / `$GMOUNTIE_AUTH_PASSWORD_FILE` → `auth.password` (inline) → `$GMOUNTIE_AUTH_PASSWORD` → interactive no-echo prompt.
+**Password resolution order** (first non-empty wins): `--password` flag → `$GMOUNTIE_AUTH_PASSWORD` → `auth.password_command` → `auth.password_file` / `$GMOUNTIE_AUTH_PASSWORD_FILE` → `auth.password` (inline) → interactive no-echo prompt.
 
 ### Basic Authentication
 

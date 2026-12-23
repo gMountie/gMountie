@@ -28,6 +28,8 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 | **Databases** | Not a good place for a busy database. SQLite works with `PRAGMA journal_mode=DELETE`; its WAL mode does not. |
 | **A disk or bind mount inside a volume** | Listed, but nobody can open it: a volume is one file system. Share it as a volume of its own. The server names it in a warning at start. |
 | **Shared writable `mmap`** | Can crash a program when the server is unreachable. [`fuse.direct_io`](./client/config.md#fuse-options) makes it fail cleanly instead. |
+| **Pipes, sockets and device files** | Cannot be created on a mount. |
+| **A file replaced by another client while you open it** | The open can fail with `Stale file handle`. Open it again. |
 | **Two clients writing one file** | Without locks the last write wins. |
 | **Offline use** | None. The cache speeds up reads, but the server must be reachable. |
 | **Many tiny files** | Each new file needs a few round trips, so creating thousands over a slow link takes time. `rsync` onto a mount needs about four times as many as `cp`; for a first copy use `cp` or `tar`. |
@@ -57,7 +59,7 @@ Found a hole? [Report it privately](https://github.com/gMountie/gMountie/securit
 
 **What happens when the connection drops?** Programs wait, for about a minute by default, and continue when the server is back, with their files still open. After that they get an error. `gmountie status` shows why a mount is waiting.
 
-**I lost the admin password.** On the server, run `gmountie user passwd admin` and then `gmountie reload`.
+**I lost or forgot the admin password.** On the server, run `gmountie user passwd admin` and then `gmountie reload`.
 
 **Where is the cache, and can I delete it?** `~/.cache/gmountie`. Yes, while nothing is mounted. If you use the experimental write cache, make sure `gmountie wal status` shows nothing pending first.
 

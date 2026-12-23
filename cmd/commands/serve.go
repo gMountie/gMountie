@@ -216,11 +216,8 @@ type firstRunInfo struct {
 // its first connect (compare it with the client's log line), and a ready
 // mount command.
 func printFirstRunBanner(w io.Writer, configFile string, port uint, fr *firstRunInfo, fingerprint string) {
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "<this-host>"
-	}
-	target := "admin@" + host
+	// Not the host name: other machines often cannot resolve it.
+	target := "admin@<address of this machine>"
 	if port != 9449 {
 		target += fmt.Sprintf(":%d", port)
 	}
@@ -237,7 +234,8 @@ func printFirstRunBanner(w io.Writer, configFile string, port uint, fr *firstRun
 			"  │   %s\n"+
 			"  │\n"+
 			"  │ Mount it from a client:\n"+
-			"  │   gmountie mount %s/shared ~/gmountie\n"+
+			"  │   mkdir -p ~/gmountie\n"+
+			"  │   gmountie mount '%s/shared' ~/gmountie\n"+
 			"  └────────────────────────────────────────────────────\n\n",
 		configFile, fr.dataDir, fr.password, fingerprint, target)
 }

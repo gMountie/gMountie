@@ -335,8 +335,8 @@ principal can touch at all. Full model:
 [Security & transport](security-and-transport.md).
 
 TLS at the transport layer ships as well: the server auto-generates a
-certificate, and the client chooses a verification mode (`verify`,
-`tofu`, or `insecure`). A renewed server cert+key on disk is picked up
+certificate, and the client chooses a verification mode (`auto`,
+the default, `verify`, `tofu`, or `insecure`). A renewed server cert+key on disk is picked up
 live at the next handshake (leaf live-reload) — no restart.
 
 ## 8. Compression

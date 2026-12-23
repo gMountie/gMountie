@@ -27,6 +27,9 @@ var signalMount = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM
 var (
 	unmountWaitTimeout  = 10 * time.Second
 	unmountPollInterval = 50 * time.Millisecond
+	// unmountDrainWait is how long a detached mount's process may take to exit
+	// before we say that files are still open in it.
+	unmountDrainWait = 2 * time.Second
 )
 
 // unmountOutcome is how a signalled mount finished tearing down.
@@ -58,6 +61,12 @@ func waitMountExit(pid int, mountpoint string) unmountOutcome {
 			return outcomeProcessGone
 		}
 		if checkMounted(mountpoint) == mountNo {
+			// Without open files the process is gone in a moment.
+			for end := time.Now().Add(unmountDrainWait); time.Now().Before(end); time.Sleep(unmountPollInterval) {
+				if !processAlive(pid) {
+					return outcomeProcessGone
+				}
+			}
 			return outcomeDetached
 		}
 		if !time.Now().Before(deadline) {
@@ -242,7 +251,7 @@ func unmountTarget(out io.Writer, path string) error {
 			// files and exits when they close, removing its own record then —
 			// so don't delete it here (a heartbeat from the still-live process
 			// could otherwise race a re-create). End-state is correct: rc=0.
-			_, _ = fmt.Fprintf(out, "Unmounted %s (a background process is releasing open files and will exit when they close)\n", abs)
+			_, _ = fmt.Fprintf(out, "Unmounted %s (process %d is still finishing: programs have files or a shell open in it, or it is waiting for the server)\n", abs, st.PID)
 			return nil
 		default: // outcomeBusy
 			return fmt.Errorf("mount process %d is still attached at %s after %s; the mountpoint may be stuck",

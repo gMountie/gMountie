@@ -89,16 +89,19 @@ Config (`server.tls` on the client):
 server:
   tls:
     ca_file: /etc/gmountie/server-ca.crt  # empty → system roots
-    verify: verify                        # verify | tofu | insecure
+    verify: auto                          # auto | verify | tofu | insecure
     expected_fingerprint: ""              # static pin (SHA256:…)
     server_name: ""                       # empty → derive from endpoint
     cert_file: ""                         # mTLS client cert (§6)
     key_file:  ""
 ```
 
-Three verification modes (`pkg/client/tls.BuildConfig`):
+Four verification modes (`pkg/client/tls.BuildConfig`):
 
-- **`verify`** (default) — strict chain validation against `ca_file` or
+- **`auto`** (default) — a certificate from a trusted CA is accepted as
+  `verify` does; a self-signed one is pinned on first use, as in `tofu`.
+  With a CA configured (`ca_file`) it is the same as `verify`.
+- **`verify`** — strict chain validation against `ca_file` or
   the system trust store. An optional `expected_fingerprint` adds a
   leaf-cert SHA-256 pin on top.
 - **`tofu`** — trust on first use. The client pins the server's leaf-cert

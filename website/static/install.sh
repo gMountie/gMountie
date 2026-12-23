@@ -206,7 +206,8 @@ main() {
     sudo:*)
       target=${dir#sudo:}
       printf 'install: using sudo to write %s/%s\n' "$target" "$BIN_NAME" >&2
-      if ! sudo install -m 0755 "$tmp/$BIN_NAME" "$target/$BIN_NAME"; then
+      # The folder is missing on some systems, such as a new Mac.
+      if ! { sudo mkdir -p "$target" && sudo install -m 0755 "$tmp/$BIN_NAME" "$target/$BIN_NAME"; }; then
         target=$HOME/.local/bin
         printf 'install: sudo did not work; installing to %s instead\n' "$target" >&2
         mkdir -p "$target"

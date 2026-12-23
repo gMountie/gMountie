@@ -87,7 +87,7 @@ func (s *ServeCmdTestSuite) TestServeCmd_ExecuteWithoutConfig() {
 	s.Assert().Contains(s.buf.String(), "Password:")
 	s.Assert().Contains(s.buf.String(), "TLS fingerprint")
 	s.Assert().Regexp(`SHA256:[0-9a-f]|[0-9A-F]{2}:`, s.buf.String())
-	s.Assert().Contains(s.buf.String(), "gmountie mount admin@")
+	s.Assert().Contains(s.buf.String(), "gmountie mount 'admin@")
 	_, err = os.Stat(filepath.Join(s.tempDir, ".local", "state", "gmountie", "server.crt"))
 	s.Require().NoError(err, "the certificate is generated in the state dir")
 

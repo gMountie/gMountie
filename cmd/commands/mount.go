@@ -11,10 +11,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/client/mount"
@@ -244,6 +247,9 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 	switch len(args) {
 	case 2:
 		spec, err := parseMountSpec(args[0])
+		if err != nil && looksLikeAddress(args[1]) {
+			return nil, fmt.Errorf("the address comes first: gmountie mount %s %s", args[1], args[0])
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -257,6 +263,9 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 		mountpoint = args[1]
 	case 1:
 		mountpoint = args[0]
+		if looksLikeAddress(mountpoint) {
+			return nil, fmt.Errorf("say where to mount it, in a folder that exists: gmountie mount %s ~/mnt", mountpoint)
+		}
 	}
 
 	// Decode a single-blob credential (file flag or $GMOUNTIE_CREDENTIALS)
@@ -349,6 +358,45 @@ func buildMountConfig(cmd *cobra.Command, args []string, f *mountFlags) (*mountT
 	}, nil
 }
 
+var hostPortPrefix = regexp.MustCompile(`^[^/]+:\d+/`)
+
+// looksLikeAddress reports whether arg, given as a mountpoint, is a server
+// address: user@host/volume or a pasted URL, and no existing folder.
+func looksLikeAddress(arg string) bool {
+	if !strings.Contains(arg, "@") && !strings.Contains(arg, "://") && !hostPortPrefix.MatchString(arg) {
+		return false
+	}
+	if strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, ".") {
+		return false
+	}
+	_, err := os.Lstat(arg)
+	return err != nil
+}
+
+// loginName is the user name of a basic-auth config, or "".
+func loginName(cfg *config.Config) string {
+	if auth, ok := cfg.Auth.(*config.BasicAuthConfig); ok {
+		return auth.Username
+	}
+	return ""
+}
+
+// cacheLockedError explains a cache that another mount on this machine uses: a
+// second mount of the same volume, or an earlier one that programs still hold.
+func cacheLockedError(addr, volume string) error {
+	const ownCache = "or give this mount a cache of its own: --set cache.path=<folder>"
+	states, _ := listMountStates()
+	for _, st := range states {
+		if st.Server != addr || st.Volume != volume || !processAlive(st.PID) {
+			continue
+		}
+		return fmt.Errorf("%q is already mounted at %s (process %d); use that folder, %s", volume, st.Mountpoint, st.PID, ownCache)
+	}
+	// An unmounted volume has no record, but its process lives on while needed.
+	return fmt.Errorf("another gmountie process still uses the cache of %q, most likely an earlier mount in which "+
+		"programs have files or a shell open; close them and try again, %s", volume, ownCache)
+}
+
 // mountpointStat stats the mountpoint; a var so tests can substitute it.
 var mountpointStat = os.Stat
 
@@ -406,7 +454,7 @@ func runMount(t *mountTarget) error {
 	// and returns its name, which the mounter/state/logs below then use.
 	c, volume, err := grpc.NewClientForVolume(t.cfg, t.volume)
 	if err != nil {
-		return remediate(err, t.addr, t.volume)
+		return remediate(err, t.addr, t.volume, loginName(t.cfg))
 	}
 
 	defer func(c grpc.Client) {
@@ -427,7 +475,10 @@ func runMount(t *mountTarget) error {
 
 	// Mount volume
 	if err := mounter.Mount(volume, t.mountpoint); err != nil {
-		return remediate(err, t.addr, volume)
+		if errors.Is(err, persist.ErrCacheLocked) {
+			return cacheLockedError(t.addr, volume)
+		}
+		return remediate(err, t.addr, volume, loginName(t.cfg))
 	}
 
 	log.Log.Sugar().Infof("Mounted volume %s at %s", volume, t.mountpoint)
@@ -505,6 +556,13 @@ func sessionProblem(err error) string {
 	case codes.Unauthenticated, codes.PermissionDenied:
 		return "login refused"
 	case codes.Unavailable, codes.DeadlineExceeded:
+		// grpc-go reports a failed TLS handshake as Unavailable.
+		switch cause := rootCause(err); {
+		case strings.Contains(cause, "fingerprint changed"):
+			return "server certificate changed, see the log"
+		case isTLSFailure(cause):
+			return "server certificate not accepted, see the log"
+		}
 		return "server unreachable"
 	default:
 		return "reconnecting"

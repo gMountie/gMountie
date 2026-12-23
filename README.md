@@ -47,6 +47,10 @@ Accessing files on a server across the internet usually means a VPN plus NFS/SMB
 > [!WARNING]
 > gMountie is **alpha**. Keep backups of the files you share, and run the same version on client and server: a new version may change both. The server runs on **Linux**, the client on **Linux and macOS**. Traffic is encrypted with TLS and every request needs a login. What it does not do, and does not protect you from: **[Limits & FAQ](docs/limitations.md)**.
 
+**Good for:** reaching your own files on a server from anywhere, without a VPN: media, documents, datasets, project folders.
+
+**Use something else if** you already run a VPN on a fast network (NFS), need your files offline (Syncthing), need Windows, or run a busy database.
+
 ## <a id="how-it-fits"></a>How it fits 🧭
 
 <img src="assets/mascot-thinking.png" alt="" width="92" align="right"/>
@@ -113,6 +117,7 @@ auth:
 volumes:
   - name: shared
     path: /srv/shared        # the folder to expose
+    mapping: {mode: squash, uid: 1000, gid: 1000}   # who owns the files; only matters when the server runs as root
 ```
 
 ```bash
