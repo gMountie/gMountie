@@ -112,19 +112,38 @@ type walHandle struct {
 	writeGen     atomic.Uint64
 	cleanGen     atomic.Uint64
 	lastWriteErr atomic.Int32
+	// tellWriter is a loss found by a drain in the background, also reported by
+	// the next write: a program that never syncs would not learn of it.
+	tellWriter atomic.Int32
 
 	// sendMu serialises every "take bytes out of the coalescer + put them on
-	// the wire" sequence. The coalescer can now be drained by OTHER goroutines
+	// the wire" sequence. The coalescer is also drained by OTHER goroutines
 	// (a Read or SetAttr on the same path drains every open writer — see
 	// BackendClient.drainPathWriters); without this lock such a drain could
 	// race this handle's own big write and reorder overlapping bytes on the
-	// server.
+	// server. Every loss is recorded before sendMu is released, so whoever
+	// waited for it sees the error.
 	sendMu sync.Mutex
+	// reportedUnsent: a flush or fsync told the application that the unsent
+	// batch failed. Guarded by sendMu.
+	reportedUnsent bool
 
+	// bgMu guards the background work below.
+	bgMu sync.Mutex
+	// draining is the drain on behalf of others that is running, if any.
+	draining *writerDrain
 	// idleTimer flushes buffered bytes that nothing else has pushed out, so a
 	// slowly growing file (a log) is visible to others, and safe from a crash
-	// of this client, within idleFlushAfter. Guarded by sendMu.
+	// of this client, within idleFlushAfter.
 	idleTimer *time.Timer
+	released  bool
+}
+
+// writerDrain is one background drain of a handle. st is valid once done is
+// closed: OK, or EIO when the server did not answer and the bytes are kept.
+type writerDrain struct {
+	done chan struct{}
+	st   proto.FsError
 }
 
 // idleFlushAfter is how long acknowledged bytes may sit in a coalescer. A var
@@ -203,63 +222,123 @@ func (wh *walHandle) takeWriteErr() proto.FsError {
 // ── coalescing write path ─────────────────────────────────────────────────────
 
 // write implements the coalescing write logic. Called by BackendClient.Write
-// when it resolves a *walHandle. Mirrors the pre-refactor grpcFileHandle write
-// path exactly:
+// when it resolves a *walHandle:
 //
-//   - marks dirty before buffering (preserves the dirty⇒bytes-in-flight invariant)
-//   - big writes (≥threshold) drain pending bytes first, then send the big write
-//   - small writes append to the coalescer; a full batch is flushed immediately
-//   - failed batch flushes are stickily recorded so the next Flush surfaces them
+//   - big writes (≥threshold) send the pending bytes first, then themselves
+//   - small writes are appended to the coalescer; a full one is sent at once
+//
+// A small write that returns OK is either on the server or still buffered. Bytes
+// the server REFUSES are gone, and the loss is recorded for the next Flush.
+// Bytes the server does not ANSWER for stay buffered and are sent again. While
+// the buffer has room a write does not wait for the network at all.
 func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
-	wh.markDirty()
-	if h := wh.coalescer; h == nil {
-		// Coalescing disabled (threshold 0): straight to the wire.
-		return wh.send(data, off)
+	if st := proto.FsError(wh.tellWriter.Swap(int32(proto.FsError_FS_OK))); st != proto.FsError_FS_OK {
+		return 0, st
 	}
-	// Big write: drain pending first (under sendMu, so a concurrent drain can't
-	// reorder it), then send big directly WITHOUT the lock — the big payload
-	// never touched the coalescer, and holding sendMu across it would
-	// serialize every write on the fd behind one large RPC.
-	if len(data) >= wh.threshold {
-		if st := wh.drainCoalescer(); st != proto.FsError_FS_OK {
-			wh.recordWriteErr(st)
+	// Bytes another handle of this file still holds were written earlier; sent
+	// after these they would undo them, or an append would land before them.
+	if st := wh.b.drainOtherWriters(wh); st != proto.FsError_FS_OK {
+		return 0, st
+	}
+	if wh.coalescer == nil || len(data) >= wh.threshold {
+		wh.markDirty()
+		if st := wh.sendForWrite(); st != proto.FsError_FS_OK {
 			return 0, st
 		}
-		return wh.send(data, off)
+		// WITHOUT sendMu: the big payload never touched the coalescer, and
+		// holding the lock would serialize every write on the fd behind it.
+		n, st, _ := wh.send(context.Background(), data, off, uuid.NewString())
+		return n, st
+	}
+	for {
+		ok, full := wh.coalescer.Append(data, off)
+		if !ok {
+			// Not contiguous, or no room: what is buffered goes first. If that
+			// fails, this write fails without a byte of it left behind.
+			if st := wh.sendForWrite(); st != proto.FsError_FS_OK {
+				return 0, st
+			}
+			continue
+		}
+		// After the append: a flush that saw the new gen but not the bytes
+		// would mark them clean.
+		wh.markDirty()
+		if full {
+			if st := wh.sendForWrite(); st != proto.FsError_FS_OK && !wh.coalescer.Unsent() {
+				return 0, st // refused; if merely unanswered, the bytes are kept
+			}
+		}
+		wh.armIdleFlush()
+		return uint32(len(data)), proto.FsError_FS_OK
+	}
+}
+
+// sendForWrite sends the buffered bytes to make room for a write.
+func (wh *walHandle) sendForWrite() proto.FsError {
+	if wh.coalescer == nil {
+		return proto.FsError_FS_OK
 	}
 	wh.sendMu.Lock()
 	defer wh.sendMu.Unlock()
-	// Small write: append to coalescer; flush batch if returned.
-	if batch := wh.coalescer.Append(data, off); batch != nil {
-		if _, st := wh.send(batch.Data, batch.Offset); st != proto.FsError_FS_OK {
-			// A non-contiguous Append returns the OLD batch and seeds the
-			// coalescer with THIS write. This write is reported failed, so
-			// its bytes must not still reach the server later: discard the
-			// residue (sendMu is held, so it is exactly this write's data;
-			// after a contiguous overflow the coalescer is already empty).
-			wh.coalescer.Drain()
-			wh.recordWriteErr(st)
-			return 0, st
-		}
+	st := wh.sendPending(withSharedOutage(context.Background()), false)
+	if st != proto.FsError_FS_OK && !wh.coalescer.Unsent() {
+		wh.recordWriteErr(st)
 	}
-	wh.armIdleFlush()
-	return uint32(len(data)), proto.FsError_FS_OK
+	return st
 }
 
 // armIdleFlush schedules a flush of the buffered bytes unless one is already
-// scheduled. The caller holds sendMu.
+// scheduled.
 func (wh *walHandle) armIdleFlush() {
-	if wh.idleTimer != nil || !wh.coalescer.HasPending() {
+	wh.bgMu.Lock()
+	defer wh.bgMu.Unlock()
+	if wh.idleTimer != nil || wh.released || !wh.coalescer.HasPending() {
 		return
 	}
 	wh.idleTimer = time.AfterFunc(idleFlushAfter, func() {
-		wh.sendMu.Lock()
+		wh.bgMu.Lock()
 		wh.idleTimer = nil
-		wh.sendMu.Unlock()
-		// Like any drain on behalf of others: a failure is kept for the
-		// application's next flush, fsync or close.
-		wh.b.drainWriters(context.Background(), []*walHandle{wh})
+		wh.bgMu.Unlock()
+		<-wh.startDrain(context.Background()).done
 	})
+}
+
+// startDrain flushes the handle's buffered bytes in the background, on behalf
+// of others, or joins the drain that is already doing so. The bytes belong to
+// this handle and were acked to its application, so a refusal is kept for the
+// application's next write and its next flush, fsync or close; bytes the server
+// did not answer for stay buffered and are tried again after idleFlushAfter.
+func (wh *walHandle) startDrain(ctx context.Context) *writerDrain {
+	wh.bgMu.Lock()
+	defer wh.bgMu.Unlock()
+	if wh.draining != nil {
+		return wh.draining
+	}
+	d := &writerDrain{done: make(chan struct{})}
+	wh.draining = d
+	go func() {
+		// Detached: an interrupted reader must not abort another
+		// application's bytes. The RPC's retry window still bounds it.
+		ctx := withSharedOutage(context.WithoutCancel(ctx))
+		wh.sendMu.Lock()
+		if wh.coalescer.HasPending() {
+			if st := wh.flushLocked(ctx); st != proto.FsError_FS_OK {
+				if wh.coalescer.Unsent() {
+					d.st = proto.FsError_FS_EIO
+				} else {
+					wh.recordWriteErr(st)
+					wh.tellWriter.Store(int32(st))
+				}
+			}
+		}
+		wh.sendMu.Unlock()
+		wh.bgMu.Lock()
+		wh.draining = nil
+		wh.bgMu.Unlock()
+		close(d.done)
+		wh.armIdleFlush()
+	}()
+	return d
 }
 
 // send streams data@off to the server. A write straight to the wire must not
@@ -268,13 +347,25 @@ func (wh *walHandle) armIdleFlush() {
 // had already landed (found by the torture harness: a rewritten file read
 // back, and was stored, with its first MiB zeroed). So when the drain can
 // settle the path (the WAL coordinator), it does so first.
-func (wh *walHandle) send(data []byte, off int64) (uint32, proto.FsError) {
+//
+// unanswered reports a failure that says nothing about the bytes: the server
+// was not reached, or its reply was lost.
+func (wh *walHandle) send(ctx context.Context, data []byte, off int64, requestID string) (n uint32, st proto.FsError, unanswered bool) {
 	if g, ok := wh.drain.(WireGate); ok {
-		if st := g.BeforeWire(context.Background(), wh.leaf.path.Get()); st != proto.FsError_FS_OK {
-			return 0, st
+		if st := g.BeforeWire(withSending(ctx), wh.leaf.path.Get()); st != proto.FsError_FS_OK {
+			return 0, st, true
 		}
 	}
-	return wh.b.streamingWrite(wh.leaf, data, off, uuid.NewString())
+	return wh.b.streamingWrite(ctx, wh.leaf, data, off, requestID)
+}
+
+type sendingKey struct{}
+
+// withSending marks the ops the write cache itself makes to get a handle's
+// bytes out (it stats the file, for one). They must not drain the file's
+// writers: the handle being sent holds its sendMu and would wait for itself.
+func withSending(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sendingKey{}, true)
 }
 
 // WireGate is an optional WriteDrain capability: BeforeWire runs before a
@@ -284,70 +375,117 @@ type WireGate interface {
 	BeforeWire(ctx context.Context, path string) proto.FsError
 }
 
-// drainCoalescer flushes any pending coalesced bytes to the wire via a
-// streaming Write RPC. Returns FS_OK on empty or nil coalescer.
+// sendPending puts every buffered byte on the wire, oldest first: the batch an
+// earlier attempt left unsent, then what has gathered since. On failure the
+// failed batch is still in the coalescer (Unsent) if the server gave no answer,
+// and dropped if it refused. The caller holds sendMu.
+//
+// With fuse the bytes travel as WriteAndFlush, and one is sent even when
+// nothing is buffered.
+func (wh *walHandle) sendPending(ctx context.Context, fuse bool) proto.FsError {
+	flushed := false
+	if wh.coalescer != nil {
+		for resend := wh.coalescer.Unsent(); ; resend = false {
+			p := wh.coalescer.Take(fuse)
+			if p == nil {
+				break
+			}
+			var st proto.FsError
+			var unanswered bool
+			if p.Fused {
+				st, unanswered = wh.sendFused(ctx, p)
+			} else {
+				_, st, unanswered = wh.send(ctx, p.Data, p.Offset, p.RequestID)
+			}
+			if st != proto.FsError_FS_OK && unanswered {
+				return st
+			}
+			wh.coalescer.Settle()
+			wh.reportedUnsent = false
+			if st != proto.FsError_FS_OK {
+				return st
+			}
+			flushed = p.Fused
+			if !resend {
+				break // later writes are not this call's concern
+			}
+		}
+	}
+	if !fuse || flushed {
+		return proto.FsError_FS_OK
+	}
+	st, _ := wh.sendFused(ctx, &CoalescedWrite{RequestID: uuid.NewString()})
+	return st
+}
+
+// sendFused sends p as one WriteAndFlush, through the WriteDrain seam.
+func (wh *walHandle) sendFused(ctx context.Context, p *CoalescedWrite) (st proto.FsError, unanswered bool) {
+	unanswered = true // until the server says otherwise
+	leafFlush := func(ctx context.Context, data []byte, off int64, reqID string) proto.FsError {
+		var st proto.FsError
+		st, unanswered = wh.b.writeAndFlushImpl(ctx, wh.leaf, data, off, reqID)
+		return st
+	}
+	if wh.leaf.path.Detached() {
+		// The handle's file was unlinked or replaced (possibly by an op the
+		// write cache deferred): its name now means nothing or another file,
+		// so nothing may be recorded under it. Write to the handle's own
+		// server fd — the file it actually has open (#279).
+		st = leafFlush(ctx, p.Data, p.Offset, p.RequestID)
+	} else {
+		st = wh.drain.Drain(withSending(ctx), wh.leaf.path, p.Data, p.Offset, p.RequestID, leafFlush)
+	}
+	return st, unanswered
+}
+
+// drainCoalescer sends any buffered bytes via the streaming Write RPC. Returns
+// FS_OK when there are none.
 func (wh *walHandle) drainCoalescer() proto.FsError {
 	if wh.coalescer == nil {
 		return proto.FsError_FS_OK
 	}
 	wh.sendMu.Lock()
 	defer wh.sendMu.Unlock()
-	pending := wh.coalescer.Drain()
-	if pending == nil {
-		return proto.FsError_FS_OK
-	}
-	_, st := wh.send(pending.Data, pending.Offset)
-	return st
+	return wh.sendPending(context.Background(), false)
 }
 
 // ── Flush ─────────────────────────────────────────────────────────────────────
 
-// flush implements the Flush durability boundary for walHandle. Mirrors the
-// pre-refactor BackendClient.Flush body exactly, preserving the one-RTT
-// WriteAndFlush fusion via the WriteDrain seam:
+// flush implements the Flush durability boundary: it reports a loss recorded
+// earlier, skips the RPC when nothing was written since the last Flush/Fsync,
+// and otherwise sends the buffered bytes fused with the flush, in one RTT.
 //
-//  1. Surface sticky write-back error (takeWriteErr); skip RPC if set.
-//  2. Clean-handle fast path: skip RPC if !dirty.
-//  3. Drain the coalescer in memory (pending may be nil).
-//  4. Generate a requestID once (outside any retry) for idempotency.
-//  5. Call wh.drain.Drain → leafFlush (WriteAndFlush RPC) — one RTT.
-//  6. Clear dirty on success.
+// The recorded error is read under sendMu: a flush that waited behind a failing
+// background drain otherwise found an empty buffer and reported success.
 func (wh *walHandle) flush(ctx context.Context) proto.FsError {
+	wh.sendMu.Lock()
+	defer wh.sendMu.Unlock()
 	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
 		return st
 	}
 	if !wh.isDirty() {
 		return proto.FsError_FS_OK
 	}
-	wh.sendMu.Lock()
-	defer wh.sendMu.Unlock()
-	covered := wh.writeGen.Load() // under sendMu: every write ≤ covered is buffered or sent
-	var pendingOff int64
-	var pendingData []byte
-	if wh.coalescer != nil {
-		if pending := wh.coalescer.Drain(); pending != nil {
-			pendingOff = pending.Offset
-			pendingData = pending.Data
-		}
-	}
-	requestID := uuid.NewString()
-	leafFlush := func(ctx context.Context, data []byte, off int64, reqID string) proto.FsError {
-		return wh.b.writeAndFlushImpl(ctx, wh.leaf, data, off, reqID)
-	}
-	var st proto.FsError
-	if wh.leaf.path.Detached() {
-		// The handle's file was unlinked or replaced (possibly by an op the
-		// write cache deferred): its name now means nothing or another file,
-		// so nothing may be recorded under it. Write to the handle's own
-		// server fd — the file it actually has open (#279).
-		st = leafFlush(ctx, pendingData, pendingOff, requestID)
-	} else {
-		st = wh.drain.Drain(ctx, wh.leaf.path, pendingData, pendingOff, requestID, leafFlush)
-	}
+	st := wh.flushLocked(ctx)
+	wh.noteReported(st)
+	return st
+}
+
+func (wh *walHandle) flushLocked(ctx context.Context) proto.FsError {
+	covered := wh.writeGen.Load() // every write ≤ covered is buffered or sent
+	st := wh.sendPending(ctx, true)
 	if st == proto.FsError_FS_OK {
 		wh.markClean(covered)
 	}
 	return st
+}
+
+// noteReported remembers that the application has been told st about the bytes
+// that are still unsent. The caller holds sendMu.
+func (wh *walHandle) noteReported(st proto.FsError) {
+	if st != proto.FsError_FS_OK && wh.coalescer != nil && wh.coalescer.Unsent() {
+		wh.reportedUnsent = true
+	}
 }
 
 // markDirty records a write (or other data change) on the handle.
@@ -375,36 +513,46 @@ func (wh *walHandle) markClean(gen uint64) {
 // It returns the write gen the drain covers: on success the caller issues the
 // Fsync RPC and calls markClean(covered).
 func (wh *walHandle) fsyncPrep() (uint64, proto.FsError) {
-	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
+	wh.sendMu.Lock()
+	defer wh.sendMu.Unlock()
+	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK { // under sendMu: see flush
 		return 0, st
 	}
 	// Sampled BEFORE the drain: a write racing it may still sit in the
 	// coalescer afterwards, and must keep the handle dirty.
 	covered := wh.writeGen.Load()
-	return covered, wh.drainCoalescer()
+	st := wh.sendPending(context.Background(), false)
+	wh.noteReported(st)
+	return covered, st
 }
 
 // ── Release ───────────────────────────────────────────────────────────────────
 
-// release implements the coalescing-state cleanup for Release. Logs the sticky
-// write-back error (if any) and drains the coalescer best-effort. The leaf
-// Release RPC is issued by BackendClient.Release after this call.
-//
-// Ordering mirrors the pre-refactor BackendClient.Release body:
-//
-//	takeWriteErr → log sticky error → drainCoalescer → log drain error
+// release ends the handle's write state: it logs a loss nobody asked about and
+// sends what is still buffered, best-effort. The leaf Release RPC is issued by
+// BackendClient.Release after this call.
 func (wh *walHandle) release() {
-	wh.sendMu.Lock()
+	wh.bgMu.Lock()
+	wh.released = true
 	if wh.idleTimer != nil {
 		wh.idleTimer.Stop()
 		wh.idleTimer = nil
 	}
-	wh.sendMu.Unlock()
+	wh.bgMu.Unlock()
+	wh.sendMu.Lock()
+	defer wh.sendMu.Unlock()
 	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
 		log.Log.Error("sticky write-back error on Release: acked bytes were lost in an earlier coalesced flush",
 			zap.String("path", wh.leaf.path.Get()), zap.Stringer("status", st))
 	}
-	if st := wh.drainCoalescer(); st != proto.FsError_FS_OK {
+	if wh.reportedUnsent {
+		// The application was told these bytes failed and may have written the
+		// file again since; sending them now could overwrite that.
+		log.Log.Error("dropping bytes the server never answered for; close or fsync reported the error",
+			zap.String("path", wh.leaf.path.Get()))
+		return
+	}
+	if st := wh.sendPending(context.Background(), false); st != proto.FsError_FS_OK {
 		log.Log.Error("error draining coalescer on Release",
 			zap.String("path", wh.leaf.path.Get()), zap.Stringer("status", st))
 	}
@@ -412,11 +560,15 @@ func (wh *walHandle) release() {
 
 // ── CopyFileRange helper ──────────────────────────────────────────────────────
 
-// coalescerDrainFor drains the coalescer for fh. Used by CopyFileRange and
-// Lseek which drain pending bytes before server-side operations that must
-// observe current file state. Every handle is a *walHandle (newFileHandle
+// coalescerDrainFor sends what any handle of fh's file still buffers, before a
+// server-side operation on fh that must observe current file state. Every handle is a *walHandle (newFileHandle
 // always wraps), so a handle without one has nothing buffered.
-func (b *BackendClient) coalescerDrainFor(fh backend.FileHandle) proto.FsError {
+func (b *BackendClient) coalescerDrainFor(ctx context.Context, fh backend.FileHandle) proto.FsError {
+	if h := resolveHandle(fh); h != nil {
+		if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+			return st
+		}
+	}
 	if wh := resolveWalHandle(fh); wh != nil {
 		return wh.drainCoalescer()
 	}
@@ -495,21 +647,38 @@ func (b *BackendClient) rekeyWriters() {
 // which also marks it clean) rather than just drained: its later close-time
 // Flush then skips the RPC, so the drain costs no extra round-trip overall
 // (a plain streaming Write here added one RPC per file to `cp -a`, whose
-// futimens arrives while the file's bytes are still buffered). A failed flush
-// is recorded stickily on its handle (surfaced by that handle's next Flush),
-// exactly like a failed coalesced batch flush.
-func (b *BackendClient) drainPathWriters(ctx context.Context, path string) {
+// futimens arrives while the file's bytes are still buffered). See startDrain
+// for what happens to bytes that fail.
+//
+// A non-OK status means the bytes are still not on the server (or the caller
+// stopped waiting for them), so the caller's own op must fail too: its answer
+// would be missing them.
+func (b *BackendClient) drainPathWriters(ctx context.Context, path string) proto.FsError {
 	b.writersMu.Lock()
 	var handles []*walHandle
 	for wh := range b.writers[path] {
 		handles = append(handles, wh)
 	}
 	b.writersMu.Unlock()
-	b.drainWriters(ctx, handles)
+	return b.drainWriters(ctx, handles)
+}
+
+// drainOtherWriters is drainPathWriters for the other handles of self's file. It
+// waits like the write it precedes: not interruptible.
+func (b *BackendClient) drainOtherWriters(self *walHandle) proto.FsError {
+	b.writersMu.Lock()
+	var handles []*walHandle
+	for wh := range b.writers[self.leaf.path.Get()] {
+		if wh != self {
+			handles = append(handles, wh)
+		}
+	}
+	b.writersMu.Unlock()
+	return b.drainWriters(context.Background(), handles)
 }
 
 // drainDirWriters is drainPathWriters for every file directly inside dir.
-func (b *BackendClient) drainDirWriters(ctx context.Context, dir string) {
+func (b *BackendClient) drainDirWriters(ctx context.Context, dir string) proto.FsError {
 	b.writersMu.Lock()
 	var handles []*walHandle
 	for p, set := range b.writers {
@@ -521,22 +690,48 @@ func (b *BackendClient) drainDirWriters(ctx context.Context, dir string) {
 		}
 	}
 	b.writersMu.Unlock()
-	b.drainWriters(ctx, handles)
+	return b.drainWriters(ctx, handles)
 }
 
-func (b *BackendClient) drainWriters(ctx context.Context, handles []*walHandle) {
-	// The buffered bytes belong to OTHER handles (possibly other processes)
-	// and were already acked to them; flush empties the coalescer before its
-	// RPC, so a cancellation of THIS caller's op (a FUSE interrupt of an
-	// unrelated read/chmod) must not be able to abort it. Detach from the
-	// caller's cancellation; the RPC retry window still bounds it.
-	dctx := context.WithoutCancel(ctx)
+func (b *BackendClient) drainWriters(ctx context.Context, handles []*walHandle) proto.FsError {
+	if ctx.Value(sendingKey{}) != nil {
+		return proto.FsError_FS_OK
+	}
+	start := time.Now()
 	for _, wh := range handles {
-		if !wh.coalescer.HasPending() {
-			continue
+		// Twice: a drain that was already running may have taken its bytes
+		// before the ones this caller must see were written.
+		for range 2 {
+			if !wh.coalescer.HasPending() {
+				break
+			}
+			d := wh.startDrain(ctx)
+			if st := b.waitDrain(ctx, d, start); st != proto.FsError_FS_OK {
+				return st
+			}
 		}
-		if st := wh.flush(dctx); st != proto.FsError_FS_OK {
-			wh.recordWriteErr(st)
+	}
+	return proto.FsError_FS_OK
+}
+
+// waitDrain waits for d as long as an interactive op would (see retryOp): a
+// signal ends the wait after interruptAfter, and so does an outage that has
+// used up the shared retry window. The drain itself carries on.
+func (b *BackendClient) waitDrain(ctx context.Context, d *writerDrain, start time.Time) proto.FsError {
+	tick := time.NewTicker(interruptPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-d.done:
+			return d.st
+		case now := <-tick.C:
+			if now.Sub(start) >= interruptAfter && ctx.Err() != nil && callerWantsOut(ctx) {
+				return proto.FsError_FS_EINTR
+			}
+			if oc, ok := b.client.(interface{ outage() *outage }); ok &&
+				oc.outage().over(now, start, b.client.RetryWindow()) {
+				return proto.FsError_FS_EIO
+			}
 		}
 	}
 }

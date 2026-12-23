@@ -512,7 +512,8 @@ read is preferable to a stale-data bug.
 | `Rename(old, new)` | Attr + data for both subtrees; parent listings edited (dirent moved, an overwritten target replaced); adds negative attr for `old`; drops any negative attr for `new` |
 | `SetXAttr(path, attr, ...)` / `RemoveXAttr(path, attr)` | XAttr names + attr for `path`, on success only. An xattr write changes the inode's ctime, so the cached attr version is stale too |
 | `Release(fh)` / `Flush(fh)` / `Fsync(fh)` | Nothing (no observable state change beyond what `Write` already invalidated) |
-| `SetLk` / `SetLkw` / `GetLk` | Nothing (lock state is not cached) |
+| `SetLk` / `SetLkw`, lock taken | Attr for `fh.path`, and the kernel's cached pages: the next read asks for the current version, so it sees what the previous holder wrote even if the push event is still on its way |
+| `SetLk` / `SetLkw` unlocking, `GetLk` | Nothing (lock state is not cached) |
 
 A listing edit that is refused (§2.2 race rules), or that lacks the dirent's
 ino/mode, drops the listing instead — the pre-dir-completeness behaviour.

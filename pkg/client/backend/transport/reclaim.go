@@ -32,7 +32,7 @@ import (
 // return. reopenMu serializes concurrent callers so the fd is reopened once;
 // each re-checks the predicate under the lock. On success a fresh fdState with
 // the new fd, session id, and epoch is atomically swapped in via h.state.
-func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
+func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 	cur := h.state.Load()
 	// IMPORTANT: read SessionID() BEFORE BootEpoch(). The handshake sets the
 	// new epoch before the new session id under its mutex, so observing a
@@ -40,7 +40,7 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
 	// visible. Reading in this order makes the restart/reap classification
 	// race-free.
 	if cur.sessionID == h.client.SessionID() {
-		return proto.FsError_FS_OK // fresh: same session, nothing to do
+		return nil // fresh: same session, nothing to do
 	}
 	// Session changed (Resume failed → Create). Restart or same-process reap?
 	if h.client.BootEpoch() == cur.epoch {
@@ -50,13 +50,13 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
 		// with ESTALE ("stale file handle") — the honest errno for a dead fd,
 		// and never ENOENT (the file exists; it's our handle that's gone).
 		// This preserves the "fail cleanly past grace" contract.
-		return proto.FsError_FS_ESTALE
+		return errFromStatus(proto.FsError_FS_ESTALE)
 	}
 	// The file was unlinked or replaced (renamed onto) while open: its path
 	// names nothing, or a different file — reopening it would silently swap
 	// another file into this fd.
 	if h.path.Detached() {
-		return proto.FsError_FS_ESTALE
+		return errFromStatus(proto.FsError_FS_ESTALE)
 	}
 	// Boot epoch changed → the server process restarted. While it was down no
 	// client could write, so reopening by path is as safe as the original open.
@@ -66,10 +66,10 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
 	live := h.client.SessionID()
 	liveEpoch := h.client.BootEpoch()
 	if cur.sessionID == live {
-		return proto.FsError_FS_OK // a racing caller already reclaimed
+		return nil // a racing caller already reclaimed
 	}
 	if liveEpoch == cur.epoch {
-		return proto.FsError_FS_ESTALE // became a reap under the lock; fail clean
+		return errFromStatus(proto.FsError_FS_ESTALE) // became a reap under the lock; fail clean
 	}
 	reply, err := h.client.File().Open(ctx, &proto.OpenRequest{
 		Volume:    h.volume,
@@ -80,16 +80,19 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError {
 		RequestId: uuid.NewString(),
 	}, grpc.WaitForReady(true))
 	if err != nil {
-		return statusFromRPCError(err)
+		if isUnanswered(err) {
+			return err // the server went away again: the op may retry
+		}
+		return errFromStatus(statusFromRPCError(err))
 	}
 	if reply.Status != proto.FsError_FS_OK {
-		return reply.Status
+		return errFromStatus(reply.Status)
 	}
 	log.Log.Info("reclaimed file handle after server restart",
 		zap.String("path", h.path.Get()),
 		zap.Uint64("old_fd", cur.fd), zap.Uint64("new_fd", reply.Fd))
 	h.state.Store(&fdState{fd: reply.Fd, sessionID: live, epoch: liveEpoch})
-	return proto.FsError_FS_OK
+	return nil
 }
 
 // reclaimError wraps a proto.FsError from a failed reclaim as a non-retryable

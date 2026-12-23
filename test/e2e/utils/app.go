@@ -439,6 +439,14 @@ func WithReadahead(chunkBytes, threshold, window int) TestOptions {
 	}
 }
 
+// WithRetryWindow bounds how long one operation is retried while the server is
+// unreachable.
+func WithRetryWindow(d time.Duration) TestOptions {
+	return func(c *AppTestingContext) {
+		c.clientOptions = append(c.clientOptions, grpcClient.WithRetryWindow(d))
+	}
+}
+
 // WithConnections sets the number of gRPC connections in the client pool.
 // The default harness client has a single connection; pass n>1 to exercise
 // the connection pool (e.g. n=4 to match the production default).

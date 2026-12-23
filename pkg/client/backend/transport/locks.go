@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/common/fsconv"
@@ -10,6 +11,8 @@ import (
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // GetLk queries the lock state for a region of the file. classFdOp: a lock-state
@@ -23,8 +26,8 @@ func (b *BackendClient) GetLk(ctx context.Context, fh backend.FileHandle, owner 
 	}
 	res, err := retryOp(h.client, ctx, "GetLk", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.GetLkReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.GetLk(ctx, &proto.GetLkRequest{
@@ -55,10 +58,15 @@ func (b *BackendClient) SetLk(ctx context.Context, fh backend.FileHandle, owner 
 	if h == nil {
 		return proto.FsError_FS_EBADF
 	}
+	// The lock is given up or changed: what was written under it must be on the
+	// server before the next holder reads the file.
+	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+		return st
+	}
 	res, err := retryOp(h.client, ctx, "SetLk", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.SetLkReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.SetLk(ctx, &proto.SetLkRequest{
@@ -78,23 +86,59 @@ func (b *BackendClient) SetLk(ctx context.Context, fh backend.FileHandle, owner 
 }
 
 // SetLkw attempts a blocking lock acquisition (fcntl(F_SETLKW)). Not routed
-// through retryOp: the blocking wait must stay cancellable (see the inline note
-// below) rather than be detached and retried.
+// through retryOp: the wait has no time limit, as another process may hold the
+// lock for hours, and a signal must end it at once. The RPC does have one, so
+// it is repeated; the server drops an abandoned wait, and asking again for a
+// lock this owner already got is harmless. A server that stops answering fails
+// the wait after the retry window.
 func (b *BackendClient) SetLkw(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
 	h := resolveHandle(fh)
 	if h == nil {
 		return proto.FsError_FS_EBADF
 	}
-	// SetLkw is a BLOCKING lock acquisition (F_SETLKW): keep it cancellable so
-	// a signal can interrupt a stuck wait, rather than detaching it from the
-	// caller's cancellation the way retryOp does for every other op.
-	ctx2, cancel := context.WithTimeout(ctx, h.ioTimeout)
+	// See SetLk. An unlock arrives here too (F_SETLKW with F_UNLCK).
+	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+		return st
+	}
+	var failingSince time.Time
+	for {
+		res, err := b.setLkwOnce(ctx, h, owner, lk, flags)
+		if err == nil {
+			return res.Status
+		}
+		switch {
+		case ctx.Err() != nil:
+			return proto.FsError_FS_EINTR
+		case h.client.Lifetime().Err() != nil || !isRetryableGrpcError(err):
+			log.Log.Error("error in call: SetLkw", zap.String("path", h.path.Get()), zap.Error(err))
+			return fdOpStatus(err)
+		case status.Code(err) == codes.DeadlineExceeded:
+			failingSince = time.Time{} // still waiting for the lock
+			continue
+		case failingSince.IsZero():
+			failingSince = time.Now()
+		}
+		if time.Since(failingSince) >= h.client.RetryWindow() {
+			log.Log.Error("error in call: SetLkw", zap.String("path", h.path.Get()), zap.Error(err))
+			return fdOpStatus(err)
+		}
+		select {
+		case <-time.After(retryInitialDelay):
+		case <-ctx.Done():
+		case <-h.client.Lifetime().Done():
+		}
+	}
+}
+
+func (b *BackendClient) setLkwOnce(ctx context.Context, h *grpcFileHandle, owner uint64, lk *backend.FileLock, flags uint32) (*proto.SetLkwReply, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.ioTimeout)
 	defer cancel()
-	if reclaimSt := h.reclaimIfStale(ctx2); reclaimSt != proto.FsError_FS_OK {
-		return reclaimSt
+	defer context.AfterFunc(h.client.Lifetime(), cancel)()
+	if err := h.reclaimIfStale(ctx); err != nil {
+		return nil, err
 	}
 	snap := h.state.Load()
-	res, err := h.fileClient.SetLkw(ctx2, &proto.SetLkwRequest{
+	return h.fileClient.SetLkw(ctx, &proto.SetLkwRequest{
 		Volume:    h.volume,
 		Fd:        snap.fd,
 		Owner:     owner,
@@ -102,9 +146,4 @@ func (b *BackendClient) SetLkw(ctx context.Context, fh backend.FileHandle, owner
 		Lk:        &proto.FileLock{Start: lk.Start, End: lk.End, Typ: fsconv.LockTypeToProto(lk.Typ), Pid: lk.Pid},
 		SessionId: snap.sessionID,
 	})
-	if err != nil {
-		log.Log.Error("error in call: SetLkw", zap.String("path", h.path.Get()), zap.Error(err))
-		return fdOpStatus(err)
-	}
-	return res.Status
 }

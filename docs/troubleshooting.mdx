@@ -196,7 +196,7 @@ rpc:
 ```
 
 :::warning[Durability after coalescing]
-Coalesced writes return optimistically. If your application needs a write **observed by another reader** before continuing, it must `Flush` or close the fd. A buffered write that fails surfaces as `EIO` on the next `Flush` / `Fsync`.
+Coalesced writes return optimistically. Programs on the same mount always see them; for a program on **another client** to see a write at once, call `fsync`, close the file, or write under a lock and release it. A buffered write that the server refuses is reported by the next write, `fsync` or close.
 :::
 
 ## When the above doesn't help

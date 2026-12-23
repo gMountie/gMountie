@@ -10,99 +10,70 @@ type CoalesceTestSuite struct {
 	suite.Suite
 }
 
-// TestAppend_ContiguousSmallWritesAccumulate verifies the happy path: three
-// small contiguous writes accumulate into a single buffer, none of them
-// triggering a flush, and Drain returns the concatenation.
-func (s *CoalesceTestSuite) TestAppend_ContiguousSmallWritesAccumulate() {
+func (s *CoalesceTestSuite) append(c *WriteCoalescer, data string, off int64, ok, full bool) {
+	s.T().Helper()
+	gotOK, gotFull := c.Append([]byte(data), off)
+	s.Equal(ok, gotOK, "ok")
+	s.Equal(full, gotFull, "full")
+}
+
+func (s *CoalesceTestSuite) TestContiguousWritesBecomeOneBatch() {
 	c := NewWriteCoalescer(1 << 20)
-
-	s.Require().Nil(c.Append([]byte("aaa"), 0))
-	s.Require().Nil(c.Append([]byte("bbb"), 3))
-	s.Require().Nil(c.Append([]byte("ccc"), 6))
-
-	out := c.Drain()
-	s.Require().NotNil(out)
-	s.Assert().Equal(int64(0), out.Offset)
-	s.Assert().Equal([]byte("aaabbbccc"), out.Data)
+	s.append(c, "aaa", 10, true, false)
+	s.append(c, "bbb", 13, true, false)
+	p := c.Take(true)
+	s.Require().NotNil(p)
+	s.Equal(int64(10), p.Offset)
+	s.Equal("aaabbb", string(p.Data))
+	s.True(p.Fused)
+	s.NotEmpty(p.RequestID)
 }
 
-// TestAppend_DiscontiguousWriteForcesFlush verifies that an append at a
-// non-contiguous offset returns the pending batch and starts a fresh buffer
-// at the new offset.
-func (s *CoalesceTestSuite) TestAppend_DiscontiguousWriteForcesFlush() {
+func (s *CoalesceTestSuite) TestDiscontiguousWriteIsNotBuffered() {
 	c := NewWriteCoalescer(1 << 20)
-
-	s.Require().Nil(c.Append([]byte("aaa"), 0))
-
-	// Discontiguous: gap before the new data.
-	flushed := c.Append([]byte("zzz"), 100)
-	s.Require().NotNil(flushed)
-	s.Assert().Equal(int64(0), flushed.Offset)
-	s.Assert().Equal([]byte("aaa"), flushed.Data)
-
-	// The discontiguous write should be sitting in the buffer now.
-	next := c.Drain()
-	s.Require().NotNil(next)
-	s.Assert().Equal(int64(100), next.Offset)
-	s.Assert().Equal([]byte("zzz"), next.Data)
+	s.append(c, "aaa", 0, true, false)
+	s.append(c, "zzz", 100, false, false)
+	s.Equal("aaa", string(c.Take(false).Data))
 }
 
-// TestAppend_ReachingThresholdForcesFlush verifies that an append that lands
-// the buffer at exactly the threshold returns the full batch.
-func (s *CoalesceTestSuite) TestAppend_ReachingThresholdForcesFlush() {
-	c := NewWriteCoalescer(8)
-
-	flushed := c.Append([]byte("12345678"), 0)
-	s.Require().NotNil(flushed)
-	s.Assert().Equal(int64(0), flushed.Offset)
-	s.Assert().Equal([]byte("12345678"), flushed.Data)
-
-	// Drain should now be a no-op.
-	s.Assert().Nil(c.Drain())
-}
-
-// TestAppend_ExceedingThresholdInOneCallReturnsFullBatch verifies the caller
-// can hand in more data than the threshold in a single call and receive the
-// full batch back — we never truncate.
-func (s *CoalesceTestSuite) TestAppend_ExceedingThresholdInOneCallReturnsFullBatch() {
+func (s *CoalesceTestSuite) TestFullBufferTakesNoMore() {
 	c := NewWriteCoalescer(4)
-
-	payload := []byte("0123456789")
-	flushed := c.Append(payload, 7)
-	s.Require().NotNil(flushed)
-	s.Assert().Equal(int64(7), flushed.Offset)
-	s.Assert().Equal(payload, flushed.Data)
-
-	s.Assert().Nil(c.Drain())
+	s.append(c, "0123456789", 7, true, true)
+	s.append(c, "x", 17, false, true)
+	s.Equal("0123456789", string(c.Take(false).Data), "never truncated")
 }
 
-// TestDrain_EmptyReturnsNil verifies Drain on a pristine coalescer is a no-op.
-func (s *CoalesceTestSuite) TestDrain_EmptyReturnsNil() {
+// TestUnsettledBatchStays: until its fate is known a batch counts as pending
+// and is handed out again unchanged, before anything written since.
+func (s *CoalesceTestSuite) TestUnsettledBatchStays() {
 	c := NewWriteCoalescer(1 << 20)
-	s.Assert().Nil(c.Drain())
+	s.append(c, "first", 0, true, false)
+	p := c.Take(true)
+	s.True(c.HasPending())
+	s.True(c.Unsent())
+	s.append(c, "later", 5, true, false)
+	s.Same(p, c.Take(false))
+	s.Equal("first", string(p.Data))
+	s.True(p.Fused, "a resend uses the same RPC")
+	c.Settle()
+	s.False(c.Unsent())
+	q := c.Take(false)
+	s.Equal("later", string(q.Data))
+	s.Equal(int64(5), q.Offset)
+	s.NotEqual(p.RequestID, q.RequestID)
+	c.Settle()
+	s.False(c.HasPending())
+	s.Nil(c.Take(false))
 }
 
-// TestDrain_DataIsCopiedNotAliased verifies the slice returned from Drain is
-// not aliased with the internal buffer — the caller is free to mutate it
-// without corrupting future Append output.
-func (s *CoalesceTestSuite) TestDrain_DataIsCopiedNotAliased() {
+// TestBatchIsNotAliased: bytes appended later must not change a batch that is
+// on the wire.
+func (s *CoalesceTestSuite) TestBatchIsNotAliased() {
 	c := NewWriteCoalescer(1 << 20)
-
-	s.Require().Nil(c.Append([]byte("hello"), 0))
-	drained := c.Drain()
-	s.Require().NotNil(drained)
-
-	// Scribble on the returned slice.
-	for i := range drained.Data {
-		drained.Data[i] = 'X'
-	}
-
-	// A fresh append should land at offset 0 with its own data intact.
-	s.Require().Nil(c.Append([]byte("world"), 0))
-	next := c.Drain()
-	s.Require().NotNil(next)
-	s.Assert().Equal([]byte("world"), next.Data,
-		"internal buffer must not be aliased with a previously-drained slice")
+	s.append(c, "hello", 0, true, false)
+	p := c.Take(false)
+	s.append(c, "world", 0, true, false)
+	s.Equal("hello", string(p.Data))
 }
 
 func TestCoalesceSuite(t *testing.T) {

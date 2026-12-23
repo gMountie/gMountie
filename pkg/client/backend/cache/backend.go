@@ -829,9 +829,8 @@ func (b *cachedBackend) ListXAttr(ctx context.Context, p string) ([]string, prot
 	return names, st
 }
 
-// GetLk/SetLk/SetLkw are NOT overridden: they forward to Inner unchanged
-// (forward.go). The cache holds no lock state, and forwarding the wrapped
-// *cachedHandle reaches the leaf because Inner's resolveHandle walks
+// GetLk is NOT overridden: it forwards to Inner unchanged (forward.go). The
+// cache holds no lock state, and forwarding the wrapped *cachedHandle reaches the leaf because Inner's resolveHandle walks
 // FileHandle.Unwrap() (same leaf the old explicit unwrapHandle reached).
 
 // --- Open / Create / file-handle ops ---
@@ -976,7 +975,26 @@ const (
 	fallocInsertRange   = 0x20
 )
 
-// SetLk/SetLkw: see GetLk — forwarded unchanged (forward.go).
+// SetLk/SetLkw forward, and a lock just taken makes the next read ask the server
+// for the file's current version: the previous holder's changes must be seen,
+// even if the push notification about them is still on its way.
+func (b *cachedBackend) SetLk(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
+	st := b.Inner.SetLk(ctx, fh, owner, lk, flags)
+	b.revalidateLocked(fh, lk, st)
+	return st
+}
+
+func (b *cachedBackend) SetLkw(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
+	st := b.Inner.SetLkw(ctx, fh, owner, lk, flags)
+	b.revalidateLocked(fh, lk, st)
+	return st
+}
+
+func (b *cachedBackend) revalidateLocked(fh backend.FileHandle, lk *backend.FileLock, st proto.FsError) {
+	if ch, ok := fh.(*cachedHandle); ok && st == proto.FsError_FS_OK && lk.Typ != syscall.F_UNLCK && !ch.path.Detached() {
+		b.attr.invalidate(ch.path.Get())
+	}
+}
 
 // CopyFileRange passes through, then invalidates the DESTINATION like a
 // Write of the copied range: the data cache for [offOut, offOut+n) and

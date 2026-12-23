@@ -109,7 +109,9 @@ func (b *BackendClient) Read(ctx context.Context, fh backend.FileHandle, off int
 	}
 	// Read-your-writes across fds: buffered small writes on this path were
 	// already acked to the kernel, so they must reach the server first.
-	b.drainPathWriters(ctx, h.path.Get())
+	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+		return 0, st
+	}
 	if h.readahead != nil {
 		n, full := h.readahead.Serve(dest, off)
 		if full {
@@ -166,8 +168,8 @@ func (b *BackendClient) readLive(ctx context.Context, h *grpcFileHandle, off int
 	// Unavailable; the per-attempt deadline still bounds the wait. On a session
 	// change the fd is dead, so retryOp stops retrying.
 	res, err := retryOp(h.client, ctx, "Read", classFdOp, h.ioTimeout, func(ctx context.Context) (readResult, error) {
-		if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-			return readResult{}, errFromStatus(st)
+		if err := h.reclaimIfStale(ctx); err != nil {
+			return readResult{}, err
 		}
 		snap := h.state.Load()
 		dataClient, releaseConn := h.client.DataFileClient()
@@ -247,7 +249,7 @@ func (b *BackendClient) doPrefetch(h *grpcFileHandle, off int64) {
 	chunk := h.readahead.chunkSize
 	ctx, cancel := context.WithTimeout(h.lifeCtx, h.ioTimeout)
 	defer cancel()
-	if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
+	if h.reclaimIfStale(ctx) != nil {
 		return // prefetch errors are swallowed; next synchronous Read will refetch
 	}
 	st := h.state.Load()
@@ -304,19 +306,18 @@ func (b *BackendClient) doPrefetch(h *grpcFileHandle, off int64) {
 // Frame 1 carries the header (volume, fd, session_id, request_id,
 // offset) plus the first writeFrameSizeBytes of data. Subsequent frames
 // carry only the data slice.
-func (b *BackendClient) streamingWrite(h *grpcFileHandle, data []byte, off int64, requestID string) (uint32, proto.FsError) {
+func (b *BackendClient) streamingWrite(ctx context.Context, h *grpcFileHandle, data []byte, off int64, requestID string) (n uint32, st proto.FsError, unanswered bool) {
 	// classFdOp: client-streaming Write. requestID is allocated by the caller
 	// (outside this retry) so every attempt replays the same id and the server's
 	// idempotency LRU short-circuits the duplicate — the load-bearing Phase-1d
-	// guard. This path runs off context.Background() (detached from the FUSE op
-	// ctx), passed to retryOp as the fuseCtx arg; retryOp derives each attempt's
-	// own deadline + lifetime cancellation from it. WaitForReady parks the
+	// guard. ctx is detached from the FUSE op; retryOp derives each attempt's
+	// own deadline + lifetime cancellation from it. unanswered: see walHandle.send. WaitForReady parks the
 	// stream-open on a CONNECTING channel instead of burning retry attempts on
 	// instant Unavailable; the per-attempt deadline still bounds the wait.
-	res, err := retryOp(h.client, context.Background(), "Write", classFdOp, h.ioTimeout,
+	res, err := retryOp(h.client, ctx, "Write", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.WriteReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			dataClient, releaseConn := h.client.DataFileClient()
@@ -357,10 +358,10 @@ func (b *BackendClient) streamingWrite(h *grpcFileHandle, data []byte, off int64
 		})
 	if err != nil || res == nil {
 		log.Log.Error("error in call: Write", zap.String("path", h.path.Get()), zap.Error(err))
-		return 0, fdOpStatus(err)
+		return 0, fdOpStatus(err), isUnanswered(err)
 	}
 	b.applyGrant(res.GetGrant())
-	return res.Written, fullWrite(h, res.Written, len(data), res.Status)
+	return res.Written, fullWrite(h, res.Written, len(data), res.Status), false
 }
 
 // fullWrite turns an OK reply that covers only part of the data into EIO. Most
@@ -398,7 +399,8 @@ func (b *BackendClient) Write(ctx context.Context, fh backend.FileHandle, off in
 	if h == nil {
 		return 0, proto.FsError_FS_EBADF
 	}
-	return b.streamingWrite(h, data, off, uuid.NewString())
+	n, st, _ := b.streamingWrite(context.Background(), h, data, off, uuid.NewString())
+	return n, st
 }
 
 // Release closes the open file. Cancels lifeCtx first so any in-flight
@@ -434,8 +436,8 @@ func (b *BackendClient) Release(ctx context.Context, fh backend.FileHandle) prot
 	// (and its server-side resources) gone already, so retryOp stops.
 	_, err := retryOp(h.client, ctx, "Release", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.ReleaseReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.Release(ctx, &proto.ReleaseRequest{
@@ -487,14 +489,14 @@ func (b *BackendClient) Flush(ctx context.Context, fh backend.FileHandle) proto.
 // one-RTT fusion is preserved through the seam. Idempotent: the requestID is
 // generated once outside any retry by the caller (walHandle.flush) so every
 // retry attempt carries the same id for server-side idempotency dedup.
-func (b *BackendClient) writeAndFlushImpl(ctx context.Context, h *grpcFileHandle, data []byte, offset int64, requestID string) proto.FsError {
+func (b *BackendClient) writeAndFlushImpl(ctx context.Context, h *grpcFileHandle, data []byte, offset int64, requestID string) (st proto.FsError, unanswered bool) {
 	// classFdOp: WriteAndFlush is idempotent (same fd/offset/data replayed) so
 	// transient errors retry within the session; a session change kills the fd
 	// and stops the retry.
 	res, err := retryOp(h.client, ctx, "WriteAndFlush", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.WriteAndFlushReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.WriteAndFlush(ctx, &proto.WriteAndFlushRequest{
@@ -508,9 +510,9 @@ func (b *BackendClient) writeAndFlushImpl(ctx context.Context, h *grpcFileHandle
 		})
 	if err != nil {
 		log.Log.Error("error in call: WriteAndFlush", zap.String("path", h.path.Get()), zap.Error(err))
-		return fdOpStatus(err)
+		return fdOpStatus(err), isUnanswered(err)
 	}
-	return fullWrite(h, res.Written, len(data), res.Status)
+	return fullWrite(h, res.Written, len(data), res.Status), false
 }
 
 // Fsync drains coalesced writes then issues the server-side Fsync RPC.
@@ -520,6 +522,10 @@ func (b *BackendClient) Fsync(ctx context.Context, fh backend.FileHandle, flags 
 	h := resolveHandle(fh)
 	if h == nil {
 		return proto.FsError_FS_EBADF
+	}
+	// fsync covers the file, not just what was written through this fd.
+	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+		return st
 	}
 	// Surface any sticky write-back error from a lost coalesced flush before
 	// draining/syncing — same durability-boundary contract as Flush. When
@@ -535,8 +541,8 @@ func (b *BackendClient) Fsync(ctx context.Context, fh backend.FileHandle, flags 
 	// transient errors retry within the session; a session change kills the fd.
 	res, err := retryOp(h.client, ctx, "Fsync", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.FsyncReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.Fsync(ctx, &proto.FsyncRequest{
@@ -571,13 +577,13 @@ func (b *BackendClient) Allocate(ctx context.Context, fh backend.FileHandle, off
 	// Drain coalesced writes first: a buffered write landing AFTER a punch-hole
 	// / zero-range / collapse would resurrect or shift bytes the caller
 	// already removed (same ordering rule as Fsync and CopyFileRange).
-	if st := b.coalescerDrainFor(fh); st != proto.FsError_FS_OK {
+	if st := b.coalescerDrainFor(ctx, fh); st != proto.FsError_FS_OK {
 		return st
 	}
 	res, err := retryOp(h.client, ctx, "Allocate", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.AllocateReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.Allocate(ctx, &proto.AllocateRequest{
@@ -618,10 +624,10 @@ func (b *BackendClient) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 	if src == nil || dst == nil {
 		return 0, proto.FsError_FS_EBADF
 	}
-	if st := b.coalescerDrainFor(fhIn); st != proto.FsError_FS_OK {
+	if st := b.coalescerDrainFor(ctx, fhIn); st != proto.FsError_FS_OK {
 		return 0, st
 	}
-	if st := b.coalescerDrainFor(fhOut); st != proto.FsError_FS_OK {
+	if st := b.coalescerDrainFor(ctx, fhOut); st != proto.FsError_FS_OK {
 		return 0, st
 	}
 	// requestID is generated once outside the closure so every retry attempt
@@ -631,11 +637,11 @@ func (b *BackendClient) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 	caller := callerFromCtx(ctx)
 	res, err := retryOp(dst.client, ctx, "CopyFileRange", classFdOp, dst.ioTimeout,
 		func(ctx context.Context) (*proto.CopyFileRangeReply, error) {
-			if st := src.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := src.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
-			if st := dst.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := dst.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			stSrc := src.state.Load()
 			stDst := dst.state.Load()
@@ -677,13 +683,13 @@ func (b *BackendClient) FGetAttr(ctx context.Context, fh backend.FileHandle) (*b
 	if h == nil {
 		return nil, proto.FsError_FS_EBADF
 	}
-	if st := b.coalescerDrainFor(fh); st != proto.FsError_FS_OK {
+	if st := b.coalescerDrainFor(ctx, fh); st != proto.FsError_FS_OK {
 		return nil, st // buffered writes first: the size must include them
 	}
 	res, err := retryOp(h.client, ctx, "FGetAttr", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.FGetAttrReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.FGetAttr(ctx, &proto.FGetAttrRequest{
@@ -711,13 +717,13 @@ func (b *BackendClient) FSetAttr(ctx context.Context, fh backend.FileHandle, in 
 	if h == nil {
 		return nil, proto.FsError_FS_EBADF
 	}
-	if st := b.coalescerDrainFor(fh); st != proto.FsError_FS_OK {
+	if st := b.coalescerDrainFor(ctx, fh); st != proto.FsError_FS_OK {
 		return nil, st // an ftruncate must not be overtaken by earlier buffered writes
 	}
 	res, err := retryOp(h.client, ctx, "FSetAttr", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.FSetAttrReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.FSetAttr(ctx, &proto.FSetAttrRequest{
@@ -749,15 +755,15 @@ func (b *BackendClient) Lseek(ctx context.Context, fh backend.FileHandle, offset
 	if h == nil {
 		return 0, proto.FsError_FS_EBADF
 	}
-	if st := b.coalescerDrainFor(fh); st != proto.FsError_FS_OK {
+	if st := b.coalescerDrainFor(ctx, fh); st != proto.FsError_FS_OK {
 		return 0, st
 	}
 	// classFdOp: Lseek is a pure hole-geometry probe (idempotent), so transient
 	// errors retry within the session; a session change kills the fd.
 	res, err := retryOp(h.client, ctx, "Lseek", classFdOp, h.ioTimeout,
 		func(ctx context.Context) (*proto.LseekReply, error) {
-			if st := h.reclaimIfStale(ctx); st != proto.FsError_FS_OK {
-				return nil, errFromStatus(st)
+			if err := h.reclaimIfStale(ctx); err != nil {
+				return nil, err
 			}
 			snap := h.state.Load()
 			return h.fileClient.Lseek(ctx, &proto.LseekRequest{

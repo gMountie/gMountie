@@ -120,7 +120,7 @@ func (s *ReclaimStaleSuite) TestReopensWhenStale() {
 	h := s.newStaleHandle(client, fileClient, path, 7, flags, "A")
 	h.reopenCaller = openerCaller // inject the opener's identity
 
-	st := h.reclaimIfStale(context.Background())
+	st := reclaimStatus(h.reclaimIfStale(context.Background()))
 
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(wantFd, h.state.Load().fd, "fd must be updated to the reply fd")
@@ -146,7 +146,7 @@ func (s *ReclaimStaleSuite) TestNoopWhenFresh() {
 	h := s.newStaleHandle(client, fileClient, "/f", 7, uint32(syscall.O_RDONLY), "A")
 	origFd := h.state.Load().fd
 
-	st := h.reclaimIfStale(context.Background())
+	st := reclaimStatus(h.reclaimIfStale(context.Background()))
 
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(origFd, h.state.Load().fd, "fd must be unchanged")
@@ -181,7 +181,7 @@ func (s *ReclaimStaleSuite) TestConcurrentReopenOnce() {
 	for range n {
 		go func() {
 			defer wg.Done()
-			st := h.reclaimIfStale(context.Background())
+			st := reclaimStatus(h.reclaimIfStale(context.Background()))
 			s.Assert().Equal(proto.FsError_FS_OK, st)
 		}()
 	}
@@ -215,7 +215,7 @@ func (s *ReclaimStaleSuite) TestNoReclaimOnReap() {
 	origSession := h.state.Load().sessionID
 	origEpoch := h.state.Load().epoch
 
-	st := h.reclaimIfStale(context.Background())
+	st := reclaimStatus(h.reclaimIfStale(context.Background()))
 
 	s.Require().Equal(proto.FsError_FS_ESTALE, st, "reap must fail cleanly with ESTALE, not reopen")
 	s.Assert().Equal(origFd, h.state.Load().fd, "fd must be unchanged on a reap")
@@ -251,7 +251,7 @@ func (s *ReclaimStaleSuite) TestReclaimOnRestart() {
 
 	h := s.newStaleHandle(client, fileClient, "/data/file.txt", 7, uint32(syscall.O_RDONLY), "A")
 
-	st := h.reclaimIfStale(context.Background())
+	st := reclaimStatus(h.reclaimIfStale(context.Background()))
 
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(wantFd, h.state.Load().fd, "fd must be updated to the reply fd")
@@ -289,7 +289,7 @@ func (s *ReclaimStaleSuite) TestReopensAtRenamedPath() {
 	open.Add(h.path)
 	open.Rename("logs/app.log", "logs/app.log.1")
 
-	s.Require().Equal(proto.FsError_FS_OK, h.reclaimIfStale(context.Background()))
+	s.Require().Equal(proto.FsError_FS_OK, reclaimStatus(h.reclaimIfStale(context.Background())))
 }
 
 // TestUnlinkedHandleIsNotReopened: a file unlinked while open must not be
@@ -301,6 +301,14 @@ func (s *ReclaimStaleSuite) TestUnlinkedHandleIsNotReopened() {
 	open.Add(h.path)
 	open.Unlink("tmp/x")
 
-	s.Equal(proto.FsError_FS_ESTALE, h.reclaimIfStale(context.Background()))
+	s.Equal(proto.FsError_FS_ESTALE, reclaimStatus(h.reclaimIfStale(context.Background())))
 	fileClient.AssertNotCalled(s.T(), "Open", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// reclaimStatus is the status an op reports for a reclaim's result.
+func reclaimStatus(err error) proto.FsError {
+	if err == nil {
+		return proto.FsError_FS_OK
+	}
+	return fdOpStatus(err)
 }

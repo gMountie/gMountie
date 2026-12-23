@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -223,6 +224,7 @@ type racingReaderPersist struct {
 	stalePersist
 	cleaned atomic.Bool // set on the async persist worker, read by readers
 	hook    func()
+	once    sync.Once // the persist worker cleans up again later; the reader does not come back
 }
 
 func (r *racingReaderPersist) GetChunkRef(path string, idx int) (persist.ChunkRef, bool, error) {
@@ -234,7 +236,7 @@ func (r *racingReaderPersist) GetChunkRef(path string, idx int) (persist.ChunkRe
 
 func (r *racingReaderPersist) InvalidatePathChunks(string) error {
 	if r.hook != nil {
-		r.hook()
+		r.once.Do(r.hook)
 	}
 	r.cleaned.Store(true)
 	return nil

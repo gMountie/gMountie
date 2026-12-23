@@ -199,26 +199,23 @@ a ~50 ms link, raise it for longer/fatter pipes.
 ### Write Coalescing
 
 Per-fd, small contiguous writes accumulate in an in-memory buffer up to
-`write_coalesce_bytes`. The buffer flushes on three conditions:
+`write_coalesce_bytes`. The buffer is sent when:
 
-- the buffer reaches the threshold,
-- the next Write lands at a non-contiguous offset (the prior buffer is
-  flushed; the new write seeds a fresh buffer at its offset), or
-- the application calls Flush, Fsync, or closes the fd (Release).
+- it reaches the threshold,
+- the next write is not contiguous with it,
+- the application calls fsync or closes the file,
+- anything else on the same mount uses the file (reads it, writes it through
+  another fd, stats it, locks or unlocks it), or
+- about 2 seconds have passed since its first byte, so a file that grows
+  slowly (a log) is visible to others while it is still open.
 
 Writes equal to or larger than the threshold bypass the buffer entirely:
 the pending buffer (if any) is flushed first, then the big write goes
 through. This preserves on-disk byte order.
 
-A buffer that nothing else flushes is sent about 2 seconds after its first
-byte, so a file that grows slowly (a log) is visible to others while it is
-still open.
-
-Coalescing returns from Write *optimistically* — FUSE's write-then-Flush
-durability model means applications that need a write observed by another
-reader must Flush (or close). A failed buffered write surfaces on the
-next Flush/Fsync as `EIO`; Release swallows the error and logs it
-(symmetric with how Release already handles RPC failures).
+A write therefore returns before its bytes are on the server. Bytes the server
+does not answer for stay in the buffer and are sent again; bytes it refuses (a
+full disk) are gone, and the next write, fsync or close reports the error.
 
 Like readahead, the win shows up most clearly on high-RTT connections;
 localhost is roughly neutral. Workloads that already write in large

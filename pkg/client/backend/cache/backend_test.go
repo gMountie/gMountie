@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"syscall"
 	"testing"
 	"time"
 
@@ -808,28 +809,38 @@ func (s *CachedBackendTestSuite) TestFsyncDoesNotInvalidate() {
 	s.Assert().NotNil(s.b.data.get("/f", 0))
 }
 
-func (s *CachedBackendTestSuite) TestLockOpsPassthroughNoCacheMutations() {
-	s.b.attr.putPositive("/f", &backend.Attr{Ino: 1})
-	s.b.data.put("/f", 0, []byte("DATA"))
+// TestTakingALockRevalidates: only a lock just taken makes the cached attributes
+// stale; the previous holder may have changed the file. Unlocking, asking, and
+// failing to lock tell nothing new.
+func (s *CachedBackendTestSuite) TestTakingALockRevalidates() {
 	h, _ := s.openCachedHandle("/f")
-	lk := &backend.FileLock{}
-	out := &backend.FileLock{}
-	// All three lock ops forward via the embedded PassthroughBackend, which
-	// passes the WRAPPED *cachedHandle straight through (a real inner unwraps via
-	// resolveHandle; the mock does not), so expect h, not the unwrapped handle.
-	s.inner.EXPECT().GetLk(mock.Anything, h, uint64(1), lk, uint32(0), out).
-		Return(proto.FsError_FS_OK).Once()
-	s.inner.EXPECT().SetLk(mock.Anything, h, uint64(1), lk, uint32(0)).
-		Return(proto.FsError_FS_OK).Once()
-	s.inner.EXPECT().SetLkw(mock.Anything, h, uint64(1), lk, uint32(0)).
-		Return(proto.FsError_FS_OK).Once()
-	s.Require().Equal(proto.FsError_FS_OK, s.b.GetLk(context.Background(), h, 1, lk, 0, out))
-	s.Require().Equal(proto.FsError_FS_OK, s.b.SetLk(context.Background(), h, 1, lk, 0))
-	s.Require().Equal(proto.FsError_FS_OK, s.b.SetLkw(context.Background(), h, 1, lk, 0))
-	// Cache untouched.
-	_, hit, _ := s.b.attr.get("/f")
-	s.Assert().True(hit)
-	s.Assert().NotNil(s.b.data.get("/f", 0))
+	ctx := context.Background()
+	set := func(st proto.FsError, typ uint32) {
+		lk := &backend.FileLock{Typ: typ}
+		s.inner.EXPECT().SetLk(mock.Anything, h, uint64(1), lk, uint32(0)).Return(st).Once()
+		s.Require().Equal(st, s.b.SetLk(ctx, h, 1, lk, 0))
+	}
+	setw := func(st proto.FsError, typ uint32) {
+		lk := &backend.FileLock{Typ: typ}
+		s.inner.EXPECT().SetLkw(mock.Anything, h, uint64(1), lk, uint32(0)).Return(st).Once()
+		s.Require().Equal(st, s.b.SetLkw(ctx, h, 1, lk, 0))
+	}
+	cached := func() bool { _, hit, _ := s.b.attr.get("/f"); return hit }
+
+	s.b.attr.putPositive("/f", &backend.Attr{Ino: 1})
+	lk, out := &backend.FileLock{}, &backend.FileLock{}
+	s.inner.EXPECT().GetLk(mock.Anything, h, uint64(1), lk, uint32(0), out).Return(proto.FsError_FS_OK).Once()
+	s.Require().Equal(proto.FsError_FS_OK, s.b.GetLk(ctx, h, 1, lk, 0, out))
+	set(proto.FsError_FS_OK, syscall.F_UNLCK)
+	setw(proto.FsError_FS_OK, syscall.F_UNLCK)
+	set(proto.FsError_FS_EAGAIN, syscall.F_WRLCK)
+	s.True(cached())
+
+	set(proto.FsError_FS_OK, syscall.F_WRLCK)
+	s.False(cached())
+	s.b.attr.putPositive("/f", &backend.Attr{Ino: 1})
+	setw(proto.FsError_FS_OK, syscall.F_RDLCK)
+	s.False(cached())
 }
 
 // --- Failure-path no-invalidation guards ---
