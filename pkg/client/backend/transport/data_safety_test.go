@@ -58,6 +58,8 @@ func (s *WriterDrainSuite) TestCloseCanBeInterrupted() {
 	<-entered
 	close(gate)
 	s.Eventually(func() bool { return !w.coalescer.HasPending() }, 5*time.Second, time.Millisecond)
+	w.sendMu.Lock() // the flush is over
+	defer w.sendMu.Unlock()
 	s.False(w.reportedUnsent)
 }
 
