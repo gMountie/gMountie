@@ -579,7 +579,7 @@ func walSummaryOf(m mount.SingleVolumeMounter, volume string) *walSummary {
 	}
 	return &walSummary{
 		PendingOps: st.PendingOps, PendingBytes: st.PendingBytes, PendingSince: st.PendingSince,
-		FlushFailures: st.FlushFailures, Quarantined: st.Quarantined,
+		FlushFailures: st.FlushFailures, Quarantined: st.Quarantined, Off: st.Off, Dir: st.Dir,
 	}
 }
 

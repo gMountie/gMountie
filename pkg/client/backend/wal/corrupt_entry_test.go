@@ -58,7 +58,8 @@ func (s *CorruptEntrySuite) TestCorruptEntryIsSkippedLoudlyNotFatal() {
 	s.Equal("b", ops[0].Path)
 
 	// Prefix must also skip the corrupt entry (not return it, with a loud ERROR log).
-	pre := l.Prefix(10)
+	pre, err := l.Prefix(10)
+	s.Require().NoError(err)
 	s.Len(pre, 1, "Prefix must skip corrupt entry and return only seq=2")
 	s.Equal("b", pre[0].Path)
 }

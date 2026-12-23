@@ -367,6 +367,20 @@ func (ov *Overlay) Reset(ops []Op) {
 	for _, op := range ops {
 		ov.applyLocked(op)
 	}
+	// A surviving rename of something whose create is flushed finds no node to
+	// move: its target would be missing, or show the file it replaces, until the
+	// rename is flushed too. The node from before the rebuild has every op
+	// applied, so keep that one.
+	for _, op := range ops {
+		if op.Kind != OpRename {
+			continue
+		}
+		for p, o := range prev {
+			if (p == op.NewPath || strings.HasPrefix(p, op.NewPath+"/")) && !o.tomb && !o.baseDelta {
+				ov.nodes[p] = o
+			}
+		}
+	}
 	// Keep a surviving overlay-created node's inode number stable across the
 	// rebuild (numbers are never reused: nextIno only grows).
 	for p, n := range ov.nodes {

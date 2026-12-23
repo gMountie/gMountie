@@ -12,9 +12,12 @@ package wal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -148,7 +151,19 @@ type BboltLog struct {
 	commitBytes int
 	timer       *time.Timer
 	commitErr   error // sticky: a failed commit (ops stay buffered)
+
+	// gone (under statMu) holds removed ops that the disk still has, because a
+	// full disk refuses the delete as well. Reads skip them, and the next
+	// removal tries again. If the process dies first they are sent once more, and
+	// the server's watermark skips them.
+	gone map[uint64]struct{}
 }
+
+// seqGap is added to the sequence at each start. Ops that a full disk kept out of
+// the log may have reached the server all the same, so its watermark can be ahead
+// of the log's; a number given twice would be skipped there as already applied.
+// There are never more such ops than one commit batch holds.
+const seqGap = 1 << 20
 
 // SetGroupCommit enables group commit: appends are committed together when
 // maxOps ops or maxBytes payload bytes are buffered, or delay after the first
@@ -273,6 +288,7 @@ func Open(path string) (*BboltLog, error) {
 		return nil, errors.Wrap(err, "open wal bbolt")
 	}
 	var epoch string
+	reopened := false
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, e := tx.CreateBucketIfNotExists(bucketOps); e != nil {
 			return e
@@ -285,7 +301,7 @@ func Open(path string) (*BboltLog, error) {
 		// A fresh wal.db (new path / wiped cache) gets a fresh epoch so its seq
 		// space never collides with a prior epoch's server-side watermark.
 		if v := mb.Get(keyEpoch); len(v) > 0 {
-			epoch = string(v)
+			epoch, reopened = string(v), true
 			return nil
 		}
 		epoch = uuid.NewString()
@@ -294,7 +310,7 @@ func Open(path string) (*BboltLog, error) {
 		_ = db.Close()
 		return nil, errors.Wrap(err, "create wal buckets")
 	}
-	l := &BboltLog{db: db, epoch: epoch, sizes: map[uint64]int{}}
+	l := &BboltLog{db: db, epoch: epoch, sizes: map[uint64]int{}, gone: map[uint64]struct{}{}}
 	ops, err := l.Replay(0)
 	if err != nil {
 		_ = db.Close()
@@ -309,6 +325,9 @@ func Open(path string) (*BboltLog, error) {
 	// high-water (a full truncate must not restart the seq space).
 	if err := db.View(func(tx *bolt.Tx) error {
 		l.nextSeq = max(l.lastSeq, loadHiSeq(tx.Bucket(bucketMeta))) + 1
+		if reopened {
+			l.nextSeq += seqGap
+		}
 		return nil
 	}); err != nil {
 		_ = db.Close()
@@ -329,15 +348,18 @@ func (l *BboltLog) Append(op Op) (uint64, error) {
 	if grouped {
 		return l.appendBuffered(op)
 	}
+	l.bufMu.Lock()
+	first := l.nextSeq
+	l.bufMu.Unlock()
 	var assigned uint64
 	err := l.db.Update(func(tx *bolt.Tx) error {
 		ob := tx.Bucket(bucketOps)
 		mb := tx.Bucket(bucketMeta)
 
 		// Compute next seq as max(last-ops-key, persisted-hi_seq) + 1.
-		next := uint64(1)
+		next := first
 		if k, _ := ob.Cursor().Last(); k != nil {
-			next = binary.BigEndian.Uint64(k) + 1
+			next = max(next, binary.BigEndian.Uint64(k)+1)
 		}
 		if hi := loadHiSeq(mb); hi+1 > next {
 			next = hi + 1
@@ -379,10 +401,11 @@ func (l *BboltLog) Append(op Op) (uint64, error) {
 // Corrupt entries (unmarshal failures) are skipped with a loud ERROR log;
 // their payload is unrecoverable, and downstream ordered-halt will surface
 // any knock-on failure.
+//
+// Ops that a full disk keeps out of the log are included: the server can take
+// them all the same.
 func (l *BboltLog) Replay(fromSeq uint64) ([]Op, error) {
-	if err := l.Sync(); err != nil {
-		return nil, err
-	}
+	unwritten := l.unwritten()
 	var out []Op
 	err := l.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bucketOps).Cursor()
@@ -415,98 +438,106 @@ func (l *BboltLog) Replay(fromSeq uint64) ([]Op, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "wal Replay")
 	}
-	return out, nil
+	return l.present(append(out, unwritten...), func(seq uint64) bool { return seq > fromSeq }), nil
+}
+
+// unwritten commits the buffered ops and returns the ones that could not be.
+func (l *BboltLog) unwritten() []Op {
+	l.bufMu.Lock()
+	defer l.bufMu.Unlock()
+	if l.commitLocked() == nil {
+		return nil
+	}
+	return slices.Clone(l.buf)
+}
+
+// present returns the ops that wanted accepts and that are not removed.
+func (l *BboltLog) present(ops []Op, wanted func(seq uint64) bool) []Op {
+	l.statMu.Lock()
+	defer l.statMu.Unlock()
+	// An op committed between the two reads is in both.
+	slices.SortStableFunc(ops, func(a, b Op) int { return cmp.Compare(a.Seq, b.Seq) })
+	ops = slices.CompactFunc(ops, func(a, b Op) bool { return a.Seq == b.Seq })
+	return slices.DeleteFunc(ops, func(op Op) bool {
+		_, removed := l.gone[op.Seq]
+		return removed || !wanted(op.Seq)
+	})
 }
 
 // Truncate deletes all ops with seq ≤ throughSeq (the acked prefix).
 // It does NOT reset the high-water seq, so reopening after a full truncate
 // continues the seq above the previous maximum.
+//
+// The ops are gone for this process even if it returns an error: a full disk can
+// refuse the delete (see gone).
 func (l *BboltLog) Truncate(throughSeq uint64) error {
-	if err := l.Sync(); err != nil {
-		return err
-	}
-	var deleted []uint64
-	err := l.db.Update(func(tx *bolt.Tx) error {
-		ob := tx.Bucket(bucketOps)
-		c := ob.Cursor()
-		for k, _ := c.First(); k != nil; k, _ = c.Next() {
-			seq := binary.BigEndian.Uint64(k)
-			if seq > throughSeq {
-				break
-			}
-			if err := c.Delete(); err != nil {
-				return err
-			}
-			deleted = append(deleted, seq)
-		}
-		return nil
-	})
-	if err != nil {
-		return errors.Wrap(err, "wal Truncate")
-	}
-	l.statMu.Lock()
-	for _, seq := range deleted {
-		l.bytes -= int64(l.sizes[seq])
-		delete(l.sizes, seq)
-	}
-	l.statMu.Unlock()
-	return nil
+	return errors.Wrap(l.remove(func(seq uint64) bool { return seq <= throughSeq }), "wal Truncate")
 }
 
-// Delete removes the ops with the given seqs (quarantined out of the log).
+// Delete removes the ops with the given seqs (quarantined out of the log). See
+// Truncate about errors.
 func (l *BboltLog) Delete(seqs []uint64) error {
 	if len(seqs) == 0 {
 		return nil
 	}
-	if err := l.Sync(); err != nil {
-		return err
+	drop := make(map[uint64]struct{}, len(seqs))
+	for _, seq := range seqs {
+		drop[seq] = struct{}{}
+	}
+	return errors.Wrap(l.remove(func(seq uint64) bool { _, ok := drop[seq]; return ok }), "wal Delete")
+}
+
+// remove drops the ops that match, wherever they are: the disk, or the buffer
+// when the disk is full.
+func (l *BboltLog) remove(match func(seq uint64) bool) error {
+	l.bufMu.Lock()
+	defer l.bufMu.Unlock()
+	commitErr := l.commitLocked()
+	l.buf = slices.DeleteFunc(l.buf, func(op Op) bool { return match(op.Seq) })
+	l.bufBytes = 0
+	for _, op := range l.buf {
+		l.bufBytes += len(op.Data)
+	}
+	if len(l.buf) == 0 {
+		l.commitErr = nil
+	}
+
+	l.statMu.Lock()
+	defer l.statMu.Unlock()
+	for seq, n := range l.sizes {
+		if match(seq) {
+			l.bytes -= int64(n)
+			delete(l.sizes, seq)
+			l.gone[seq] = struct{}{}
+		}
 	}
 	err := l.db.Update(func(tx *bolt.Tx) error {
-		ob := tx.Bucket(bucketOps)
-		for _, seq := range seqs {
-			if err := ob.Delete(seqKey(seq)); err != nil {
+		c := tx.Bucket(bucketOps).Cursor()
+		var drop [][]byte
+		for k, _ := c.First(); k != nil; k, _ = c.Next() {
+			seq := binary.BigEndian.Uint64(k)
+			if _, again := l.gone[seq]; again || match(seq) { // match: a corrupt op is in no counter
+				drop = append(drop, k)
+			}
+		}
+		for _, k := range drop {
+			if err := tx.Bucket(bucketOps).Delete(k); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return errors.Wrap(err, "wal Delete")
+		return stderrors.Join(commitErr, err)
 	}
-	l.statMu.Lock()
-	for _, seq := range seqs {
-		if n, ok := l.sizes[seq]; ok {
-			l.bytes -= int64(n)
-			delete(l.sizes, seq)
-		}
-	}
-	l.statMu.Unlock()
+	clear(l.gone)
 	return nil
 }
 
-// Prefix returns all persisted ops with seq ≤ throughSeq, in ascending order.
-// Corrupt entries are skipped with a loud ERROR log; their payload is unrecoverable.
-func (l *BboltLog) Prefix(throughSeq uint64) []Op {
-	_ = l.Sync() // a failure is sticky and surfaces on the next Append/Replay
-	var out []Op
-	_ = l.db.View(func(tx *bolt.Tx) error {
-		c := tx.Bucket(bucketOps).Cursor()
-		for k, v := c.First(); k != nil; k, v = c.Next() {
-			if binary.BigEndian.Uint64(k) > throughSeq {
-				break
-			}
-			var op Op
-			if err := json.Unmarshal(v, &op); err != nil {
-				log.Log.Error("wal: corrupt WAL entry skipped — this op is lost",
-					zap.Uint64("seq", binary.BigEndian.Uint64(k)),
-					zap.Error(err))
-				continue
-			}
-			out = append(out, op)
-		}
-		return nil
-	})
-	return out
+// Prefix returns all ops with seq ≤ throughSeq, in ascending order; see Replay.
+func (l *BboltLog) Prefix(throughSeq uint64) ([]Op, error) {
+	ops, err := l.Replay(0)
+	return slices.DeleteFunc(ops, func(op Op) bool { return op.Seq > throughSeq }), err
 }
 
 // Close closes the underlying bbolt database.

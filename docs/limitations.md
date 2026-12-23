@@ -34,7 +34,7 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 | **Offline use** | None. The cache speeds up reads, but the server must be reachable. |
 | **Many tiny files** | Each new file needs a few round trips, so creating thousands over a slow link takes time. `rsync` onto a mount needs about four times as many as `cp`; for a first copy use `cp` or `tar`. |
 | **Platforms** | Server: Linux. Client: Linux, and macOS with macFUSE. No Windows. |
-| **Experimental** | The write cache (`wal.enabled`) and server delegation. Both are off by default. |
+| **Experimental** | The write cache (`wal.enabled`) and server delegation. Both are off by default. With them on, a finished copy may exist only on the client for a while; see [what is at risk](./client/config.md#write-caching-wal-experimental). |
 
 ## Security
 
@@ -45,7 +45,6 @@ Traffic is encrypted, every request needs a login, and a user sees only the volu
 - **Guessing passwords is slowed down, not blocked.** There is no lockout per user or address. Use a long password (the generated one is), or client certificates.
 - **Floods.** Connections that haven't logged in are limited in number and in what they may send, but somebody with enough bandwidth can still slow the server down. A firewall or a [reverse proxy](./recipes/caddy-reverse-proxy.md) can limit them.
 - **A server you don't trust.** It decides which files, names and programs you see. Only mount servers you trust.
-- **Removed access and open files.** After you remove a user's access to a volume and reload, new requests are refused, but a file that is already open can stay usable until the client disconnects.
 - **Per-user permissions need a server that runs as root.** Otherwise everything happens as the server's own user, and all your users have the same rights inside a volume. In `passthrough` mode the server believes the ids that the client sends. See [Identity & ownership](./concepts/identity.mdx).
 - **Metrics and health** listen on the server machine only. Keep it that way, or add a login.
 
@@ -61,7 +60,7 @@ Found a hole? [Report it privately](https://github.com/gMountie/gMountie/securit
 
 **I lost or forgot the admin password.** On the server, run `gmountie user passwd admin` and then `gmountie reload`.
 
-**Where is the cache, and can I delete it?** `~/.cache/gmountie`. Yes, while nothing is mounted. If you use the experimental write cache, make sure `gmountie wal status` shows nothing pending first.
+**Where is the cache, and can I delete it?** `~/.cache/gmountie`. Yes, while nothing is mounted. If you use the experimental write cache, check first that `gmountie wal status <volume>` lists nothing: those writes are only in this folder.
 
 **Is it faster than sshfs or NFS?** It depends. Reads over a slow link are its strong side, and repeated reads come from the cache. For one large upload sshfs can be faster. Try it with your own files.
 

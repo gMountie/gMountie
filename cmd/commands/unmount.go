@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend/wal"
+
 	"github.com/spf13/cobra"
 )
 
@@ -30,6 +32,9 @@ var (
 	// unmountDrainWait is how long a detached mount's process may take to exit
 	// before we say that files are still open in it.
 	unmountDrainWait = 2 * time.Second
+	// unmountFlushWait is the same for a mount with cached writes to send. The
+	// mount itself gives up after 30 s.
+	unmountFlushWait = 40 * time.Second
 )
 
 // unmountOutcome is how a signalled mount finished tearing down.
@@ -54,7 +59,9 @@ const (
 // (a hung mount) is not treated as detached; only a mount still attached after
 // the timeout is reported busy. Polling the mountpoint (not just the process)
 // is what makes a busy unmount succeed promptly instead of a 10 s false error.
-func waitMountExit(pid int, mountpoint string) unmountOutcome {
+//
+// drain is how long a process whose mount is detached may take to exit.
+func waitMountExit(pid int, mountpoint string, drain time.Duration) unmountOutcome {
 	deadline := time.Now().Add(unmountWaitTimeout)
 	for {
 		if !processAlive(pid) {
@@ -62,7 +69,7 @@ func waitMountExit(pid int, mountpoint string) unmountOutcome {
 		}
 		if checkMounted(mountpoint) == mountNo {
 			// Without open files the process is gone in a moment.
-			for end := time.Now().Add(unmountDrainWait); time.Now().Before(end); time.Sleep(unmountPollInterval) {
+			for end := time.Now().Add(drain); time.Now().Before(end); time.Sleep(unmountPollInterval) {
 				if !processAlive(pid) {
 					return outcomeProcessGone
 				}
@@ -241,11 +248,16 @@ func unmountTarget(out io.Writer, path string) error {
 		if err := signalMount(st.PID); err != nil {
 			return fmt.Errorf("signal mount process %d: %w", st.PID, err)
 		}
-		switch waitMountExit(st.PID, abs) {
+		drain := unmountDrainWait
+		if st.WAL != nil && st.WAL.PendingOps > 0 {
+			_, _ = fmt.Fprintf(out, "Sending %d cached write(s) to the server…\n", st.WAL.PendingOps)
+			drain = unmountFlushWait
+		}
+		switch waitMountExit(st.PID, abs, drain) {
 		case outcomeProcessGone:
 			_ = removeMountState(abs)
 			_, _ = fmt.Fprintf(out, "Unmounted %s\n", abs)
-			return nil
+			return unsentWrites(out, st)
 		case outcomeDetached:
 			// The mountpoint is already detached; the process is draining open
 			// files and exits when they close, removing its own record then —
@@ -291,5 +303,34 @@ func unmountTarget(out io.Writer, path string) error {
 	}
 	_ = removeMountState(abs)
 	_, _ = fmt.Fprintf(out, "Unmounted %s\n", abs)
+	return nil
+}
+
+// unsentWrites checks what the mount that just ended left in its write cache. It
+// returns an error if a write did not reach the server, so that a script does not
+// take the unmount for "everything is saved".
+func unsentWrites(out io.Writer, st mountState) error {
+	if st.WAL == nil || st.WAL.Dir == "" {
+		return nil
+	}
+	name := filepath.Join(filepath.Base(filepath.Dir(st.WAL.Dir)), filepath.Base(st.WAL.Dir))
+	pending, err := wal.ReadPending(filepath.Join(st.WAL.Dir, wal.LogFile))
+	if err != nil {
+		return fmt.Errorf("unmounted, but can't tell whether all writes reached the server: %w", err)
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("unmounted, but %d cached write(s) did not reach the server; they are kept, and the next mount "+
+			"of this volume sends them (`gmountie wal status %s` lists them)", len(pending), name)
+	}
+	refused, err := wal.ReadQuarantine(filepath.Join(st.WAL.Dir, wal.QuarantineFile))
+	if err != nil {
+		return fmt.Errorf("unmounted, but can't read the refused writes: %w", err)
+	}
+	if n := len(refused) - st.WAL.Quarantined; n > 0 {
+		return fmt.Errorf("unmounted, but the server refused %d of the last cached write(s); they are kept, see `gmountie wal status %s`", n, name)
+	}
+	if len(refused) > 0 {
+		_, _ = fmt.Fprintf(out, "Note: %d write(s) that the server refused earlier are still kept, see `gmountie wal status %s`\n", len(refused), name)
+	}
 	return nil
 }

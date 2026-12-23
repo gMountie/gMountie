@@ -10,8 +10,9 @@ import (
 
 // TestWriteToQuarantinedPathReturns (#296): once the server refuses a deferred
 // op and its paths are quarantined, later writes to those paths are applied
-// synchronously — they return (here with the server's error) instead of
-// spinning on the quarantine refusal forever.
+// synchronously — they return instead of spinning on the quarantine refusal
+// forever. The first one also reports the refused op, whose own close had
+// already succeeded; it does so once.
 func (s *TortureSuite) TestWriteToQuarantinedPathReturns() {
 	e := s.newEnv(serverconfig.DelegationPolicyExclusive)
 	m := e.first.root
@@ -30,16 +31,25 @@ func (s *TortureSuite) TestWriteToQuarantinedPathReturns() {
 	_ = sync.Sync() // flushes the log
 	s.Require().NoError(sync.Close())
 
-	done := make(chan error, 1)
-	go func() { done <- os.WriteFile(filepath.Join(m, "w"), []byte("again"), 0o644) }()
-	select {
-	case err := <-done:
-		s.Require().NoError(err, "written synchronously")
-	case <-time.After(15 * time.Second):
-		s.FailNow("a write to a quarantined path never returned (#296)")
+	write := func(data string) error {
+		done := make(chan error, 1)
+		go func() { done <- os.WriteFile(filepath.Join(m, "w"), []byte(data), 0o644) }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(15 * time.Second):
+			s.FailNow("a write to a quarantined path never returned (#296)")
+			return nil
+		}
 	}
-	b, err := os.ReadFile(filepath.Join(e.src, "w"))
-	s.Require().NoError(err)
-	s.Equal("again", string(b), "a poisoned path is written synchronously: the server has it at once")
+	s.Require().ErrorIs(write("again"), os.ErrNotExist, "the refused write is reported")
+	for _, data := range []string{"again", "and again"} {
+		if data != "again" {
+			s.Require().NoError(write(data), "reported once")
+		}
+		b, err := os.ReadFile(filepath.Join(e.src, "w"))
+		s.Require().NoError(err)
+		s.Equal(data, string(b), "a poisoned path is written synchronously: the server has it at once")
+	}
 	s.Require().NoError(e.ctx.UnmountVolume(e.ctx.GetVolumes()[0]))
 }

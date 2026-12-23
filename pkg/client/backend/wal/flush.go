@@ -295,22 +295,22 @@ func (c *Coordinator) flushRange(ctx context.Context, from, throughSeq uint64, r
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
 
-	for round := 0; ; round++ {
+	for {
 		err := c.flushRangeOnce(ctx, from, throughSeq, reason)
-		if !stderrors.Is(err, errQuarantined) || round >= maxQuarantineRounds {
+		if !stderrors.Is(err, errQuarantined) {
 			return err
 		}
-		// A refused op was quarantined; the rest of the log is intact —
-		// carry on flushing it.
+		// A refused op left the log for the quarantine, so this ends; the rest
+		// of the log is intact: carry on flushing it. Whoever asks for the
+		// durability of the refused path gets the error (refusals).
 	}
 }
 
-// maxQuarantineRounds bounds how many refused ops one flush quarantines
-// before giving up until the next flush trigger.
-const maxQuarantineRounds = 64
-
 func (c *Coordinator) flushRangeOnce(ctx context.Context, from, throughSeq uint64, reason string) error {
-	ops := c.log.Prefix(throughSeq)
+	ops, err := c.log.Prefix(throughSeq)
+	if err != nil {
+		return errors.Wrap(err, "wal: read the log")
+	}
 	// Filter to the contiguous window above the current watermark.
 	wm := max(c.watermark.Load(), from)
 	var pending []Op
@@ -420,7 +420,7 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 		if qerr := c.quarantineRefused(reason, committed, failedSeq, ack.GetFserr()); qerr == nil {
 			return errQuarantined
 		} else {
-			log.Log.Error("wal: quarantining a refused op failed; discarding the failed tail instead", zap.Error(qerr))
+			return c.quarantineFailed(qerr)
 		}
 	}
 
@@ -436,7 +436,7 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 			}
 			return errQuarantined
 		}
-		log.Log.Error("wal: quarantining fenced ops failed; discarding them instead", zap.Error(qerr))
+		return c.quarantineFailed(qerr)
 	}
 
 	// Ordered halt: ops at/after failedSeq are lost (discarded, not re-sent).
@@ -467,6 +467,14 @@ func (c *Coordinator) processAck(reason string, ack *proto.ApplyAck, sent []Op, 
 	}
 
 	return errors.Errorf("wal: Apply ordered halt at seq %d: %v", failedSeq, ack.GetFserr())
+}
+
+// quarantineFailed handles a quarantine that can't be written, as when the local
+// disk is full: the ops stay in the log, and the next flush tries again.
+func (c *Coordinator) quarantineFailed(err error) error {
+	log.Log.Error("wal: the server refused deferred writes and they can't be moved to the quarantine; they stay in the local write log, and nothing behind them reaches the server until they can",
+		zap.String("volume", c.cfg.volume), zap.Error(err))
+	return errors.Wrap(err, "wal: quarantine refused writes")
 }
 
 // ── Fsync ─────────────────────────────────────────────────────────────────────
@@ -512,6 +520,15 @@ func (c *Coordinator) Fsync(_ context.Context) proto.FsError {
 			backoff *= 2
 		}
 	}
+}
+
+// FsyncOf is Fsync for a caller that is about to report success about path, or
+// about the tree beneath it: it also fails if the server refused a write there.
+func (c *Coordinator) FsyncOf(ctx context.Context, path string) proto.FsError {
+	if st := c.Fsync(ctx); st != proto.FsError_FS_OK {
+		return st
+	}
+	return c.refusals.takeTree(path)
 }
 
 // FlushForRecall implements delegation.RecallFlusher. It performs a SINGLE
@@ -852,11 +869,7 @@ type flushMuType = sync.Mutex
 func (c *Coordinator) quarantineRefused(reason string, committed, failedSeq uint64, fe proto.FsError) error {
 	c.recordMu.Lock()
 	defer c.recordMu.Unlock()
-	if committed > 0 {
-		if err := c.log.Truncate(committed); err != nil {
-			return err
-		}
-	}
+	c.truncateLogged(committed)
 	ops, err := c.log.Replay(0)
 	if err != nil {
 		return err
@@ -893,9 +906,8 @@ func (c *Coordinator) quarantineRefused(reason string, committed, failedSeq uint
 	if err := c.quarantine.Add(entries); err != nil {
 		return err
 	}
-	if err := c.log.Delete(seqs); err != nil {
-		return err
-	}
+	c.dropLogged(seqs)
+	c.refusals.add(entries, fe)
 	remaining, err := c.log.Replay(0)
 	if err != nil {
 		c.overlay.DropSubtree("")
@@ -922,11 +934,7 @@ func (c *Coordinator) quarantineRefused(reason string, committed, failedSeq uint
 func (c *Coordinator) quarantineFenced(reason string, committed, failedSeq uint64) (uint64, error) {
 	c.recordMu.Lock()
 	defer c.recordMu.Unlock()
-	if committed > 0 {
-		if err := c.log.Truncate(committed); err != nil {
-			return 0, err
-		}
-	}
+	c.truncateLogged(committed)
 	ops, err := c.log.Replay(0)
 	if err != nil {
 		return 0, err
@@ -955,9 +963,8 @@ func (c *Coordinator) quarantineFenced(reason string, committed, failedSeq uint6
 	if err := c.quarantine.Add(entries); err != nil {
 		return 0, err
 	}
-	if err := c.log.Delete(seqs); err != nil {
-		return 0, err
-	}
+	c.dropLogged(seqs)
+	c.refusals.add(entries, proto.FsError_FS_EIO)
 	if remaining, err := c.log.Replay(0); err != nil {
 		c.overlay.DropSubtree("")
 	} else {
@@ -973,4 +980,21 @@ func (c *Coordinator) quarantineFenced(reason string, committed, failedSeq uint6
 		zap.String("volume", c.cfg.volume), zap.String("reason", reason), zap.Uint64("gen", gen),
 		zap.Int("ops", len(entries)), zap.Int("paths", len(files)), zap.String("quarantine_file", c.quarantine.path))
 	return gen, nil
+}
+
+// truncateLogged and dropLogged remove ops from the log. A full disk may keep
+// them; that is harmless (see BboltLog.gone).
+func (c *Coordinator) truncateLogged(through uint64) {
+	if through == 0 {
+		return
+	}
+	if err := c.log.Truncate(through); err != nil {
+		log.Log.Warn("wal: the local write log can't be cleaned up; is the disk full?", zap.Error(err))
+	}
+}
+
+func (c *Coordinator) dropLogged(seqs []uint64) {
+	if err := c.log.Delete(seqs); err != nil {
+		log.Log.Warn("wal: the local write log can't be cleaned up; is the disk full?", zap.Error(err))
+	}
 }
