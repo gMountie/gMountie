@@ -25,9 +25,10 @@ import (
 //
 //   - Same-process REAP: the same server process reaped our idle session (we
 //     were disconnected past the grace period). Its boot epoch is UNCHANGED.
-//     Other clients may have mutated the file while we were gone, so silently
-//     reopening would substitute a possibly-changed file into a live fd. Do NOT
-//     reclaim — fail the fd-op cleanly with ESTALE (a stale handle, not ENOENT).
+//     Other clients may have changed the file and taken its locks while we were
+//     gone, so a handle that writes or has held a lock fails with ESTALE (a
+//     stale handle, not ENOENT). One that only reads is reopened if the name
+//     still leads to the same file: a film goes on after the laptop slept.
 //
 // Safe to call on every fd-op attempt: a fresh handle is a cheap compare-and-
 // return. reopenMu serializes concurrent callers so the fd is reopened once;
@@ -51,7 +52,9 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 		// with ESTALE ("stale file handle") — the honest errno for a dead fd,
 		// and never ENOENT (the file exists; it's our handle that's gone).
 		// This preserves the "fail cleanly past grace" contract.
-		return errFromStatus(proto.FsError_FS_ESTALE)
+		if !h.onlyReads(cur) {
+			return errFromStatus(proto.FsError_FS_ESTALE)
+		}
 	}
 	// The file was unlinked or replaced (renamed onto) while open: its path
 	// names nothing, or a different file — reopening it would silently swap
@@ -69,7 +72,7 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 	if cur.sessionID == live {
 		return nil // a racing caller already reclaimed
 	}
-	if liveEpoch == cur.epoch {
+	if liveEpoch == cur.epoch && !h.onlyReads(cur) {
 		return errFromStatus(proto.FsError_FS_ESTALE) // became a reap under the lock; fail clean
 	}
 	reply, err := h.client.File().Open(ctx, &proto.OpenRequest{
@@ -90,16 +93,23 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 		return errFromStatus(reply.Status)
 	}
 	id := openedID(reply)
-	if cur.id.Ino != 0 && id.Ino != 0 && id != cur.id {
-		// Another client replaced the file before we got here.
+	if known := cur.id.Ino != 0 && id.Ino != 0; known && id != cur.id || !known && liveEpoch == cur.epoch {
+		// Another client replaced the file before we got here (or, after a
+		// reap, may have).
 		h.releaseFd(reply.Fd, live)
 		return errFromStatus(proto.FsError_FS_ESTALE)
 	}
-	log.Log.Info("reclaimed file handle after server restart",
+	log.Log.Info("reopened file handle in a new session",
 		zap.String("path", h.path.Get()),
 		zap.Uint64("old_fd", cur.fd), zap.Uint64("new_fd", reply.Fd))
 	h.state.Store(&fdState{fd: reply.Fd, sessionID: live, epoch: liveEpoch, id: id})
 	return nil
+}
+
+// onlyReads: nothing was written or locked through this handle, and the file it
+// was opened on is known.
+func (h *grpcFileHandle) onlyReads(st *fdState) bool {
+	return h.reopenFlags&syscall.O_ACCMODE == syscall.O_RDONLY && !h.locked.Load() && st.id.Ino != 0
 }
 
 // releaseFd gives back a server fd the handle does not keep.

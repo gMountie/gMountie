@@ -54,12 +54,10 @@ message ReadFrame {
   FsError status = 2;
 }
 
-// WriteFrame is a single chunk of a client-streaming Write RPC. The FIRST
-// frame carries the full header (volume/fd/session_id/request_id/offset).
-// Subsequent frames carry only `data` — header fields MUST be either
-// zero-valued or exactly equal to frame 1 (the server pins the values
-// from frame 1 and rejects any other value as InvalidArgument).
-message WriteFrame {
+// WriteRequest is one request, not a stream: the server has all of it before it
+// writes a byte, so a request that breaks off leaves nothing behind and can be
+// sent again under the same request_id.
+message WriteRequest {
   string volume = 1;
   uint64 fd = 2;
   string session_id = 3;
@@ -260,7 +258,7 @@ service RpcFile {
   rpc Open (OpenRequest) returns (OpenReply);
   rpc Create (CreateRequest) returns (CreateReply);
   rpc Read (ReadRequest) returns (stream ReadFrame);
-  rpc Write (stream WriteFrame) returns (WriteReply);
+  rpc Write (WriteRequest) returns (WriteReply);
   rpc Release (ReleaseRequest) returns (ReleaseReply);
   rpc Fsync (FsyncRequest) returns (FsyncReply);
   rpc Flush (FlushRequest) returns (FlushReply);

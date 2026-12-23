@@ -34,6 +34,28 @@ func callerWantsOut(ctx context.Context) bool {
 	return quitPending(string(b))
 }
 
+// callerExiting reports whether the process has started to exit (PF_EXITING in
+// the flags field of /proc/<pid>/stat).
+func callerExiting(ctx context.Context) bool {
+	c, ok := fuse.FromContext(ctx)
+	if !ok || c.Pid == 0 {
+		return false
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(int(c.Pid)) + "/stat")
+	return err == nil && exiting(string(b))
+}
+
+func exiting(stat string) bool {
+	const pfExiting = 0x4
+	// The name may hold spaces and parentheses: count the fields after it.
+	f := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
+	if len(f) < 7 {
+		return false
+	}
+	flags, err := strconv.ParseUint(f[6], 10, 64)
+	return err == nil && flags&pfExiting != 0
+}
+
 // quitPending reads the pending signals out of a /proc/<pid>/status.
 func quitPending(status string) bool {
 	var pending, blocked uint64

@@ -169,8 +169,8 @@ always use the primary (first) connection; only data-plane streams are
 distributed. Set `connections: 1` to restore the historical
 single-connection behaviour.
 
-`write_coalesce_bytes` is validated to the range [0, 16777216] (0 to
-16 MiB). 0 disables coalescing entirely so every Write call hits the
+`write_coalesce_bytes` is validated to the range [0, 4194304] (0 to
+4 MiB). 0 disables coalescing entirely so every Write call hits the
 network; the default 1 MiB matches the streaming-frame size and absorbs
 the common "many tiny appends" pattern (logs, build outputs, etc.).
 
@@ -271,8 +271,8 @@ server's `frame_size_bytes` is larger.
 | auto\_xattr         | boolean  | false    | macOS only: store xattrs in `._` AppleDouble files instead of on the server (interop with tools that read `._` files, at the cost of clutter) |
 | allow\_other        | boolean  | false    | Let other users of this machine use the mount, root included |
 
-`max_write_bytes` is validated to the range [4096, 16777216] (4 KiB to
-16 MiB). go-fuse sets the kernel's `max_read` equal to `MaxWrite`, so
+`max_write_bytes` is validated to the range [4096, 4194304] (4 KiB to
+4 MiB). go-fuse sets the kernel's `max_read` equal to `MaxWrite`, so
 this single knob drives both directions of FUSE-kernel transfer size.
 
 `max_background` is validated to the range [1, 1024]; the upper bound is

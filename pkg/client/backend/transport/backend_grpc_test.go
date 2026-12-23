@@ -82,44 +82,20 @@ func newReadDirStreamStub(t *testing.T, batches ...*proto.ReadDirBatch) *mockPro
 	return stub
 }
 
-// backendWriteStreamStub captures every WriteFrame sent through the
-// streaming Write client and returns the configured WriteReply / error
-// on CloseAndRecv. Send copies the data slice since real gRPC marshals
-// synchronously but our caller reuses the source buffer across frames.
-type backendWriteStreamStub struct {
-	*mockProto.MockRpcFile_WriteClient
-	frames     []*proto.WriteFrame
-	closeReply *proto.WriteReply
-	closeErr   error
+// writeStub answers Write calls with reply and err, and keeps the requests.
+type writeStub struct {
+	reqs  []*proto.WriteRequest
+	reply *proto.WriteReply
+	err   error
 }
 
-func newBackendWriteStreamStub(t *testing.T, reply *proto.WriteReply, err error) *backendWriteStreamStub {
-	stub := &backendWriteStreamStub{
-		MockRpcFile_WriteClient: mockProto.NewMockRpcFile_WriteClient(t),
-		closeReply:              reply,
-		closeErr:                err,
-	}
-	stub.EXPECT().Send(mock.AnythingOfType("*proto.WriteFrame")).RunAndReturn(stub.send).Maybe()
-	stub.EXPECT().CloseAndRecv().RunAndReturn(stub.recv).Maybe()
-	return stub
+func newWriteStub(reply *proto.WriteReply, err error) *writeStub {
+	return &writeStub{reply: reply, err: err}
 }
 
-func (w *backendWriteStreamStub) send(f *proto.WriteFrame) error {
-	dup := &proto.WriteFrame{
-		Volume:     f.Volume,
-		Fd:         f.Fd,
-		SessionId:  f.SessionId,
-		RequestId:  f.RequestId,
-		Offset:     f.Offset,
-		Data:       append([]byte(nil), f.Data...),
-		Delegation: f.Delegation, // preserve delegation for test assertions
-	}
-	w.frames = append(w.frames, dup)
-	return nil
-}
-
-func (w *backendWriteStreamStub) recv() (*proto.WriteReply, error) {
-	return w.closeReply, w.closeErr
+func (w *writeStub) call(_ context.Context, r *proto.WriteRequest, _ ...grpc.CallOption) (*proto.WriteReply, error) {
+	w.reqs = append(w.reqs, r)
+	return w.reply, w.err
 }
 
 type BackendClientTestSuite struct {
@@ -153,7 +129,7 @@ func (s *BackendClientTestSuite) SetupTest() {
 // newHandle constructs a handle for tests that exercise the fd-level RPCs
 // (Read/Write/Flush/Release/Fsync). The return type is *walHandle: when
 // cfg.WriteCoalesceBytes > 0 the walHandle owns a WriteCoalescer; when 0 the
-// walHandle has no coalescer and write() passes straight to streamingWrite.
+// walHandle has no coalescer and write() passes straight to writeImpl.
 // This mirrors the production Open/Create path (newFileHandle in handle.go).
 //
 // All fd-level tests receive a *walHandle regardless of coalescing, which:
@@ -929,19 +905,19 @@ func (s *BackendClientTestSuite) TestRead_RetriesOnUnavailable() {
 
 func (s *BackendClientTestSuite) TestWrite_SmallPayload() {
 	testData := []byte("test data")
-	stub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{
+	stub := newWriteStub(&proto.WriteReply{
 		Written: uint32(len(testData)),
 		Status:  proto.FsError_FS_OK,
 	}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(stub, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(stub.call)
 
 	h := s.newHandle(grpcclient.PerFileConfig{})
 	written, st := s.backend.Write(context.Background(), h, 0, testData)
 
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(uint32(len(testData)), written)
-	s.Require().Len(stub.frames, 1, "small payload should fit in a single frame")
-	header := stub.frames[0]
+	s.Require().Len(stub.reqs, 1, "small payload should fit in a single frame")
+	header := stub.reqs[0]
 	s.Assert().Equal("testVolume", header.Volume)
 	s.Assert().Equal(uint64(1), header.Fd)
 	s.Assert().Equal("test-session", header.SessionId)
@@ -950,59 +926,18 @@ func (s *BackendClientTestSuite) TestWrite_SmallPayload() {
 	s.Assert().Equal(testData, header.Data)
 }
 
-// TestWrite_LargePayloadChunks verifies the client splits payloads
-// larger than writeFrameSizeBytes into multiple frames, with the header
-// only on frame 1.
-func (s *BackendClientTestSuite) TestWrite_LargePayloadChunks() {
-	payload := make([]byte, (3*writeFrameSizeBytes)+1024)
-	for i := range payload {
-		payload[i] = byte(i % 251)
-	}
-	stub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{
-		Written: uint32(len(payload)),
-		Status:  proto.FsError_FS_OK,
-	}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(stub, nil)
-
-	h := s.newHandle(grpcclient.PerFileConfig{})
-	written, st := s.backend.Write(context.Background(), h, 7, payload)
-
-	s.Require().Equal(proto.FsError_FS_OK, st)
-	s.Assert().Equal(uint32(len(payload)), written)
-	s.Require().Len(stub.frames, 4, "expected 4 frames for 3*frame + 1024 bytes")
-	header := stub.frames[0]
-	s.Assert().Equal("testVolume", header.Volume)
-	s.Assert().Equal(uint64(1), header.Fd)
-	s.Assert().Equal("test-session", header.SessionId)
-	s.Assert().NotEmpty(header.RequestId)
-	s.Assert().Equal(int64(7), header.Offset)
-	s.Assert().Len(header.Data, writeFrameSizeBytes)
-	for i, frame := range stub.frames[1:] {
-		s.Assert().Empty(frame.Volume, "frame %d volume must be zero", i+1)
-		s.Assert().Equal(uint64(0), frame.Fd, "frame %d fd must be zero", i+1)
-		s.Assert().Empty(frame.SessionId, "frame %d session_id must be zero", i+1)
-		s.Assert().Empty(frame.RequestId, "frame %d request_id must be zero", i+1)
-		s.Assert().Equal(int64(0), frame.Offset, "frame %d offset must be zero", i+1)
-	}
-	got := make([]byte, 0, len(payload))
-	for _, frame := range stub.frames {
-		got = append(got, frame.Data...)
-	}
-	s.Assert().Equal(payload, got)
-}
-
 func (s *BackendClientTestSuite) TestWrite_RetriesOnUnavailable() {
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, status.Error(codes.Unavailable, "transient")).Once()
-	stub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 5, Status: 0}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(stub, nil).Once()
+	stub := newWriteStub(&proto.WriteReply{Written: 5, Status: 0}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(stub.call).Once()
 
 	h := s.newHandle(grpcclient.PerFileConfig{})
 	n, st := s.backend.Write(context.Background(), h, 0, []byte("hello"))
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(uint32(5), n)
-	s.Require().Len(stub.frames, 1)
-	s.Assert().NotEmpty(stub.frames[0].RequestId)
+	s.Require().Len(stub.reqs, 1)
+	s.Assert().NotEmpty(stub.reqs[0].RequestId)
 }
 
 // TestWrite_RetryReusesRequestID is the load-bearing Phase 1d invariant
@@ -1010,25 +945,25 @@ func (s *BackendClientTestSuite) TestWrite_RetriesOnUnavailable() {
 // outside the retry closure so the server's idempotency LRU can
 // short-circuit the replay on the second attempt.
 func (s *BackendClientTestSuite) TestWrite_RetryReusesRequestID() {
-	attempt1 := newBackendWriteStreamStub(s.T(), nil, status.Error(codes.Unavailable, "transient"))
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(attempt1, nil).Once()
-	attempt2 := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 5, Status: 0}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(attempt2, nil).Once()
+	attempt1 := newWriteStub(nil, status.Error(codes.Unavailable, "transient"))
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(attempt1.call).Once()
+	attempt2 := newWriteStub(&proto.WriteReply{Written: 5, Status: 0}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(attempt2.call).Once()
 
 	h := s.newHandle(grpcclient.PerFileConfig{})
 	n, st := s.backend.Write(context.Background(), h, 0, []byte("hello"))
 
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Assert().Equal(uint32(5), n)
-	s.Require().Len(attempt1.frames, 1, "attempt 1 should have sent the header frame before CloseAndRecv failed")
-	s.Require().Len(attempt2.frames, 1, "attempt 2 should have sent the header frame")
-	s.Require().NotEmpty(attempt1.frames[0].RequestId)
-	s.Assert().Equal(attempt1.frames[0].RequestId, attempt2.frames[0].RequestId,
+	s.Require().Len(attempt1.reqs, 1, "attempt 1 should have sent the header frame before CloseAndRecv failed")
+	s.Require().Len(attempt2.reqs, 1, "attempt 2 should have sent the header frame")
+	s.Require().NotEmpty(attempt1.reqs[0].RequestId)
+	s.Assert().Equal(attempt1.reqs[0].RequestId, attempt2.reqs[0].RequestId,
 		"retry must reuse the same RequestId so the server idempotency LRU short-circuits the replay")
 }
 
 func (s *BackendClientTestSuite) TestWrite_Error() {
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, context.DeadlineExceeded)
 
 	h := s.newHandle(grpcclient.PerFileConfig{})
@@ -1109,8 +1044,8 @@ func (s *BackendClientTestSuite) TestFsync_CleanAfterWrite() {
 
 	// Fsync drains the coalescer via drainCoalescer (→ streaming Write RPC)
 	// then issues the server-side Fsync RPC.
-	writeStub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(writeStub, nil).Once()
+	writeStub := newWriteStub(&proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(writeStub.call).Once()
 	s.fileClient.EXPECT().Fsync(mock.Anything, mock.Anything, mock.Anything).
 		Return(&proto.FsyncReply{Status: proto.FsError_FS_OK}, nil).Once()
 
@@ -1211,7 +1146,7 @@ func (s *BackendClientTestSuite) TestFlush_RequestIdNonEmpty() {
 //
 // Setup: threshold 4. First write "ab" (2<4) buffers and returns OK. Second
 // write "cd" at offset 2 is contiguous, fills the buffer to 4, so Append hands
-// back the batch which streamingWrite sends — and the stub fails it in-band
+// back the batch which writeImpl sends — and the stub fails it in-band
 // with ENOSPC. Write returns (0, ENOSPC). The bytes are lost; the coalescer is
 // now empty. Flush must return ENOSPC (RED before the sticky-error fix: it
 // found the handle dirty-but-empty, issued an empty WriteAndFlush, got OK).
@@ -1224,9 +1159,9 @@ func (s *BackendClientTestSuite) TestFlush_SurfacesLostCoalescedWriteErr() {
 
 	// Second contiguous write overflows the threshold → batch flush, which the
 	// stub fails in-band with ENOSPC (no transport error, so no retry storm).
-	failStub := newBackendWriteStreamStub(s.T(),
+	failStub := newWriteStub(
 		&proto.WriteReply{Written: 0, Status: proto.FsError_FS_ENOSPC}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(failStub, nil).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(failStub.call).Once()
 
 	_, st2 := s.backend.Write(context.Background(), h, 2, []byte("cd"))
 	s.Require().Equal(proto.FsError_FS_ENOSPC, st2,
@@ -1258,9 +1193,9 @@ func (s *BackendClientTestSuite) TestFsync_SurfacesLostCoalescedWriteErr() {
 	_, st1 := s.backend.Write(context.Background(), h, 0, []byte("ab"))
 	s.Require().Equal(proto.FsError_FS_OK, st1)
 
-	failStub := newBackendWriteStreamStub(s.T(),
+	failStub := newWriteStub(
 		&proto.WriteReply{Written: 0, Status: proto.FsError_FS_ENOSPC}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(failStub, nil).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(failStub.call).Once()
 
 	_, st2 := s.backend.Write(context.Background(), h, 2, []byte("cd"))
 	s.Require().Equal(proto.FsError_FS_ENOSPC, st2)
@@ -1572,7 +1507,7 @@ func (s *BackendClientTestSuite) TestRead_PartialPrefixFetchesOnlyTail() {
 	// at 1024. The slot at 2048 stays in flight, so a 2048-byte read at 1024
 	// is exactly half covered.
 	h.leaf.readahead.Observe(0, chunkBytes)
-	h.leaf.readahead.Store(chunkBytes, prefix)
+	h.leaf.readahead.Store(h.leaf.readahead.Gen(), chunkBytes, prefix)
 
 	var mu sync.Mutex
 	var reqs []*proto.ReadRequest
@@ -1631,7 +1566,7 @@ func (s *BackendClientTestSuite) TestRead_PartialPrefixTailErrorNoShortRead() {
 	}
 	h := s.newHandle(cfg)
 	h.leaf.readahead.Observe(0, chunkBytes)
-	h.leaf.readahead.Store(chunkBytes, make([]byte, chunkBytes))
+	h.leaf.readahead.Store(h.leaf.readahead.Gen(), chunkBytes, make([]byte, chunkBytes))
 
 	// The only RPC allowed is the tail fetch; it fails in-band with EIO.
 	// The error path returns before Observe, so no prefetch goroutines spawn.
@@ -1672,7 +1607,7 @@ func (s *BackendClientTestSuite) TestRead_PartialPrefixShortTailAtEOF() {
 		tail[i] = byte((i + 13) % 251)
 	}
 	h.leaf.readahead.Observe(0, chunkBytes)
-	h.leaf.readahead.Store(chunkBytes, prefix)
+	h.leaf.readahead.Store(h.leaf.readahead.Gen(), chunkBytes, prefix)
 
 	s.fileClient.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, req *proto.ReadRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[proto.ReadFrame], error) {
@@ -1818,14 +1753,14 @@ func (s *BackendClientTestSuite) TestCopyFileRange_DrainOrdering() {
 	_, wst := s.backend.Write(context.Background(), dst, 0, []byte("pending"))
 	s.Require().Equal(proto.FsError_FS_OK, wst)
 
-	// Drain RPC: the coalescer's pending bytes will flow through streamingWrite.
-	writeStub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 7, Status: proto.FsError_FS_OK}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(writeStub, nil).Once()
+	// Drain RPC: the coalescer's pending bytes will flow through writeImpl.
+	writeStub := newWriteStub(&proto.WriteReply{Written: 7, Status: proto.FsError_FS_OK}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(writeStub.call).Once()
 
 	// Copy RPC: inside RunAndReturn assert the write already fired.
 	s.fileClient.EXPECT().CopyFileRange(mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, _ *proto.CopyFileRangeRequest, _ ...grpc.CallOption) (*proto.CopyFileRangeReply, error) {
-			s.Assert().NotEmpty(writeStub.frames, "drain Write must land before CopyFileRange is called")
+			s.Assert().NotEmpty(writeStub.reqs, "drain Write must land before CopyFileRange is called")
 			return &proto.CopyFileRangeReply{BytesCopied: 1024, Status: 0}, nil
 		}).Once()
 
@@ -2308,10 +2243,9 @@ func (s *BackendClientTestSuite) TestAllocate_DrainsCoalescedWritesFirst() {
 	s.Require().Equal(proto.FsError_FS_OK, wst)
 
 	var order []string
-	writeStub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).
-		Run(func(context.Context, ...grpc.CallOption) { order = append(order, "write") }).
-		Return(writeStub, nil).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).
+		Run(func(context.Context, *proto.WriteRequest, ...grpc.CallOption) { order = append(order, "write") }).
+		Return(&proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil).Once()
 	s.fileClient.EXPECT().Allocate(mock.Anything, mock.Anything, mock.Anything).
 		Run(func(context.Context, *proto.AllocateRequest, ...grpc.CallOption) { order = append(order, "allocate") }).
 		Return(&proto.AllocateReply{Status: proto.FsError_FS_OK}, nil).Once()
@@ -2329,8 +2263,8 @@ func (s *BackendClientTestSuite) TestFsync_WriteDuringFsyncKeepsHandleDirty() {
 	_, wst := s.backend.Write(context.Background(), h, 0, []byte("data"))
 	s.Require().Equal(proto.FsError_FS_OK, wst)
 
-	writeStub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(writeStub, nil).Once()
+	writeStub := newWriteStub(&proto.WriteReply{Written: 4, Status: proto.FsError_FS_OK}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(writeStub.call).Once()
 	s.fileClient.EXPECT().Fsync(mock.Anything, mock.Anything, mock.Anything).
 		Run(func(context.Context, *proto.FsyncRequest, ...grpc.CallOption) {
 			_, st := s.backend.Write(context.Background(), h, 4, []byte("late"))
@@ -2375,8 +2309,8 @@ func (s *BackendClientTestSuite) TestWrite_FailedDiscontiguousWriteIsNotSentLate
 	_, wst := s.backend.Write(context.Background(), h, 0, []byte("aaaa"))
 	s.Require().Equal(proto.FsError_FS_OK, wst)
 
-	failing := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Status: proto.FsError_FS_ENOSPC}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).Return(failing, nil).Once()
+	failing := newWriteStub(&proto.WriteReply{Status: proto.FsError_FS_ENOSPC}, nil)
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(failing.call).Once()
 	_, wst = s.backend.Write(context.Background(), h, 100, []byte("bbbb"))
 	s.Require().Equal(proto.FsError_FS_ENOSPC, wst)
 	s.False(h.coalescer.HasPending(), "the failed write's bytes must not stay buffered")
@@ -2401,10 +2335,9 @@ func (s *BackendClientTestSuite) TestWrite_BigWriteSettlesPendingStateFirst() {
 	leaf := newGrpcFileHandle(s.client, "testVolume", "/f", 1, 0, nil, 30*time.Second, "test-session", "epoch-1",
 		grpcclient.PerFileConfig{WriteCoalesceBytes: 16})
 	h := newWalHandle(s.backend, leaf, 16, gateRecorder{order: &order})
-	stub := newBackendWriteStreamStub(s.T(), &proto.WriteReply{Written: 32, Status: proto.FsError_FS_OK}, nil)
-	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything).
-		Run(func(context.Context, ...grpc.CallOption) { order = append(order, "wire") }).
-		Return(stub, nil).Once()
+	s.fileClient.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).
+		Run(func(context.Context, *proto.WriteRequest, ...grpc.CallOption) { order = append(order, "wire") }).
+		Return(&proto.WriteReply{Written: 32, Status: proto.FsError_FS_OK}, nil).Once()
 	_, st := s.backend.Write(context.Background(), h, 0, make([]byte, 32))
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	s.Equal([]string{"gate:/f", "wire"}, order)

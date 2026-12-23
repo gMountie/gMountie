@@ -100,6 +100,9 @@ type SetAttrIn struct {
 	Size  uint64
 	Atime *time.Time
 	Mtime *time.Time
+	// File, if set, is the file the change is meant for: ESTALE if the path
+	// leads to another one by now.
+	File FileID
 }
 
 // DirEntry mirrors a single directory listing entry.

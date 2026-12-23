@@ -1800,20 +1800,24 @@ func (x *ReadlinkReply) GetStatus() FsError {
 // Utimens RPCs (a FUSE SETATTR used to fan out into up to 4 serial RPCs +
 // a trailing GetAttr); those RPCs were removed from the protocol.
 type SetAttrRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Volume        string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
-	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller" json:"caller,omitempty"`
-	Path          string                 `protobuf:"bytes,3,opt,name=path" json:"path,omitempty"`
-	Valid         uint32                 `protobuf:"varint,4,opt,name=valid" json:"valid,omitempty"`
-	Mode          uint32                 `protobuf:"varint,5,opt,name=mode" json:"mode,omitempty"`
-	Uid           uint32                 `protobuf:"varint,6,opt,name=uid" json:"uid,omitempty"`
-	Gid           uint32                 `protobuf:"varint,7,opt,name=gid" json:"gid,omitempty"`
-	Size          uint64                 `protobuf:"varint,8,opt,name=size" json:"size,omitempty"`
-	Atime         *FileTime              `protobuf:"bytes,9,opt,name=atime" json:"atime,omitempty"` // nil with ATIME unset => untouched
-	Mtime         *FileTime              `protobuf:"bytes,10,opt,name=mtime" json:"mtime,omitempty"`
-	RequestId     string                 `protobuf:"bytes,11,opt,name=request_id,json=requestId" json:"request_id,omitempty"`
-	SessionId     string                 `protobuf:"bytes,12,opt,name=session_id,json=sessionId" json:"session_id,omitempty"`
-	Delegation    *DelegationRequest     `protobuf:"bytes,13,opt,name=delegation" json:"delegation,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Volume     string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
+	Caller     *Caller                `protobuf:"bytes,2,opt,name=caller" json:"caller,omitempty"`
+	Path       string                 `protobuf:"bytes,3,opt,name=path" json:"path,omitempty"`
+	Valid      uint32                 `protobuf:"varint,4,opt,name=valid" json:"valid,omitempty"`
+	Mode       uint32                 `protobuf:"varint,5,opt,name=mode" json:"mode,omitempty"`
+	Uid        uint32                 `protobuf:"varint,6,opt,name=uid" json:"uid,omitempty"`
+	Gid        uint32                 `protobuf:"varint,7,opt,name=gid" json:"gid,omitempty"`
+	Size       uint64                 `protobuf:"varint,8,opt,name=size" json:"size,omitempty"`
+	Atime      *FileTime              `protobuf:"bytes,9,opt,name=atime" json:"atime,omitempty"` // nil with ATIME unset => untouched
+	Mtime      *FileTime              `protobuf:"bytes,10,opt,name=mtime" json:"mtime,omitempty"`
+	RequestId  string                 `protobuf:"bytes,11,opt,name=request_id,json=requestId" json:"request_id,omitempty"`
+	SessionId  string                 `protobuf:"bytes,12,opt,name=session_id,json=sessionId" json:"session_id,omitempty"`
+	Delegation *DelegationRequest     `protobuf:"bytes,13,opt,name=delegation" json:"delegation,omitempty"`
+	// The file the change is meant for (Attr.ino and .generation), if the client
+	// has it open: ESTALE if path leads to another one by now. ino 0: any file.
+	Ino           uint64 `protobuf:"varint,14,opt,name=ino" json:"ino,omitempty"`
+	Generation    uint32 `protobuf:"varint,15,opt,name=generation" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1937,6 +1941,20 @@ func (x *SetAttrRequest) GetDelegation() *DelegationRequest {
 		return x.Delegation
 	}
 	return nil
+}
+
+func (x *SetAttrRequest) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
+}
+
+func (x *SetAttrRequest) GetGeneration() uint32 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
 }
 
 type SetAttrReply struct {
@@ -4217,7 +4235,7 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\x04path\x18\x03 \x01(\tR\x04path\"R\n" +
 	"\rReadlinkReply\x12\x16\n" +
 	"\x06target\x18\x01 \x01(\tR\x06target\x12)\n" +
-	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\"\x97\x03\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\"\xc9\x03\n" +
 	"\x0eSetAttrRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
 	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x12\n" +
@@ -4236,7 +4254,11 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"session_id\x18\f \x01(\tR\tsessionId\x12;\n" +
 	"\n" +
 	"delegation\x18\r \x01(\v2\x1b.gmountie.DelegationRequestR\n" +
-	"delegation\"\x9a\x01\n" +
+	"delegation\x12\x10\n" +
+	"\x03ino\x18\x0e \x01(\x04R\x03ino\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x0f \x01(\rR\n" +
+	"generation\"\x9a\x01\n" +
 	"\fSetAttrReply\x12.\n" +
 	"\n" +
 	"attributes\x18\x01 \x01(\v2\x0e.gmountie.AttrR\n" +

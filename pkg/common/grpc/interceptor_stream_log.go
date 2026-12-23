@@ -84,9 +84,9 @@ type streamLogStateKey struct{}
 // ServerStreamLogContext is the stream counterpart of ServerUnaryLogContext.
 // It places a streamLogState holder on the stream context and wraps RecvMsg
 // to capture session_fp (fingerprinted, never the raw bearer token) and
-// volume from the first message that carries them. Both server-streaming
-// requests and client-streaming header frames pass through RecvMsg, so the
-// capture covers Read/Subscribe/Keepalive and Write alike.
+// volume from the first message that carries them. A
+// server-streaming method's request passes through RecvMsg too, so this covers
+// Read, Subscribe and Keepalive.
 //
 // Pair it with logging.WithFieldsFromContext(StreamLogFields) on the
 // finish-call logger — plain ctx field injection cannot work here because the

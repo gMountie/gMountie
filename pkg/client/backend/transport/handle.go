@@ -49,6 +49,8 @@ type grpcFileHandle struct {
 	// reopen from a detached context — e.g. the streaming-write retry loop —
 	// still binds the correct principal in non-squash volume modes.
 	reopenCaller *proto.Caller
+	// locked: a lock was granted through this handle.
+	locked atomic.Bool
 	// reopenMu serializes reclaimIfStale so concurrent fd-ops on this handle
 	// reopen the server fd exactly once. It guards the state pointer swap.
 	reopenMu  sync.Mutex
@@ -144,7 +146,7 @@ func newGrpcFileHandle(
 // write-back error, and (when WriteCoalesceBytes > 0) coalescing state live on
 // walHandle regardless of the coalescing config. With threshold == 0 the
 // walHandle has no WriteCoalescer and write() passes straight through to
-// streamingWrite, matching the original non-coalescing path exactly.
+// writeImpl, matching the original non-coalescing path exactly.
 func (b *BackendClient) newFileHandle(
 	client grpcclient.Client,
 	volume, path string,

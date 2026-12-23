@@ -437,12 +437,10 @@ func (x *ReadFrame) GetStatus() FsError {
 	return FsError_FS_OK
 }
 
-// WriteFrame is a single chunk of a client-streaming Write RPC. The FIRST
-// frame carries the full header (volume/fd/session_id/request_id/offset).
-// Subsequent frames carry only `data` — header fields MUST be either
-// zero-valued or exactly equal to frame 1 (the server pins the values
-// from frame 1 and rejects any other value as InvalidArgument).
-type WriteFrame struct {
+// WriteRequest is one request, not a stream: the server has all of it before it
+// writes a byte, so a request that breaks off leaves nothing behind and can be
+// sent again under the same request_id.
+type WriteRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Volume        string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
 	Fd            uint64                 `protobuf:"varint,2,opt,name=fd" json:"fd,omitempty"`
@@ -455,20 +453,20 @@ type WriteFrame struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *WriteFrame) Reset() {
-	*x = WriteFrame{}
+func (x *WriteRequest) Reset() {
+	*x = WriteRequest{}
 	mi := &file_api_proto_file_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *WriteFrame) String() string {
+func (x *WriteRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*WriteFrame) ProtoMessage() {}
+func (*WriteRequest) ProtoMessage() {}
 
-func (x *WriteFrame) ProtoReflect() protoreflect.Message {
+func (x *WriteRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_api_proto_file_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -480,54 +478,54 @@ func (x *WriteFrame) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use WriteFrame.ProtoReflect.Descriptor instead.
-func (*WriteFrame) Descriptor() ([]byte, []int) {
+// Deprecated: Use WriteRequest.ProtoReflect.Descriptor instead.
+func (*WriteRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_file_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *WriteFrame) GetVolume() string {
+func (x *WriteRequest) GetVolume() string {
 	if x != nil {
 		return x.Volume
 	}
 	return ""
 }
 
-func (x *WriteFrame) GetFd() uint64 {
+func (x *WriteRequest) GetFd() uint64 {
 	if x != nil {
 		return x.Fd
 	}
 	return 0
 }
 
-func (x *WriteFrame) GetSessionId() string {
+func (x *WriteRequest) GetSessionId() string {
 	if x != nil {
 		return x.SessionId
 	}
 	return ""
 }
 
-func (x *WriteFrame) GetRequestId() string {
+func (x *WriteRequest) GetRequestId() string {
 	if x != nil {
 		return x.RequestId
 	}
 	return ""
 }
 
-func (x *WriteFrame) GetOffset() int64 {
+func (x *WriteRequest) GetOffset() int64 {
 	if x != nil {
 		return x.Offset
 	}
 	return 0
 }
 
-func (x *WriteFrame) GetData() []byte {
+func (x *WriteRequest) GetData() []byte {
 	if x != nil {
 		return x.Data
 	}
 	return nil
 }
 
-func (x *WriteFrame) GetDelegation() *DelegationRequest {
+func (x *WriteRequest) GetDelegation() *DelegationRequest {
 	if x != nil {
 		return x.Delegation
 	}
@@ -2280,9 +2278,8 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"session_id\x18\x05 \x01(\tR\tsessionId\"J\n" +
 	"\tReadFrame\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x12)\n" +
-	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\"\xdb\x01\n" +
-	"\n" +
-	"WriteFrame\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\"\xdd\x01\n" +
+	"\fWriteRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12\x0e\n" +
 	"\x02fd\x18\x02 \x01(\x04R\x02fd\x12\x1d\n" +
 	"\n" +
@@ -2451,7 +2448,7 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\x04Open\x12\x15.gmountie.OpenRequest\x1a\x13.gmountie.OpenReply\x128\n" +
 	"\x06Create\x12\x17.gmountie.CreateRequest\x1a\x15.gmountie.CreateReply\x124\n" +
 	"\x04Read\x12\x15.gmountie.ReadRequest\x1a\x13.gmountie.ReadFrame0\x01\x125\n" +
-	"\x05Write\x12\x14.gmountie.WriteFrame\x1a\x14.gmountie.WriteReply(\x01\x12;\n" +
+	"\x05Write\x12\x16.gmountie.WriteRequest\x1a\x14.gmountie.WriteReply\x12;\n" +
 	"\aRelease\x12\x18.gmountie.ReleaseRequest\x1a\x16.gmountie.ReleaseReply\x125\n" +
 	"\x05Fsync\x12\x16.gmountie.FsyncRequest\x1a\x14.gmountie.FsyncReply\x125\n" +
 	"\x05Flush\x12\x16.gmountie.FlushRequest\x1a\x14.gmountie.FlushReply\x12M\n" +
@@ -2485,7 +2482,7 @@ var file_api_proto_file_proto_goTypes = []any{
 	(*CreateReply)(nil),          // 3: gmountie.CreateReply
 	(*ReadRequest)(nil),          // 4: gmountie.ReadRequest
 	(*ReadFrame)(nil),            // 5: gmountie.ReadFrame
-	(*WriteFrame)(nil),           // 6: gmountie.WriteFrame
+	(*WriteRequest)(nil),         // 6: gmountie.WriteRequest
 	(*WriteReply)(nil),           // 7: gmountie.WriteReply
 	(*FsyncRequest)(nil),         // 8: gmountie.FsyncRequest
 	(*FsyncReply)(nil),           // 9: gmountie.FsyncReply
@@ -2529,7 +2526,7 @@ var file_api_proto_file_proto_depIdxs = []int32{
 	35, // 4: gmountie.CreateReply.attributes:type_name -> gmountie.Attr
 	36, // 5: gmountie.CreateReply.grant:type_name -> gmountie.DelegationGrant
 	34, // 6: gmountie.ReadFrame.status:type_name -> gmountie.FsError
-	37, // 7: gmountie.WriteFrame.delegation:type_name -> gmountie.DelegationRequest
+	37, // 7: gmountie.WriteRequest.delegation:type_name -> gmountie.DelegationRequest
 	34, // 8: gmountie.WriteReply.status:type_name -> gmountie.FsError
 	36, // 9: gmountie.WriteReply.grant:type_name -> gmountie.DelegationGrant
 	34, // 10: gmountie.FsyncReply.status:type_name -> gmountie.FsError
@@ -2563,7 +2560,7 @@ var file_api_proto_file_proto_depIdxs = []int32{
 	1,  // 38: gmountie.RpcFile.Open:input_type -> gmountie.OpenRequest
 	40, // 39: gmountie.RpcFile.Create:input_type -> gmountie.CreateRequest
 	4,  // 40: gmountie.RpcFile.Read:input_type -> gmountie.ReadRequest
-	6,  // 41: gmountie.RpcFile.Write:input_type -> gmountie.WriteFrame
+	6,  // 41: gmountie.RpcFile.Write:input_type -> gmountie.WriteRequest
 	10, // 42: gmountie.RpcFile.Release:input_type -> gmountie.ReleaseRequest
 	8,  // 43: gmountie.RpcFile.Fsync:input_type -> gmountie.FsyncRequest
 	12, // 44: gmountie.RpcFile.Flush:input_type -> gmountie.FlushRequest

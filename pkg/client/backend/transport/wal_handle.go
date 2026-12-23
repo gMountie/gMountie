@@ -127,6 +127,9 @@ type walHandle struct {
 	// reportedUnsent: a flush or fsync told the application that the unsent
 	// batch failed. Guarded by sendMu.
 	reportedUnsent bool
+	// toldDown: a write failed because the server did not answer. The close that
+	// follows then does not wait for a whole retry window of its own.
+	toldDown atomic.Bool
 
 	// bgMu guards the background work below.
 	bgMu sync.Mutex
@@ -144,6 +147,8 @@ type walHandle struct {
 type writerDrain struct {
 	done chan struct{}
 	st   proto.FsError
+	// lost: the server refused the bytes, and why.
+	lost proto.FsError
 }
 
 // idleFlushAfter is how long acknowledged bytes may sit in a coalescer. A var
@@ -154,11 +159,11 @@ var idleFlushAfter = 2 * time.Second
 var _ backend.FileHandle = (*walHandle)(nil)
 
 // newWalHandle wraps leaf in a walHandle. b is retained so the handle can call
-// b.streamingWrite and b.writeAndFlushImpl. drain may be nil, in which case
+// b.writeImpl and b.writeAndFlushImpl. drain may be nil, in which case
 // writeDrainToWire is used (wire-straight, one-RTT WriteAndFlush).
 //
 // When threshold == 0, no WriteCoalescer is created (coalescer stays nil) and
-// write() passes straight to streamingWrite. This allows newWalHandle to be
+// write() passes straight to writeImpl. This allows newWalHandle to be
 // used uniformly regardless of whether coalescing is enabled.
 func newWalHandle(b *BackendClient, leaf *grpcFileHandle, threshold int, drain WriteDrain) *walHandle {
 	if drain == nil {
@@ -216,6 +221,7 @@ func (wh *walHandle) recordWriteErr(st proto.FsError) {
 // takeWriteErr atomically reads and clears the sticky write-back error.
 // Returns FS_OK when none is pending.
 func (wh *walHandle) takeWriteErr() proto.FsError {
+	wh.tellWriter.Store(int32(proto.FsError_FS_OK)) // it is the same loss
 	return proto.FsError(wh.lastWriteErr.Swap(int32(proto.FsError_FS_OK)))
 }
 
@@ -231,23 +237,27 @@ func (wh *walHandle) takeWriteErr() proto.FsError {
 // the server REFUSES are gone, and the loss is recorded for the next Flush.
 // Bytes the server does not ANSWER for stay buffered and are sent again. While
 // the buffer has room a write does not wait for the network at all.
-func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
+//
+// ctx is the caller's: once it is gone, the write stops waiting (EINTR).
+func (wh *walHandle) write(ctx context.Context, data []byte, off int64) (uint32, proto.FsError) {
 	if st := proto.FsError(wh.tellWriter.Swap(int32(proto.FsError_FS_OK))); st != proto.FsError_FS_OK {
 		return 0, st
 	}
 	// Bytes another handle of this file still holds were written earlier; sent
 	// after these they would undo them, or an append would land before them.
-	if st := wh.b.drainOtherWriters(wh); st != proto.FsError_FS_OK {
+	if st := wh.b.drainOtherWriters(ctx, wh); st != proto.FsError_FS_OK {
 		return 0, st
 	}
 	if wh.coalescer == nil || len(data) >= wh.threshold {
 		wh.markDirty()
-		if st := wh.sendForWrite(); st != proto.FsError_FS_OK {
+		if st := wh.sendForWrite(ctx); st != proto.FsError_FS_OK {
+			wh.noteDown(wh.unsent())
 			return 0, st
 		}
 		// WITHOUT sendMu: the big payload never touched the coalescer, and
 		// holding the lock would serialize every write on the fd behind it.
-		n, st, _ := wh.send(context.Background(), data, off, uuid.NewString())
+		n, st, unanswered := wh.send(withInterruptible(ctx), data, off, uuid.NewString())
+		wh.noteDown(unanswered)
 		return n, st
 	}
 	for {
@@ -255,7 +265,8 @@ func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
 		if !ok {
 			// Not contiguous, or no room: what is buffered goes first. If that
 			// fails, this write fails without a byte of it left behind.
-			if st := wh.sendForWrite(); st != proto.FsError_FS_OK {
+			if st := wh.sendForWrite(ctx); st != proto.FsError_FS_OK {
+				wh.noteDown(wh.unsent())
 				return 0, st
 			}
 			continue
@@ -264,8 +275,10 @@ func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
 		// would mark them clean.
 		wh.markDirty()
 		if full {
-			if st := wh.sendForWrite(); st != proto.FsError_FS_OK && !wh.coalescer.Unsent() {
-				return 0, st // refused; if merely unanswered, the bytes are kept
+			// If merely unanswered, or still under way, the bytes are kept.
+			st := wh.sendForWrite(ctx)
+			if st != proto.FsError_FS_OK && st != proto.FsError_FS_EINTR && !wh.coalescer.Unsent() {
+				return 0, st // refused
 			}
 		}
 		wh.armIdleFlush()
@@ -273,18 +286,30 @@ func (wh *walHandle) write(data []byte, off int64) (uint32, proto.FsError) {
 	}
 }
 
+// noteDown records whether a write failed for want of an answer.
+func (wh *walHandle) noteDown(unanswered bool) {
+	if unanswered {
+		wh.toldDown.Store(true)
+	}
+}
+
+// unsent reports whether a batch waits to be sent again.
+func (wh *walHandle) unsent() bool { return wh.coalescer != nil && wh.coalescer.Unsent() }
+
 // sendForWrite sends the buffered bytes to make room for a write.
-func (wh *walHandle) sendForWrite() proto.FsError {
-	if wh.coalescer == nil {
+func (wh *walHandle) sendForWrite(ctx context.Context) proto.FsError {
+	if wh.coalescer == nil || !wh.coalescer.HasPending() {
 		return proto.FsError_FS_OK
 	}
-	wh.sendMu.Lock()
-	defer wh.sendMu.Unlock()
-	st := wh.sendPending(withSharedOutage(context.Background()), false)
-	if st != proto.FsError_FS_OK && !wh.coalescer.Unsent() {
-		wh.recordWriteErr(st)
-	}
-	return st
+	return whileWanted(ctx, func(func() bool) proto.FsError {
+		wh.sendMu.Lock()
+		defer wh.sendMu.Unlock()
+		st := wh.sendPending(withSharedOutage(detached(ctx)), false)
+		if st != proto.FsError_FS_OK && !wh.coalescer.Unsent() {
+			wh.recordWriteErr(st)
+		}
+		return st
+	})
 }
 
 // armIdleFlush schedules a flush of the buffered bytes unless one is already
@@ -319,7 +344,7 @@ func (wh *walHandle) startDrain(ctx context.Context) *writerDrain {
 	go func() {
 		// Detached: an interrupted reader must not abort another
 		// application's bytes. The RPC's retry window still bounds it.
-		ctx := withSharedOutage(context.WithoutCancel(ctx))
+		ctx := withSharedOutage(detached(ctx))
 		wh.sendMu.Lock()
 		if wh.coalescer.HasPending() {
 			if st := wh.flushLocked(ctx); st != proto.FsError_FS_OK {
@@ -328,6 +353,7 @@ func (wh *walHandle) startDrain(ctx context.Context) *writerDrain {
 				} else {
 					wh.recordWriteErr(st)
 					wh.tellWriter.Store(int32(st))
+					d.lost = st
 				}
 			}
 		}
@@ -341,7 +367,7 @@ func (wh *walHandle) startDrain(ctx context.Context) *writerDrain {
 	return d
 }
 
-// send streams data@off to the server. A write straight to the wire must not
+// send sends data@off to the server. A write straight to the wire must not
 // overtake the file's pending WAL ops — an O_TRUNC's deferred truncate,
 // applied at the next flush, then cut or zeroed the bytes the direct write
 // had already landed (found by the torture harness: a rewritten file read
@@ -352,11 +378,11 @@ func (wh *walHandle) startDrain(ctx context.Context) *writerDrain {
 // was not reached, or its reply was lost.
 func (wh *walHandle) send(ctx context.Context, data []byte, off int64, requestID string) (n uint32, st proto.FsError, unanswered bool) {
 	if g, ok := wh.drain.(WireGate); ok {
-		if st := g.BeforeWire(withSending(ctx), wh.leaf.path.Get()); st != proto.FsError_FS_OK {
+		if st := g.BeforeWire(withSending(detached(ctx)), wh.leaf.path.Get()); st != proto.FsError_FS_OK {
 			return 0, st, true
 		}
 	}
-	return wh.b.streamingWrite(ctx, wh.leaf, data, off, requestID)
+	return wh.b.writeImpl(ctx, wh.leaf, data, off, requestID)
 }
 
 type sendingKey struct{}
@@ -369,7 +395,7 @@ func withSending(ctx context.Context) context.Context {
 }
 
 // WireGate is an optional WriteDrain capability: BeforeWire runs before a
-// handle streams bytes straight to the server, and applies any pending
+// handle sends bytes straight to the server, and applies any pending
 // deferred state of path first so the direct write lands after it.
 type WireGate interface {
 	BeforeWire(ctx context.Context, path string) proto.FsError
@@ -438,7 +464,7 @@ func (wh *walHandle) sendFused(ctx context.Context, p *CoalescedWrite) (st proto
 	return st, unanswered
 }
 
-// drainCoalescer sends any buffered bytes via the streaming Write RPC. Returns
+// drainCoalescer sends any buffered bytes via the Write RPC. Returns
 // FS_OK when there are none.
 func (wh *walHandle) drainCoalescer() proto.FsError {
 	if wh.coalescer == nil {
@@ -458,17 +484,24 @@ func (wh *walHandle) drainCoalescer() proto.FsError {
 // The recorded error is read under sendMu: a flush that waited behind a failing
 // background drain otherwise found an empty buffer and reported success.
 func (wh *walHandle) flush(ctx context.Context) proto.FsError {
-	wh.sendMu.Lock()
-	defer wh.sendMu.Unlock()
-	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK {
+	if !wh.isDirty() && wh.lastWriteErr.Load() == int32(proto.FsError_FS_OK) {
+		return proto.FsError_FS_OK // most closes: nothing was written
+	}
+	start := time.Now() // a drain that is under way may use up part of the window
+	return whileWanted(ctx, func(wanted func() bool) proto.FsError {
+		wh.sendMu.Lock()
+		defer wh.sendMu.Unlock()
+		st := wh.takeWriteErr()
+		if st == proto.FsError_FS_OK && wh.isDirty() {
+			ctx := withStart(detached(ctx), start)
+			if wh.toldDown.Swap(false) {
+				ctx = withSharedOutage(ctx)
+			}
+			st = wh.flushLocked(ctx)
+		}
+		wh.noteReported(st, wanted())
 		return st
-	}
-	if !wh.isDirty() {
-		return proto.FsError_FS_OK
-	}
-	st := wh.flushLocked(ctx)
-	wh.noteReported(st)
-	return st
+	})
 }
 
 func (wh *walHandle) flushLocked(ctx context.Context) proto.FsError {
@@ -481,10 +514,16 @@ func (wh *walHandle) flushLocked(ctx context.Context) proto.FsError {
 }
 
 // noteReported remembers that the application has been told st about the bytes
-// that are still unsent. The caller holds sendMu.
-func (wh *walHandle) noteReported(st proto.FsError) {
-	if st != proto.FsError_FS_OK && wh.coalescer != nil && wh.coalescer.Unsent() {
-		wh.reportedUnsent = true
+// that are still unsent. If it stopped waiting (heard is false) it has not: the
+// bytes are still to be sent, and a loss is still to be reported. The caller
+// holds sendMu.
+func (wh *walHandle) noteReported(st proto.FsError, heard bool) {
+	switch {
+	case st == proto.FsError_FS_OK:
+	case heard:
+		wh.reportedUnsent = wh.reportedUnsent || wh.unsent()
+	case !wh.unsent():
+		wh.recordWriteErr(st)
 	}
 }
 
@@ -512,17 +551,18 @@ func (wh *walHandle) markClean(gen uint64) {
 // before the Fsync RPC is issued. Returns non-OK to short-circuit the RPC.
 // It returns the write gen the drain covers: on success the caller issues the
 // Fsync RPC and calls markClean(covered).
-func (wh *walHandle) fsyncPrep() (uint64, proto.FsError) {
+func (wh *walHandle) fsyncPrep(wanted func() bool) (uint64, proto.FsError) {
 	wh.sendMu.Lock()
 	defer wh.sendMu.Unlock()
 	if st := wh.takeWriteErr(); st != proto.FsError_FS_OK { // under sendMu: see flush
+		wh.noteReported(st, wanted())
 		return 0, st
 	}
 	// Sampled BEFORE the drain: a write racing it may still sit in the
 	// coalescer afterwards, and must keep the handle dirty.
 	covered := wh.writeGen.Load()
 	st := wh.sendPending(context.Background(), false)
-	wh.noteReported(st)
+	wh.noteReported(st, wanted())
 	return covered, st
 }
 
@@ -580,9 +620,10 @@ func (b *BackendClient) coalescerDrainFor(ctx context.Context, fh backend.FileHa
 
 // ── per-path writer registry ──────────────────────────────────────────────────
 
-// registerWriter records wh as an open, coalescing writer of its path.
+// registerWriter records wh as an open handle of its path that buffers writes, or
+// data read ahead.
 func (b *BackendClient) registerWriter(wh *walHandle) {
-	if wh.coalescer == nil {
+	if wh.coalescer == nil && wh.leaf.readahead == nil {
 		return // nothing can ever be buffered
 	}
 	b.writersMu.Lock()
@@ -646,7 +687,7 @@ func (b *BackendClient) rekeyWriters() {
 // bytes. Each handle with pending bytes is FLUSHED (one fused WriteAndFlush,
 // which also marks it clean) rather than just drained: its later close-time
 // Flush then skips the RPC, so the drain costs no extra round-trip overall
-// (a plain streaming Write here added one RPC per file to `cp -a`, whose
+// (a plain Write here added one RPC per file to `cp -a`, whose
 // futimens arrives while the file's bytes are still buffered). See startDrain
 // for what happens to bytes that fail.
 //
@@ -654,27 +695,50 @@ func (b *BackendClient) rekeyWriters() {
 // stopped waiting for them), so the caller's own op must fail too: its answer
 // would be missing them.
 func (b *BackendClient) drainPathWriters(ctx context.Context, path string) proto.FsError {
-	b.writersMu.Lock()
-	var handles []*walHandle
-	for wh := range b.writers[path] {
-		handles = append(handles, wh)
-	}
-	b.writersMu.Unlock()
-	return b.drainWriters(ctx, handles)
+	st, _ := b.drainWriters(ctx, b.pathWriters(path, nil))
+	return st
 }
 
-// drainOtherWriters is drainPathWriters for the other handles of self's file. It
-// waits like the write it precedes: not interruptible.
-func (b *BackendClient) drainOtherWriters(self *walHandle) proto.FsError {
+// pathWriters returns the open handles of path that may buffer writes, but not
+// except.
+func (b *BackendClient) pathWriters(path string, except *walHandle) []*walHandle {
 	b.writersMu.Lock()
+	defer b.writersMu.Unlock()
 	var handles []*walHandle
-	for wh := range b.writers[self.leaf.path.Get()] {
-		if wh != self {
+	for wh := range b.writers[path] {
+		if wh != except && wh.coalescer != nil {
 			handles = append(handles, wh)
 		}
 	}
-	b.writersMu.Unlock()
-	return b.drainWriters(context.Background(), handles)
+	return handles
+}
+
+// drainOtherWriters is drainPathWriters for the other handles of self's file.
+func (b *BackendClient) drainOtherWriters(ctx context.Context, self *walHandle) proto.FsError {
+	st, _ := b.drainWriters(ctx, b.pathWriters(self.leaf.path.Get(), self))
+	return st
+}
+
+// resetReadahead drops what any handle of h's file has read ahead, after the
+// file changed.
+func (b *BackendClient) resetReadahead(h *grpcFileHandle) {
+	if h.readahead != nil {
+		h.readahead.Reset()
+	}
+	b.resetReadaheadAt(h.path.Get())
+}
+
+func (b *BackendClient) resetReadaheadAt(path string) {
+	if b.noReadahead {
+		return
+	}
+	b.writersMu.Lock()
+	defer b.writersMu.Unlock()
+	for wh := range b.writers[path] {
+		if wh.leaf.readahead != nil {
+			wh.leaf.readahead.Reset()
+		}
+	}
 }
 
 // drainDirWriters is drainPathWriters for every file directly inside dir.
@@ -686,16 +750,21 @@ func (b *BackendClient) drainDirWriters(ctx context.Context, dir string) proto.F
 			continue
 		}
 		for wh := range set {
-			handles = append(handles, wh)
+			if wh.coalescer != nil {
+				handles = append(handles, wh)
+			}
 		}
 	}
 	b.writersMu.Unlock()
-	return b.drainWriters(ctx, handles)
+	st, _ := b.drainWriters(ctx, handles)
+	return st
 }
 
-func (b *BackendClient) drainWriters(ctx context.Context, handles []*walHandle) proto.FsError {
+// drainWriters flushes handles. st says whether their bytes got an answer; lost
+// is the first refusal among them, which an fsync of the file has to report.
+func (b *BackendClient) drainWriters(ctx context.Context, handles []*walHandle) (st, lost proto.FsError) {
 	if ctx.Value(sendingKey{}) != nil {
-		return proto.FsError_FS_OK
+		return proto.FsError_FS_OK, lost
 	}
 	start := time.Now()
 	for _, wh := range handles {
@@ -707,11 +776,14 @@ func (b *BackendClient) drainWriters(ctx context.Context, handles []*walHandle) 
 			}
 			d := wh.startDrain(ctx)
 			if st := b.waitDrain(ctx, d, start); st != proto.FsError_FS_OK {
-				return st
+				return st, lost
+			}
+			if lost == proto.FsError_FS_OK {
+				lost = d.lost
 			}
 		}
 	}
-	return proto.FsError_FS_OK
+	return proto.FsError_FS_OK, lost
 }
 
 // waitDrain waits for d as long as an interactive op would (see retryOp): a
@@ -725,7 +797,7 @@ func (b *BackendClient) waitDrain(ctx context.Context, d *writerDrain, start tim
 		case <-d.done:
 			return d.st
 		case now := <-tick.C:
-			if now.Sub(start) >= interruptAfter && ctx.Err() != nil && callerWantsOut(ctx) {
+			if now.Sub(start) >= interruptAfter && callerGone(ctx) {
 				return proto.FsError_FS_EINTR
 			}
 			if oc, ok := b.client.(interface{ outage() *outage }); ok &&

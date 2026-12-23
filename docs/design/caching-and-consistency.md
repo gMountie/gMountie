@@ -106,6 +106,10 @@ records none. Inode number and generation together are the `backend.FileID`:
   `fstat` asks the open handle and not the path. Otherwise the new content would
   be cut at the old file's size.
   Other kernels do not retry, so there the check is off.
+- *Changing attributes:* the kernel does not say whether a chmod came with a
+  descriptor. While the inode is open here, `SetAttr` names the file it is meant
+  for (`ino`, `generation`), the server refuses with `ESTALE` if the path leads to
+  another one, and the change is made through the open handle.
 - *Reconnect:* a handle is reopened by path; if that finds another file, the
   handle becomes stale instead of moving to it.
 

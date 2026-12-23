@@ -35,10 +35,10 @@ optimizations below attack this problem from the correct layer.
 
 ## 2. Implemented optimizations
 
-### 2.1 Streaming Read and Write RPCs
+### 2.1 Streaming reads
 
 The original `Read`/`Write` were unary RPCs subject to gRPC's default 4 MiB
-message ceiling. Phase 3 converted them to streaming:
+message ceiling. Reads are streamed now:
 
 - **`Read`** is a server-streaming RPC. The client sends one `ReadRequest`;
   the server emits a stream of `ReadFrame` messages, each bounded by
@@ -46,13 +46,9 @@ message ceiling. Phase 3 converted them to streaming:
   the 4 MiB ceiling for large reads and makes frame size tunable independently
   of gRPC message caps.
 
-- **`Write`** is a client-streaming RPC. The client opens a stream and sends
-  one or more `WriteFrame` messages; the first frame carries the header fields
-  (`volume`, `fd`, `session_id`, `request_id`, `offset`); subsequent frames
-  carry only `data`. The server responds once with a unary `WriteReply` after
-  the stream closes. This removes the 4 MiB ceiling for large writes and lets
-  the client pipeline large writes without waiting for each chunk's
-  acknowledgement.
+- **`Write`** is unary. It was client-streaming for a while, but a batch is at
+  most 4 MiB (`fuse.max_write_bytes`, `rpc.write_coalesce_bytes`), which fits one
+  message, and a stream that broke half-way could not be told from a refusal.
 
 Retry safety is preserved: `request_id` is generated once per logical write
 operation and reused across retry attempts, so the server's per-session
@@ -181,7 +177,7 @@ cross-goroutine drains ordered with the handle's own writes.
 With kernel writeback enabled (`fuse.writeback_cache: true`, default `false`),
 the kernel buffers writes in the page cache and issues them asynchronously,
 with up to `MaxBackground` (64) concurrent FUSE WRITE ops in flight. The
-client's per-op `streamingWrite` already handles concurrent calls, so multiple
+client's per-op `writeImpl` already handles concurrent calls, so multiple
 Write RPCs are pipelined to the server in parallel — this is what fills the WAN
 write pipe.
 
@@ -600,12 +596,12 @@ The performance-relevant knobs, their defaults, and where they live:
 
 | Key | Default | Notes |
 |---|---|---|
-| `server.frame_size_bytes` | `1048576` (1 MiB) | Per-frame ceiling for streaming Read/Write; negotiated to the client via the `Version` RPC |
+| `server.frame_size_bytes` | `1048576` (1 MiB) | Per-frame ceiling for streaming reads; negotiated to the client via the `Version` RPC |
 
 ## 7. Glossary
 
-- **Frame size** — the maximum payload (bytes) of a single `ReadFrame` or
-  `WriteFrame`. Controlled by `server.frame_size_bytes`; negotiated to the client
+- **Frame size** — the maximum payload (bytes) of a single `ReadFrame`.
+  Controlled by `server.frame_size_bytes`; negotiated to the client
   via `VersionService.Get` to cap FUSE `MaxWrite`.
 
 - **Readahead window** — the number of `readahead_chunk_bytes` chunks the client

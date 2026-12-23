@@ -44,12 +44,11 @@ func UnaryServerMetricsInterceptor(m *metrics.Metrics) grpc.UnaryServerIntercept
 }
 
 // StreamServerMetricsInterceptor records per-RPC duration and error counters
-// for streaming RPCs (Read/Write/Subscribe/Keepalive) — the hottest data-path
+// for streaming RPCs (Read/Subscribe/Keepalive) — the hottest data-path
 // methods, previously invisible to gmountie_server_request_duration_seconds
 // and rpc_errors_total. The volume label is read from the first received
 // message carrying a GetVolume getter: for server-streaming methods the
-// request passes through RecvMsg before the handler runs; for client-
-// streaming Write it is the header frame. Streams that never receive a
+// request passes through RecvMsg before the handler runs. Streams that never receive a
 // volume-carrying message (e.g. Keepalive) are tagged volume="".
 //
 // Duration here is whole-stream wall time (open → finish), not per-frame —

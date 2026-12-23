@@ -104,6 +104,9 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 	life := c.Lifetime()
 	startID := c.SessionID()
 	start := time.Now()
+	if t, ok := fuseCtx.Value(startedKey{}).(time.Time); ok {
+		start = t
+	}
 	deadline := start.Add(window)
 	backoff := retryInitialDelay
 	ambiguous := false // some attempt may have executed server-side
@@ -120,8 +123,11 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 	defer cancelBase()
 	var interrupted atomic.Bool
 	down := false // the server is known not to answer
-	if isInteractive(op, class) {
+	interactive := isInteractive(op, class)
+	if interactive || fuseCtx.Value(sharedOutageKey{}) != nil {
 		deadline, down = out.deadline(start, window), out.ongoing(start, window)
+	}
+	if interactive || fuseCtx.Value(interruptibleKey{}) != nil {
 		// Runs on its own goroutine, and only for an op that is this slow.
 		timer := time.AfterFunc(interruptAfter, func() {
 			select {
@@ -130,7 +136,7 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 				return
 			}
 			// The kernel reports only the first signal, so keep looking.
-			for !callerWantsOut(fuseCtx) {
+			for !callerGone(fuseCtx) {
 				select {
 				case <-time.After(interruptPoll):
 				case <-base.Done():
@@ -141,8 +147,6 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 			cancelBase()
 		})
 		defer timer.Stop()
-	} else if fuseCtx.Value(sharedOutageKey{}) != nil {
-		deadline, down = out.deadline(start, window), out.ongoing(start, window)
 	}
 
 	for attempt := 0; ; attempt++ {
@@ -193,7 +197,10 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		// "session not found" (Aborted) never executed, so retrying them on
 		// the new session is safe — the common case right after a restart,
 		// which used to fail the op (ENOENT). classIdempotentRead continues.
-		if c.SessionID() != startID && class == classPathMutation && ambiguous {
+		replayUnsafe := func() bool {
+			return c.SessionID() != startID && class == classPathMutation && ambiguous
+		}
+		if replayUnsafe() {
 			return zero, err
 		}
 		remaining := time.Until(deadline)
@@ -221,6 +228,9 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 			return zero, err
 		case <-base.Done():
 			return zero, errFromStatus(proto.FsError_FS_EINTR)
+		}
+		if replayUnsafe() {
+			return zero, err // the new session came up during the sleep
 		}
 		if backoff < retryMaxDelay {
 			backoff *= 2

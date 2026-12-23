@@ -141,9 +141,9 @@ func (s *WriteDrainWiringSuite) TestIdleWriteReachesTheServer() {
 			return &proto.WriteAndFlushReply{Written: uint32(len(r.Data))}, nil
 		}).Once()
 
-	_, st := h.write([]byte("one "), 0)
+	_, st := h.write(context.Background(), []byte("one "), 0)
 	s.Require().Equal(proto.FsError_FS_OK, st)
-	_, st = h.write([]byte("two"), 4)
+	_, st = h.write(context.Background(), []byte("two"), 4)
 	s.Require().Equal(proto.FsError_FS_OK, st)
 	select {
 	case got := <-sent:

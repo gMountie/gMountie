@@ -442,6 +442,15 @@ func (r *RpcServerImpl) SetAttr(ctx context.Context, request *proto.SetAttrReque
 // status (vfs.SetAttrIn). mutated reports whether any step succeeded before
 // returning, so a partial failure can still invalidate client caches.
 func applySetAttr(ctx context.Context, fs vfs.FileSystem, request *proto.SetAttrRequest, fctx *fuse.Caller) (st syscall.Errno, mutated bool) {
+	if request.Ino != 0 {
+		a, st := fs.GetAttr(ctx, request.Path, fctx)
+		if st != fuse.OK {
+			return st, false
+		}
+		if a.Ino != request.Ino || a.Flags != request.Generation {
+			return syscall.ESTALE, false
+		}
+	}
 	mutated, st = fs.SetAttr(ctx, request.Path, wireSetAttrIn(request.Valid, request.Mode, request.Uid, request.Gid, request.Size, request.Atime, request.Mtime), fctx)
 	return st, mutated
 }

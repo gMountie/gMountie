@@ -264,6 +264,10 @@ message SetAttrRequest {
   string   request_id = 11;
   string   session_id = 12;
   DelegationRequest delegation = 13;
+  // The file the change is meant for (Attr.ino and .generation), if the client
+  // has it open: ESTALE if path leads to another one by now. ino 0: any file.
+  uint64   ino        = 14;
+  uint32   generation = 15;
 }
 
 message SetAttrReply {

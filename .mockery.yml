@@ -23,7 +23,6 @@ packages:
     interfaces:
       RpcFileClient: {}
       RpcFile_ReadClient: {}
-      RpcFile_WriteClient: {}
       RpcFsClient: {}
       RpcFs_ReadDirClient: {}
       RpcFs_RecallClient: {}
