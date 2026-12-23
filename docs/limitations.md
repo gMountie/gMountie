@@ -29,6 +29,7 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 | **A disk or bind mount inside a volume** | Listed, but nobody can open it: a volume is one file system. Share it as a volume of its own. The server names it in a warning at start. |
 | **Shared writable `mmap`** | Can crash a program when the server is unreachable. [`fuse.direct_io`](./client/config.md#fuse-options) makes it fail cleanly instead. |
 | **Pipes, sockets and device files** | Cannot be created on a mount. |
+| **Files deleted while a program has them open** | Keep working, but not across a server restart: the program then gets an error. |
 | **A file replaced by another client while you open it** | The open can fail with `Stale file handle`. Open it again. |
 | **Two clients writing one file** | Without locks the last write wins. |
 | **Offline use** | None. The cache speeds up reads, but the server must be reachable. |
