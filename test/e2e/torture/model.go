@@ -516,6 +516,11 @@ func (m *model) subset(paths []string) *model {
 	return out
 }
 
+// gone stands for the content of a name that is still listed but cannot be read:
+// the mount has not heard yet that another client deleted it. Counting that as
+// deleted let the next op run into the stale name.
+func gone(err error) string { return "unreadable: " + err.Error() }
+
 // observe reads exactly paths (and records absence) under root.
 func observe(root string, paths []string) *model {
 	out := newModel()
@@ -526,18 +531,22 @@ func observe(root string, paths []string) *model {
 			continue
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			if t, err := os.Readlink(abs); err == nil {
-				out.m[p] = &node{link: t}
+			t, err := os.Readlink(abs)
+			if err != nil {
+				t = gone(err)
 			}
+			out.m[p] = &node{link: t}
 			continue
 		}
 		if fi.IsDir() {
 			out.m[p] = &node{dir: true}
 			continue
 		}
-		if b, err := os.ReadFile(abs); err == nil {
-			out.m[p] = &node{data: b}
+		b, err := os.ReadFile(abs)
+		if err != nil {
+			b = []byte(gone(err))
 		}
+		out.m[p] = &node{data: b}
 	}
 	return out
 }

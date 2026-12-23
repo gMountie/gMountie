@@ -119,8 +119,9 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 	base, cancelBase := context.WithCancel(context.WithoutCancel(fuseCtx))
 	defer cancelBase()
 	var interrupted atomic.Bool
+	down := false // the server is known not to answer
 	if isInteractive(op, class) {
-		deadline = out.deadline(start, window)
+		deadline, down = out.deadline(start, window), out.ongoing(start, window)
 		// Runs on its own goroutine, and only for an op that is this slow.
 		timer := time.AfterFunc(interruptAfter, func() {
 			select {
@@ -141,14 +142,14 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		})
 		defer timer.Stop()
 	} else if fuseCtx.Value(sharedOutageKey{}) != nil {
-		deadline = out.deadline(start, window)
+		deadline, down = out.deadline(start, window), out.ongoing(start, window)
 	}
 
 	for attempt := 0; ; attempt++ {
 		// Per-attempt ctx: carries fuseCtx values, own deadline, cancelled by
 		// the client lifetime.
 		timeout := perAttempt
-		if retrying := attempt > 0 || deadline.Before(start.Add(window)); retrying && window > 0 {
+		if (attempt > 0 || down) && window > 0 {
 			// Not the first try, or the server is known to be down: stay near
 			// the deadline. With a server that swallows packets a single
 			// attempt otherwise takes all of perAttempt.

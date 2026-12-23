@@ -337,9 +337,9 @@ func (c *attrCache) bumpParentEntry(path string) {
 // entry was updated, so the caller can stamp the path verified to keep the
 // post-write GetAttr served from cache.
 //
-// ino is the inode written to (0 = unknown): if path names another file by now,
+// id is the file written to (zero = unknown): if path names another file by now,
 // its entry is left alone.
-func (c *attrCache) bumpSize(path string, ino uint64, writtenEnd, written int64, epoch uint64) bool {
+func (c *attrCache) bumpSize(path string, id backend.FileID, writtenEnd, written int64, epoch uint64) bool {
 	// A Stat or listing in flight sampled the file before this write: it must
 	// not insert its older size afterwards (with or without an entry to bump).
 	c.gen.bump(path)
@@ -356,7 +356,7 @@ func (c *attrCache) bumpSize(path string, ino uint64, writtenEnd, written int64,
 		c.st.remove(path) // the next Stat asks the server
 		return false
 	}
-	if ino != 0 && ae.attr.Ino != ino {
+	if id.Ino != 0 && ae.attr.ID() != id {
 		return false
 	}
 	updated := *ae.attr // copy; never mutate the pointer get() shares with readers

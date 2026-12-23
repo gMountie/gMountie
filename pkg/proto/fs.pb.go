@@ -625,8 +625,8 @@ type Attr struct {
 	Gid           uint32                 `protobuf:"varint,14,opt,name=gid" json:"gid,omitempty"`
 	Rdev          uint32                 `protobuf:"varint,15,opt,name=rdev" json:"rdev,omitempty"`
 	Blksize       uint32                 `protobuf:"varint,16,opt,name=blksize" json:"blksize,omitempty"`
-	Padding       uint32                 `protobuf:"varint,17,opt,name=padding" json:"padding,omitempty"`
-	Version       uint64                 `protobuf:"varint,18,opt,name=version" json:"version,omitempty"` // Sub-spec D: VersionFromAttr(mtime, size, ctime). Zero from older clients.
+	Generation    uint32                 `protobuf:"varint,17,opt,name=generation" json:"generation,omitempty"` // tells files apart that had the same ino one after the other; 0 if the file system records no birth time
+	Version       uint64                 `protobuf:"varint,18,opt,name=version" json:"version,omitempty"`       // Sub-spec D: VersionFromAttr(mtime, size, ctime). Zero from older clients.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -773,9 +773,9 @@ func (x *Attr) GetBlksize() uint32 {
 	return 0
 }
 
-func (x *Attr) GetPadding() uint32 {
+func (x *Attr) GetGeneration() uint32 {
 	if x != nil {
-		return x.Padding
+		return x.Generation
 	}
 	return 0
 }
@@ -4113,7 +4113,7 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\twal_epoch\x18\x05 \x01(\tR\bwalEpoch\"0\n" +
 	"\bFileTime\x12\x10\n" +
 	"\x03sec\x18\x01 \x01(\x04R\x03sec\x12\x12\n" +
-	"\x04nsec\x18\x02 \x01(\rR\x04nsec\"\xb7\x03\n" +
+	"\x04nsec\x18\x02 \x01(\rR\x04nsec\"\xbd\x03\n" +
 	"\x04Attr\x12\x10\n" +
 	"\x03ino\x18\x01 \x01(\x04R\x03ino\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12\x16\n" +
@@ -4131,8 +4131,10 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\x03uid\x18\r \x01(\rR\x03uid\x12\x10\n" +
 	"\x03gid\x18\x0e \x01(\rR\x03gid\x12\x12\n" +
 	"\x04rdev\x18\x0f \x01(\rR\x04rdev\x12\x18\n" +
-	"\ablksize\x18\x10 \x01(\rR\ablksize\x12\x18\n" +
-	"\apadding\x18\x11 \x01(\rR\apadding\x12\x18\n" +
+	"\ablksize\x18\x10 \x01(\rR\ablksize\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x11 \x01(\rR\n" +
+	"generation\x12\x18\n" +
 	"\aversion\x18\x12 \x01(\x04R\aversion\";\n" +
 	"\rStatFsRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12\x12\n" +

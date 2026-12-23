@@ -71,7 +71,20 @@ type Attr struct {
 	// lightweight revalidation via GetAttrIfChanged. Zero from servers that
 	// predate Sub-spec D.
 	Version uint64
+	// Gen tells this file from an earlier one that had the same Ino; 0 if the
+	// server's file system cannot say.
+	Gen uint32
 }
+
+// FileID identifies a file for as long as it exists, also when its inode number
+// was another file's before. The zero FileID is "unknown".
+type FileID struct {
+	Ino uint64
+	Gen uint32
+}
+
+// ID returns the identity of the file a describes.
+func (a *Attr) ID() FileID { return FileID{Ino: a.Ino, Gen: a.Gen} }
 
 // SetAttrIn mirrors the FUSE SETATTR valid-bitmask (FATTR_* MODE/UID/GID/
 // SIZE/ATIME/MTIME) so one kernel SETATTR maps to one RPC. Only the value
@@ -119,17 +132,17 @@ type StatFs struct {
 	Frsize  uint32
 }
 
-// InodeHandle is implemented by leaf handles that know which inode is open.
-type InodeHandle interface {
-	Ino() uint64
+// FileIDHandle is implemented by leaf handles that know which file is open.
+type FileIDHandle interface {
+	FileID() FileID
 }
 
-// HandleIno returns the inode fh is open on, or 0 if unknown. A path may come to
+// HandleID returns the file fh is open on, or the zero FileID if unknown. A path may come to
 // name another file while the handle stays open.
-func HandleIno(fh FileHandle) uint64 {
+func HandleID(fh FileHandle) FileID {
 	for fh != nil {
-		if h, ok := fh.(InodeHandle); ok {
-			return h.Ino()
+		if h, ok := fh.(FileIDHandle); ok {
+			return h.FileID()
 		}
 		next := fh.Unwrap()
 		if next == fh {
@@ -137,7 +150,7 @@ func HandleIno(fh FileHandle) uint64 {
 		}
 		fh = next
 	}
-	return 0
+	return FileID{}
 }
 
 // FileHandle is an opaque per-open-file handle returned by Open/Create and

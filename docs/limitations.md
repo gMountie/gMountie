@@ -30,7 +30,6 @@ gMountie is alpha software. This page lists what to expect before you trust it w
 | **Shared writable `mmap`** | Can crash a program when the server is unreachable. [`fuse.direct_io`](./client/config.md#fuse-options) makes it fail cleanly instead. |
 | **Pipes, sockets and device files** | Cannot be created on a mount. |
 | **Files deleted while a program has them open** | Keep working, but not across a server restart: the program then gets an error. |
-| **A file replaced by another client while you open it** | The open can fail with `Stale file handle`. Open it again. |
 | **Two clients writing one file** | Without locks the last write wins. |
 | **Offline use** | None. The cache speeds up reads, but the server must be reachable. |
 | **Many tiny files** | Each new file needs a few round trips, so creating thousands over a slow link takes time. `rsync` onto a mount needs about four times as many as `cp`; for a first copy use `cp` or `tar`. |

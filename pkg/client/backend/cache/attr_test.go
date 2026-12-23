@@ -64,7 +64,7 @@ func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
 	s.False(hit(), "expired")
 
 	put()
-	s.c.bumpSize("b", 0, 10, 10, 0) // a write through the other name
+	s.c.bumpSize("b", backend.FileID{}, 10, 10, 0) // a write through the other name
 	s.False(hit(), "a write under another name")
 
 	put()
@@ -77,7 +77,7 @@ func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
 	s.False(hit(), "the change happened while the attr was being fetched")
 
 	put()
-	s.False(s.c.bumpSize("a", 0, 5, 5, 0))
+	s.False(s.c.bumpSize("a", backend.FileID{}, 5, 5, 0))
 	s.False(hit(), "never edited in place")
 
 	put()
@@ -101,14 +101,14 @@ func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
 // be cached after it, whether or not an entry existed to bump.
 func (s *AttrCacheTestSuite) TestWriteDiscardsStatInFlight() {
 	tok := s.c.token("f")
-	s.c.bumpSize("f", 0, 10, 10, 0)
+	s.c.bumpSize("f", backend.FileID{}, 10, 10, 0)
 	s.c.putPositiveIf("f", &backend.Attr{Size: 0}, 0, tok)
 	_, _, ok := s.c.get("f")
 	s.False(ok, "no entry to bump: the older size must still be rejected")
 
 	s.c.putPositive("f", &backend.Attr{Size: 10})
 	tok = s.c.token("f")
-	s.c.bumpSize("f", 0, 20, 10, 0)
+	s.c.bumpSize("f", backend.FileID{}, 20, 10, 0)
 	s.c.putPositiveIf("f", &backend.Attr{Size: 10}, 0, tok)
 	a, _, _ := s.c.get("f")
 	s.Require().NotNil(a)
@@ -130,7 +130,7 @@ func (s *AttrCacheTestSuite) TestRefusedBumpDropsTheOldSize() {
 		return clock()
 	}
 	s.c.attrTTL = 0
-	s.False(s.c.bumpSize("f", 0, 20, 10, 0))
+	s.False(s.c.bumpSize("f", backend.FileID{}, 20, 10, 0))
 	s.c.now = clock
 	s.True(fired)
 	_, hit, _ := s.c.get("f")

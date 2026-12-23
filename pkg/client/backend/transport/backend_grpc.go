@@ -176,6 +176,7 @@ func attrFromProto(p *proto.Attr) *backend.Attr {
 		Rdev:      p.Rdev,
 		Blksize:   p.Blksize,
 		Version:   p.Version,
+		Gen:       p.Generation,
 	}
 	// The legacy fs.go.GetAttr maps server-side ownership from Owner, not
 	// from the top-level Uid/Gid fields. Preserve that behaviour, falling

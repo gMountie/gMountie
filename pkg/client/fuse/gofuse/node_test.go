@@ -767,47 +767,59 @@ type inodeHandle struct {
 	ino uint64
 }
 
-func (h *inodeHandle) Ino() uint64                { return h.ino }
+func (h *inodeHandle) FileID() backend.FileID     { return backend.FileID{Ino: h.ino} }
 func (h *inodeHandle) Unwrap() backend.FileHandle { return nil }
 
-// openChild looks up "f" as inode known and opens it, getting a handle on inode
-// opened; a stat then says that the name is inode now.
-func (s *NodeAdapterTestSuite) openChild(known, opened, now uint64) (syscall.Errno, bool) {
-	child := s.childNode("f", known)
+// openChild opens child, getting a handle on inode opened.
+func (s *NodeAdapterTestSuite) openChild(child fs.InodeEmbedder, opened uint64) (flags uint32, errno syscall.Errno, released bool) {
 	h := &inodeHandle{ino: opened}
-	released := false
 	s.backend.EXPECT().Open(mock.Anything, "f", mock.Anything).Return(h, proto.FsError_FS_OK).Once()
-	s.backend.EXPECT().Stat(mock.Anything, "f").Return(
-		&backend.Attr{Ino: now, Mode: fuse.S_IFREG | 0o644}, proto.FsError_FS_OK).Maybe()
 	s.backend.EXPECT().Release(mock.Anything, h).RunAndReturn(
 		func(context.Context, backend.FileHandle) proto.FsError {
 			released = true
 			return proto.FsError_FS_OK
 		}).Maybe()
-	_, _, errno := child.(fs.NodeOpener).Open(context.Background(), syscall.O_RDONLY)
-	return errno, released
+	_, flags, errno = child.(fs.NodeOpener).Open(context.Background(), syscall.O_RDONLY)
+	return flags, errno, released
 }
 
-// TestOpenOfReplacedFileIsStale: the name moved to another file between lookup
-// and open. The kernel must not read the new file into the old one's pages.
-func (s *NodeAdapterTestSuite) TestOpenOfReplacedFileIsStale() {
+// TestOpenOfReplacedFile: the name moved to another file between lookup and
+// open. The kernel must not read the new file into the old one's pages: it looks
+// the name up again. When that did not help, the open succeeds without the page
+// cache, and the inode answers with the attributes of the file that is open.
+func (s *NodeAdapterTestSuite) TestOpenOfReplacedFile() {
 	if runtime.GOOS != "linux" {
 		s.T().Skip("other kernels do not retry ESTALE")
 	}
-	errno, released := s.openChild(10, 11, 11)
+	child := s.childNode("f", 10)
+	_, errno, released := s.openChild(child, 11)
 	s.Equal(syscall.ESTALE, errno)
 	s.True(released, "the refused handle must not leak")
+
+	flags, errno, released := s.openChild(child, 12)
+	s.Equal(syscall.Errno(0), errno)
+	s.False(released)
+	s.NotZero(flags & fuse.FOPEN_DIRECT_IO)
+	s.backend.EXPECT().FGetAttr(mock.Anything, mock.Anything).Return(
+		&backend.Attr{Ino: 12, Size: 1234, Mode: fuse.S_IFREG | 0o644}, proto.FsError_FS_OK).Once()
+	var out fuse.AttrOut
+	s.Equal(syscall.Errno(0), child.(fs.NodeGetattrer).Getattr(context.Background(), nil, &out))
+	s.EqualValues(1234, out.Size)
+
+	_, errno, _ = s.openChild(child, 13)
+	s.Equal(syscall.ESTALE, errno, "the next open asks for a lookup again")
 }
 
 func (s *NodeAdapterTestSuite) TestOpenOfSameFile() {
-	errno, released := s.openChild(10, 10, 10)
+	flags, errno, released := s.openChild(s.childNode("f", 10), 10)
+	s.Zero(flags)
 	s.Equal(syscall.Errno(0), errno)
 	s.False(released)
 }
 
 // TestOpenWithUnknownInode: a handle that cannot tell is not refused.
 func (s *NodeAdapterTestSuite) TestOpenWithUnknownInode() {
-	errno, _ := s.openChild(10, 0, 10)
+	_, errno, _ := s.openChild(s.childNode("f", 10), 0)
 	s.Equal(syscall.Errno(0), errno)
 }
 

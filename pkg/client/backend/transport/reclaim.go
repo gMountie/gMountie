@@ -4,6 +4,7 @@ import (
 	"context"
 	"syscall"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
@@ -88,7 +89,8 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 	if reply.Status != proto.FsError_FS_OK {
 		return errFromStatus(reply.Status)
 	}
-	if cur.ino != 0 && reply.Ino != 0 && reply.Ino != cur.ino {
+	id := openedID(reply)
+	if cur.id.Ino != 0 && id.Ino != 0 && id != cur.id {
 		// Another client replaced the file before we got here.
 		h.releaseFd(reply.Fd, live)
 		return errFromStatus(proto.FsError_FS_ESTALE)
@@ -96,7 +98,7 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 	log.Log.Info("reclaimed file handle after server restart",
 		zap.String("path", h.path.Get()),
 		zap.Uint64("old_fd", cur.fd), zap.Uint64("new_fd", reply.Fd))
-	h.state.Store(&fdState{fd: reply.Fd, sessionID: live, epoch: liveEpoch, ino: reply.Ino})
+	h.state.Store(&fdState{fd: reply.Fd, sessionID: live, epoch: liveEpoch, id: id})
 	return nil
 }
 
@@ -130,4 +132,9 @@ func errFromStatus(st proto.FsError) error { return reclaimError{st} }
 func sanitizeReopenFlags(flags uint32) uint32 {
 	const strip = uint32(syscall.O_CREAT | syscall.O_EXCL | syscall.O_TRUNC)
 	return flags &^ strip
+}
+
+// openedID is the file an Open reply is about.
+func openedID(r *proto.OpenReply) backend.FileID {
+	return backend.FileID{Ino: r.GetIno(), Gen: r.GetGeneration()}
 }

@@ -30,7 +30,8 @@ message OpenRequest {
 message OpenReply {
   uint64 fd = 1;
   FsError status = 2;
-  uint64 ino = 3;        // the opened file's inode, 0 if unknown: tells it from a later file of the same name
+  uint64 ino = 3;        // the opened file, 0 if unknown: ino and generation tell it from a later file of the same name
+  uint32 generation = 4; // see Attr.generation
 }
 
 message CreateReply {

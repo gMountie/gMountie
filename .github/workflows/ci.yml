@@ -159,6 +159,10 @@ jobs:
             echo "::error::a root-only test was skipped"
             exit 1
           fi
+      - name: systemd units, installed as in the docs
+        run: |
+          CGO_ENABLED=0 go build -o /tmp/gmountie ./cmd
+          scripts/systemd-test.sh /tmp/gmountie
 
   test-race:
     runs-on: ubuntu-latest

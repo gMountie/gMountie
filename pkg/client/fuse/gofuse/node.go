@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
@@ -59,6 +60,12 @@ type gMountieNode struct {
 	// it (fchmod/futimes arrive without a handle) run through one of these.
 	openMu    sync.Mutex
 	openFiles map[*gMountieFile]struct{}
+
+	// stale is, on a directory, the child whose open was last answered with
+	// ESTALE because the file had been replaced (see otherFile).
+	staleMu   sync.Mutex
+	staleName string
+	staleAt   time.Time
 }
 
 // NewMountieRoot constructs the root inode wrapping a FileSystemBackend.
@@ -114,7 +121,7 @@ func (n *gMountieNode) resolvedPath(ctx context.Context) (string, bool) {
 	if len(parents) <= 1 {
 		return p, ok
 	}
-	want := n.StableAttr().Ino
+	want := n.fileID()
 	for _, ip := range parents {
 		dir, ok := ip.Parent.Operations().(*gMountieNode)
 		if !ok {
@@ -125,7 +132,7 @@ func (n *gMountieNode) resolvedPath(ctx context.Context) (string, bool) {
 			continue
 		}
 		cand := childPath(dp, ip.Name)
-		if a, st := n.backend.Stat(ctx, cand); st == proto.FsError_FS_OK && a != nil && a.Ino == want {
+		if a, st := n.backend.Stat(ctx, cand); st == proto.FsError_FS_OK && a != nil && a.ID() == want {
 			return cand, true
 		}
 	}
@@ -172,7 +179,14 @@ func (n *gMountieNode) newChild(ctx context.Context, a *backend.Attr) *fs.Inode 
 	}, fs.StableAttr{
 		Mode: a.Mode,
 		Ino:  a.Ino,
+		Gen:  uint64(a.Gen),
 	})
+}
+
+// fileID is the file this inode stands for.
+func (n *gMountieNode) fileID() backend.FileID {
+	sa := n.StableAttr()
+	return backend.FileID{Ino: sa.Ino, Gen: uint32(sa.Gen)}
 }
 
 // gMountieFile is the open-file adapter satisfying fs.FileReader,
@@ -181,6 +195,9 @@ type gMountieFile struct {
 	backend backend.FileSystemBackend
 	fh      backend.FileHandle
 	node    *gMountieNode // the inode this handle is open on (set by trackOpen)
+	// other: the handle is open on another file than the inode stands for (see
+	// otherFile). It bypasses the page cache and answers for its own attributes.
+	other bool
 }
 
 // Compile-time interface assertions — these ensure the node satisfies
@@ -344,12 +361,26 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		setAttrFromBackend(&out.Attr, a)
 		return 0
 	}
+	if f := n.otherHandle(); f != nil {
+		if a, st := n.backend.FGetAttr(ctx, f.fh); st == proto.FsError_FS_OK {
+			setAttrFromBackend(&out.Attr, a)
+			return 0
+		}
+	}
 	a, st := n.backend.Stat(ctx, p)
 	if st != proto.FsError_FS_OK {
 		if fh != nil {
 			return fserr.ToErrno(st) // fstat: no path walk to retry
 		}
 		return goneIsStale(st)
+	}
+	// Another file has the name by now, and this one is still open.
+	if want := n.fileID(); a.ID() != want && want.Ino < backend.SyntheticInoBase {
+		if f := n.orphanHandle(fh); f != nil {
+			if own, st := n.backend.FGetAttr(ctx, f.fh); st == proto.FsError_FS_OK {
+				a = own
+			}
+		}
 	}
 	setAttrFromBackend(&out.Attr, a)
 	return 0
@@ -491,31 +522,74 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 	if st != proto.FsError_FS_OK {
 		return nil, 0, goneIsStale(st)
 	}
-	if n.replaced(ctx, p, h) {
+	other := n.otherFile(h)
+	if other && n.lookUpAgain() {
 		_ = n.backend.Release(ctx, h)
 		return nil, 0, syscall.ESTALE
 	}
 	var fuseFlags uint32
-	if n.wantDirectIO(p) {
+	if other || n.wantDirectIO(p) {
 		fuseFlags = fuse.FOPEN_DIRECT_IO
 	}
-	f := &gMountieFile{backend: n.backend, fh: h}
+	f := &gMountieFile{backend: n.backend, fh: h, other: other}
 	n.trackOpen(f)
+	if other {
+		// The kernel still has the size of the file it looked up. Attributes
+		// only (off < 0): that takes no lock the open could be holding.
+		_ = n.NotifyContent(-1, 0)
+	}
 	return f, fuseFlags, 0
 }
 
-// replaced reports whether h, just opened by path, is another file than the one
+// staleRetryWindow is how soon after an ESTALE another open of the same name is
+// taken for the kernel's retry: a few round trips on a slow link.
+const staleRetryWindow = 5 * time.Second
+
+// otherFile reports whether h, just opened by path, is another file than the one
 // the kernel knows as this inode: someone renamed a new file onto the name since
-// the lookup. Its data would end up among the old file's cached pages, so the
-// kernel must look the name up again (see goneIsStale). A fresh stat has to
-// confirm it, for file systems whose inode numbers are not stable.
-func (n *gMountieNode) replaced(ctx context.Context, p string, h backend.FileHandle) bool {
-	ino, want := backend.HandleIno(h), n.StableAttr().Ino
-	if !retriesStale || ino == 0 || ino == want || want >= backend.SyntheticInoBase {
+// the lookup. Its data must not mix with the old file's cached pages and size.
+func (n *gMountieNode) otherFile(h backend.FileHandle) bool {
+	id, want := backend.HandleID(h), n.fileID()
+	return retriesStale && id.Ino != 0 && id != want && want.Ino < backend.SyntheticInoBase
+}
+
+// lookUpAgain decides what to do about an otherFile: true sends the kernel to
+// look the name up again (ESTALE, see goneIsStale), which gives the new file an
+// inode of its own. The kernel does that only once per open, so a second time in
+// a row (the file is replaced faster than a round trip, or the server's file
+// system has no stable inode numbers) would fail the program's open. It is false
+// then, and the handle is used as it is.
+func (n *gMountieNode) lookUpAgain() bool {
+	name, parent := n.Parent()
+	if parent == nil {
+		return true
+	}
+	dir, ok := parent.Operations().(*gMountieNode)
+	if !ok {
+		return true
+	}
+	dir.staleMu.Lock()
+	defer dir.staleMu.Unlock()
+	if dir.staleName == name && time.Since(dir.staleAt) < staleRetryWindow {
+		dir.staleName = ""
 		return false
 	}
-	a, st := n.backend.Stat(ctx, p)
-	return st == proto.FsError_FS_OK && a.Ino == ino
+	dir.staleName, dir.staleAt = name, time.Now()
+	return true
+}
+
+// otherHandle returns a handle that is open on this inode but on another file
+// (see otherFile), or nil. While there is one, it stands for the inode: the
+// kernel's fstat names no handle, and the path leads to a third file by now.
+func (n *gMountieNode) otherHandle() *gMountieFile {
+	n.openMu.Lock()
+	defer n.openMu.Unlock()
+	for f := range n.openFiles {
+		if f.other {
+			return f
+		}
+	}
+	return nil
 }
 
 // --- Create ---

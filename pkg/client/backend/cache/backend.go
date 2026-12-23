@@ -558,7 +558,7 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 	if ast != proto.FsError_FS_OK || cur == nil {
 		return b.Inner.Read(ctx, ch.inner, off, dest)
 	}
-	if ino := backend.HandleIno(ch.inner); ino != 0 && ino != cur.Ino {
+	if id := backend.HandleID(ch.inner); id.Ino != 0 && id != cur.ID() {
 		// Another client replaced the file: the path's version and chunks are
 		// the new file's, the bytes this handle reads are the old one's.
 		return b.Inner.Read(ctx, ch.inner, off, dest)
@@ -846,7 +846,7 @@ func (b *cachedBackend) Open(ctx context.Context, p string, flags uint32) (backe
 		return nil, st
 	}
 	if a, _, pos := b.attr.get(p); pos && a.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-		if ino := backend.HandleIno(h); ino != 0 && ino != a.Ino {
+		if id := backend.HandleID(h); id.Ino != 0 && id != a.ID() {
 			b.InvalidatePath(p) // the file was replaced; what is cached is the old one's
 		}
 	}
@@ -906,7 +906,7 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 		// Evicting here turned a 1 GB Finder copy into ~28k GetAttr RPCs (Linux
 		// hides it behind the kernel attr cache; macOS does not). Release
 		// reconciles with the server's authoritative attrs.
-		b.attr.bumpSize(ch.path.Get(), backend.HandleIno(ch.inner), off+int64(n), int64(n), b.validity.currentEpoch())
+		b.attr.bumpSize(ch.path.Get(), backend.HandleID(ch.inner), off+int64(n), int64(n), b.validity.currentEpoch())
 	}
 	return n, proto.FsError_FS_OK
 }
@@ -972,7 +972,7 @@ func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off
 			// Same optimistic-update rationale as Write: allocation can grow
 			// the file, so bump the cached size and keep the entry verified
 			// rather than evicting it. Release reconciles with the server.
-			b.attr.bumpSize(ch.path.Get(), backend.HandleIno(ch.inner), int64(off+size), int64(size), b.validity.currentEpoch())
+			b.attr.bumpSize(ch.path.Get(), backend.HandleID(ch.inner), int64(off+size), int64(size), b.validity.currentEpoch())
 		}
 	}
 	return proto.FsError_FS_OK

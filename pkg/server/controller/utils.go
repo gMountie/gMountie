@@ -42,7 +42,7 @@ func toProtoAttr(a *fuse.Attr, id *service.Identity) *proto.Attr {
 		Atimensec: a.Atimensec, Mtimensec: a.Mtimensec, Ctimensec: a.Ctimensec,
 		Mode: a.Mode, Nlink: a.Nlink,
 		Owner: owner,
-		Rdev:  a.Rdev, Blksize: a.Blksize, Padding: a.Flags, // go-fuse 2.12 renamed the ABI padding word to Flags
+		Rdev:  a.Rdev, Blksize: a.Blksize, Generation: a.Flags, // see statxAt
 		Version: serverio.VersionFromAttr(a),
 	}
 }
