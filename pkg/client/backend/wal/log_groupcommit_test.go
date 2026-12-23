@@ -74,7 +74,9 @@ func (s *GroupCommitSuite) TestReadsSeeBufferedOps() {
 	ops, err := l.Replay(0)
 	s.Require().NoError(err)
 	s.Len(ops, 2, "a flush reads every op (Replay commits the batch first)")
-	s.Len(l.Prefix(2), 2)
+	ops, err = l.Prefix(2)
+	s.Require().NoError(err)
+	s.Len(ops, 2)
 	s.Require().NoError(l.Truncate(1))
 	s.Equal(int64(1), l.PendingOps())
 }
@@ -94,7 +96,7 @@ func (s *GroupCommitSuite) TestCloseCommitsAndSeqContinues() {
 	l.SetGroupCommit(time.Hour, 1000, 1<<20)
 	seq, err := l.Append(Op{Kind: OpMkdir, Path: "d"})
 	s.Require().NoError(err)
-	s.Equal(uint64(4), seq, "the seq space continues above a full truncate")
+	s.Greater(seq, uint64(4), "the seq space continues above a full truncate")
 	s.Require().NoError(l.Close())
 
 	l2 := s.open()
@@ -124,4 +126,51 @@ func (s *GroupCommitSuite) TestBufferedOpOwnsItsData() {
 	s.Require().NoError(err)
 	s.Require().Len(ops, 1)
 	s.Equal("[core]\n", string(ops[0].Data))
+}
+
+// readOnly makes every write to the log's file fail, like a full disk does.
+func (s *GroupCommitSuite) readOnly(l *BboltLog) (restore func()) {
+	reopen := func(ro bool) {
+		s.Require().NoError(l.db.Close())
+		db, err := bolt.Open(s.path, 0o600, &bolt.Options{ReadOnly: ro, Timeout: time.Second})
+		s.Require().NoError(err)
+		l.db = db
+	}
+	reopen(true)
+	return func() { reopen(false) }
+}
+
+// TestFullDiskDoesNotStrandOps: an op the disk has no room for was acknowledged,
+// so the server must still get it, and once it has, the log is empty.
+func (s *GroupCommitSuite) TestFullDiskDoesNotStrandOps() {
+	l := s.open()
+	defer func() { _ = l.Close() }()
+	l.SetGroupCommit(time.Hour, 1000, 1<<20)
+	add := func(path string) error {
+		_, err := l.Append(Op{Kind: OpWrite, Path: path, Data: []byte("x")})
+		return err
+	}
+	s.Require().NoError(add("on-disk"))
+	s.Require().NoError(l.Sync())
+	restore := s.readOnly(l)
+	s.Require().NoError(add("in-memory"))
+	s.Require().Error(l.Sync())
+	s.Require().Error(add("refused"), "nothing more is accepted")
+
+	ops, err := l.Prefix(l.LastSeq())
+	s.Require().NoError(err)
+	s.Require().Len(ops, 2)
+	s.Equal("in-memory", ops[1].Path)
+
+	s.Require().Error(l.Truncate(ops[1].Seq), "the disk still has the first one")
+	s.Zero(l.PendingOps())
+	s.Zero(l.PendingBytes())
+	ops, err = l.Replay(0)
+	s.Require().NoError(err)
+	s.Empty(ops)
+
+	restore()
+	s.Require().NoError(add("later"))
+	s.Require().NoError(l.Truncate(1))
+	s.Equal(1, onDisk(l), "the leftover is cleaned up at the next removal")
 }

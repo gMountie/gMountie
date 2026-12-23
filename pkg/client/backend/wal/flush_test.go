@@ -1124,3 +1124,27 @@ func (s *FlushSuite) TestQuarantineRefusalIsFinal() {
 	s.Require().ErrorIs(err, ErrNotDelegated)
 	s.Require().ErrorIs(err, ErrQuarantined)
 }
+
+// TestRenamedFileStaysVisibleAcrossAFlush: the flush carries the file's create,
+// but not yet the rename to its final name (the usual way to save a file).
+func (s *FlushSuite) TestRenamedFileStaysVisibleAcrossAFlush() {
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "."})
+	for _, op := range []Op{
+		{Kind: OpMkdir, Path: "d", Mode: 0o755},
+		{Kind: OpCreate, Path: "d/f.tmp", Mode: 0o644},
+		{Kind: OpWrite, Path: "d/f.tmp", Data: []byte("v2")},
+		{Kind: OpRename, Path: "d/f.tmp", NewPath: "d/f"},
+		{Kind: OpRename, Path: "d", NewPath: "e"},
+	} {
+		s.Require().NoError(s.coord.RecordOp(op))
+	}
+	for through := uint64(1); through <= 4; through++ {
+		s.coord.commitFlushed(through)
+		s.Equal("v2", string(s.coord.ReadMerge("e/f", 0, nil, 10)), "after op %d", through)
+		s.True(s.coord.OwnsFull("e/f"))
+		_, _, gone, _, _ := s.coord.Stat("d")
+		s.True(gone)
+	}
+	s.coord.commitFlushed(5)
+	s.False(s.coord.Has("e/f"), "now the server has it")
+}

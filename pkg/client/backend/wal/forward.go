@@ -1,4 +1,4 @@
-// The FileSystemBackend ops this layer passes through unchanged. They are
+// The FileSystemBackend ops this layer passes to the inner handle. They are
 // spelled out rather than promoted from an embedded PassthroughBackend so that
 // a method added to FileSystemBackend fails to compile here until someone
 // decides what this layer does with it.
@@ -13,15 +13,27 @@ import (
 )
 
 func (l *Layer) GetLk(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32, out *backend.FileLock) proto.FsError {
-	return l.Inner.GetLk(ctx, fh, owner, lk, flags, out)
+	ih, st := l.lockHandle(ctx, fh)
+	if st != proto.FsError_FS_OK {
+		return st
+	}
+	return l.Inner.GetLk(ctx, ih, owner, lk, flags, out)
 }
 
 func (l *Layer) SetLk(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
-	return l.Inner.SetLk(ctx, fh, owner, lk, flags)
+	ih, st := l.lockHandle(ctx, fh)
+	if st != proto.FsError_FS_OK {
+		return st
+	}
+	return l.Inner.SetLk(ctx, ih, owner, lk, flags)
 }
 
 func (l *Layer) SetLkw(ctx context.Context, fh backend.FileHandle, owner uint64, lk *backend.FileLock, flags uint32) proto.FsError {
-	return l.Inner.SetLkw(ctx, fh, owner, lk, flags)
+	ih, st := l.lockHandle(ctx, fh)
+	if st != proto.FsError_FS_OK {
+		return st
+	}
+	return l.Inner.SetLkw(ctx, ih, owner, lk, flags)
 }
 
 func (l *Layer) StatFs(ctx context.Context, path string) (*backend.StatFs, proto.FsError) {

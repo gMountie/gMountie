@@ -103,7 +103,9 @@ func writesSummary(w *walSummary, now time.Time) string {
 		return "direct"
 	}
 	var parts []string
-	if w.PendingOps == 0 {
+	if w.Off && w.PendingOps == 0 {
+		parts = append(parts, "direct (write caching is off on the server)")
+	} else if w.PendingOps == 0 {
 		parts = append(parts, "synced")
 	} else {
 		p := fmt.Sprintf("%d pending (%s", w.PendingOps, humanBytes(w.PendingBytes))

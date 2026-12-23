@@ -129,25 +129,30 @@ an error). Ctrl+C in the terminal of a foreground mount does the same. For a
 dead mount use `fusermount3 -uz /mountpoint` (macOS: `diskutil unmount`).
 `gmountie status` lists the active mounts.
 
-## Write cache: refused writes (`gmountie wal status`)
+## Write cache: what is not on the server (`gmountie wal`)
 
-With write caching (`wal.enabled`), writes are deferred and flushed in batches.
-If the server permanently refuses one — say its directory was removed by
-someone else in the meantime — or another client took the volume over while
-this one was away (asleep or offline for longer than the server's
-`reclaim_wait`), the writes are **not discarded**: they (and, for a refusal,
-the queued writes on the same paths) are quarantined, with their data, in
-`<cache.path>/<server>/<volume>/wal-quarantine.jsonl`, and those paths are written
-synchronously from then on (so further errors reach the application). The
-other queued writes still flush.
+With [write caching](./config.md#write-caching-wal-experimental) on, writes are kept on
+this machine first and sent in batches. Two kinds of writes can stay behind:
+
+- **Waiting:** not sent yet, for example because the mount was killed or the server was
+  away at the unmount. The next mount of the volume sends them.
+- **Refused:** the server did not take them, because its disk was full or their folder
+  was removed in the meantime, or because another client took the volume over while this
+  one was away for longer than the server's `reclaim_wait`. They are kept with their data
+  in `<cache.path>/<server>/<volume>/wal-quarantine.jsonl`, and those paths are written
+  directly from then on.
 
 ```bash
-gmountie wal status data            # list quarantined writes for volume "data"
-gmountie wal status data --clear    # drop them; remount to lift the sync mode
+gmountie wal status data                   # list both kinds for the volume "data"
+gmountie wal recover data --to ~/rescued   # turn them back into files
+gmountie wal status data --clear           # drop the refused ones; then remount
 ```
 
-The file is JSON lines (one deferred op per line, `Data` base64-encoded) if you
-need to recover a write by hand.
+`recover` writes to a new folder and changes nothing else. A file that was created through
+the cache is complete there. Of a file that the server already had, only the changed parts
+are there, and the command lists those files. Compare before you copy anything back.
+
+`gmountie unmount` exits with an error when writes stayed behind, so a script can tell.
 
 ## Common Issues
 

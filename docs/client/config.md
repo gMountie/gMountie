@@ -418,15 +418,27 @@ cache:
 
 | Key     | Type    | Default | Description |
 |---------|---------|---------|-------------|
-| enabled | boolean | false   | Client write-ahead log with server write-delegation: defers metadata mutations (create/mkdir/rename/…) and flushes them in batches, a large speedup for many small files over a high-latency link. Requires `cache.enabled`, and a server with `server.delegation.policy` set to `exclusive` or `subtree` (with the default `off` the client simply writes through). |
+| enabled | boolean | false   | Client write-ahead log with server write-delegation: keeps new files, their contents and other changes on the client first and sends them in batches, a large speedup for many small files over a high-latency link. Requires `cache.enabled`, and a server with `server.delegation.policy` set to `exclusive` or `subtree` (with the default `off` the client simply writes through). |
 | max_pending_ops | int | 10000 | Cap on deferred operations not yet flushed to the server (`0` = unbounded). At the cap a write waits for a flush. |
 | max_pending_bytes | int | 67108864 | Cap on the write payload held by deferred operations (64 MiB; `0` = unbounded). |
 | flush_timeout | duration | 60s | Bounds every background flush. A write that cannot get room under the caps within it fails with `EIO` — the server is not draining the log — rather than growing memory without bound. |
 | commit_delay | duration | 50ms | Group-commit window of the local write log: deferred operations are written to `wal.db` together (one fsync) at most this long after the first, and always before an `fsync`, a flush to the server or an unmount. A client crash can lose up to this much of writes nobody fsynced. `0` = one durable commit per operation (a 3000-file `tar x` at 40 ms RTT: 83 s with `0`, 4.5 s with the default). |
 
-**Experimental — leave it off.** Known issues remain around long
-disconnects, server restarts and multiple writers (see the
-[roadmap](../roadmap.md)); a supported single-writer mode is in progress.
+**Experimental — leave it off** unless you accept this:
+
+- **A finished copy is not on the server yet.** `cp` and `close()` return as soon as
+  the data is in the local write log. It is sent within 30 seconds, or right away on
+  `fsync`, on unmount, or when another client needs the files. If this machine or its
+  disk is lost before that, so is the data. `gmountie status` shows what is waiting.
+- **Errors can come late.** If the server has no room or refuses a write for another
+  reason, the program that wrote it may be gone already. The next `fsync`, `close` or
+  `mv` of that file fails, `gmountie unmount` exits with an error, and the data is kept:
+  see [`gmountie wal`](./cli.md#write-cache-what-is-not-on-the-server-gmountie-wal).
+- **One client at a time.** It is made for a volume that one client writes to. If this
+  one is cut off for longer than the server's `reclaim_wait` and another client opens
+  the volume, even just to list it, the unsent writes are not applied but kept.
+
+See the [roadmap](../roadmap.md) for what is still missing.
 
 ## Logging
 

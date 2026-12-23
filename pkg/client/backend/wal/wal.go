@@ -40,6 +40,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -106,6 +107,7 @@ type Coordinator struct {
 	pendingSince atomic.Int64
 	// flushFailures counts consecutive failed interval flushes.
 	flushFailures atomic.Int64
+	off           atomic.Bool // see SetOff
 
 	// cfg holds the optional flush configuration set via functional options.
 	cfg flushConfig
@@ -128,6 +130,8 @@ type Coordinator struct {
 	// quarantine, when set, keeps ops the server permanently refused instead
 	// of discarding them (D8); nil = the old discard-and-log behaviour.
 	quarantine *Quarantine
+	// refusals holds the errors of quarantined ops until somebody was told.
+	refusals refusals
 
 	// onFlushed, if set, is called with the flushed ops in processAck just before
 	// the overlay is cleared for them. The Layer wires it to invalidate the inner
@@ -259,7 +263,7 @@ func (c *Coordinator) Drain(
 			// Settle anything already pending for the path first, so the
 			// wire write cannot be overtaken by an older deferred one.
 			if c.Has(path) {
-				if st := c.Fsync(ctx); st != proto.FsError_FS_OK {
+				if st := c.FsyncOf(ctx, path); st != proto.FsError_FS_OK {
 					return st
 				}
 			}
@@ -312,7 +316,14 @@ type Stats struct {
 	FlushFailures int64
 	// Quarantined counts writes the server refused (see `gmountie wal status`).
 	Quarantined int
+	// Off: the server does not allow write caching, so writes go straight to it.
+	Off bool
+	// Dir is the folder with the write log and the quarantine.
+	Dir string
 }
+
+// SetOff records whether the server allows write caching, for Stats.
+func (c *Coordinator) SetOff(off bool) { c.off.Store(off) }
 
 // Stats returns the current write-cache state.
 func (c *Coordinator) Stats() Stats {
@@ -321,6 +332,10 @@ func (c *Coordinator) Stats() Stats {
 		PendingBytes:  c.log.PendingBytes(),
 		FlushFailures: c.flushFailures.Load(),
 		Quarantined:   c.quarantine.Len(),
+		Off:           c.off.Load(),
+	}
+	if c.quarantine != nil {
+		st.Dir = filepath.Dir(c.quarantine.path)
 	}
 	if st.PendingOps == 0 {
 		c.pendingSince.Store(0)
@@ -336,9 +351,9 @@ func (c *Coordinator) Stats() Stats {
 // the direct write must land after, not under, e.g. a deferred O_TRUNC.
 func (c *Coordinator) BeforeWire(ctx context.Context, path string) proto.FsError {
 	if !c.Has(path) {
-		return proto.FsError_FS_OK
+		return c.refusals.take(path)
 	}
-	return c.Fsync(ctx)
+	return c.FsyncOf(ctx, path)
 }
 
 // RecordOp admits, gen-stamps, and durably appends op, then applies it to the
@@ -423,9 +438,7 @@ func (c *Coordinator) RecordOp(op Op) error {
 func (c *Coordinator) commitFlushed(through uint64) {
 	c.recordMu.Lock()
 	defer c.recordMu.Unlock()
-	if through > 0 {
-		_ = c.log.Truncate(through)
-	}
+	c.truncateLogged(through)
 	remaining, err := c.log.Replay(0)
 	if err != nil {
 		// Can't re-derive the survivors — fall back to clearing everything. This

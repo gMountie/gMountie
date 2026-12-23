@@ -58,6 +58,10 @@ type walSummary struct {
 	PendingSince  time.Time `json:"pending_since,omitempty"`
 	FlushFailures int64     `json:"flush_failures,omitempty"`
 	Quarantined   int       `json:"quarantined,omitempty"`
+	// Off: the server does not allow write caching.
+	Off bool `json:"off,omitempty"`
+	// Dir holds the write log and the quarantine.
+	Dir string `json:"dir,omitempty"`
 }
 
 // mountHeartbeatInterval is how often the running mount refreshes its record's

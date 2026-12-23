@@ -20,7 +20,8 @@ Every command, every flag, one page. The binary is `gmountie` — one binary, bo
 | `gmountie ls`         | List the volumes a server exposes (same auth as `mount`).                 |
 | `gmountie user`       | Add, change, list or remove users in the server config (`user add`, `user passwd`, `user list`, `user remove`). |
 | `gmountie reload`     | Apply changed users and access rules to the running server.               |
-| `gmountie wal status` | List writes of the experimental write cache that the server refused.      |
+| `gmountie wal status <volume>`    | List writes of the experimental write cache that are not on the server.  |
+| `gmountie wal recover <volume> --to <folder>` | Turn those writes back into files.                             |
 | `gmountie config show`| Print a config file (server or client) verbatim, with secrets redacted.   |
 | `gmountie profile`    | Manage client config profiles (`profile list`).                            |
 | `gmountie genpass`    | Read a password (no-echo) and print the argon2id PHC hash to paste into the server config. |

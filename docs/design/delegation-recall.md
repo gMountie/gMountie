@@ -789,6 +789,19 @@ principal.
   either, but its ops — every op under the fenced gen — are quarantined too
   (reason `fenced`) rather than discarded, so the user can recover the work
   nobody else touched; the dead grant is dropped (`Manager.Fenced`).
+- **A quarantined op is reported once per path** (`wal/refusals.go`), like a failed
+  kernel writeback: by the next `fsync`, `close` or rename of the path, or by the
+  `fsync` of a directory above it. A rename whose source was refused fails, so a broken
+  file never replaces a good one.
+- **A full client disk strands nothing.** Ops that can't be committed to `wal.db` stay in
+  memory, new ones are refused, and a flush sends both kinds. Since the server can then be
+  ahead of the log, the sequence jumps by `seqGap` at each start; a reused number would be
+  dropped there as a duplicate. If the quarantine can't be written, the refused ops stay in
+  the log and block it until there is room.
+- **Locks on a deferred file** are taken on a server handle that is opened at the first lock
+  and closed with the file (`syntheticHandle.locks`).
+- **A flush between a file's create and its rename** keeps the overlay node of the new name
+  (`Overlay.Reset`), so a save by rename never shows the old content.
 
 ### 10.5 Proof gate
 

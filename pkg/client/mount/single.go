@@ -239,7 +239,7 @@ func (m *SingleVolumeMounterImpl) Mount(volume, mountPath string) (err error) {
 			if qerr != nil {
 				return errors.Wrap(qerr, "open wal quarantine")
 			}
-			walLog, werr := wal.Open(filepath.Join(walRoot, "wal.db"))
+			walLog, werr := wal.Open(filepath.Join(walRoot, wal.LogFile))
 			if werr != nil {
 				return errors.Wrap(werr, "open wal log")
 			}
@@ -615,6 +615,7 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 						// issues no grants, so the WAL writes through. Keep
 						// retrying at the capped backoff (the server may be
 						// reconfigured and restarted) but say so only once.
+						m.setWriteCachingOff(volume, true)
 						if !writeCachingOffLogged {
 							log.Log.Info("server has write caching disabled; WAL will write through",
 								zap.String("volume", volume))
@@ -624,6 +625,7 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 					}
 					break
 				}
+				m.setWriteCachingOff(volume, false)
 				if msg.GetHelloReply() {
 					// The server's answer to our hello: drop any grant it fenced
 					// while we were away (else our cache trusts it and new ops are
@@ -763,6 +765,16 @@ func (m *SingleVolumeMounterImpl) releaseVolume(volume string) error {
 	})
 	<-rs.done
 	return rs.err
+}
+
+// setWriteCachingOff notes, for WALStats, whether the server allows write caching.
+func (m *SingleVolumeMounterImpl) setWriteCachingOff(volume string, off bool) {
+	if m.coords == nil {
+		return
+	}
+	if c, ok := m.coords.Load(volume); ok {
+		c.SetOff(off)
+	}
 }
 
 // WALStats reports volume's write-cache state; false when write caching is

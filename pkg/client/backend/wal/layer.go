@@ -119,9 +119,16 @@ import (
 //
 // orphan is set when the file's name is unlinked or replaced while this handle
 // is open (#274): from then on the handle works on that private copy instead.
+//
+// locks is the server's handle on the file, opened when it is first locked: a
+// lock belongs to an open file and lasts until that is closed, so it can't live on
+// a transient handle.
 type syntheticHandle struct {
 	path   *backend.LivePath
 	orphan atomic.Pointer[orphanFile]
+
+	locksMu sync.Mutex
+	locks   backend.FileHandle
 }
 
 func (h *syntheticHandle) Path() string               { return h.path.Get() }
@@ -478,7 +485,7 @@ func (l *Layer) Open(ctx context.Context, path string, flags uint32) (backend.Fi
 	// the owner bit for the requested access. git's chmod 0444 followed by a
 	// read stays local (a flush per object multiplied git clone's RPCs ~300x).
 	if l.coord.PendingModeChange(path) && pendingModeDenies(l.coord, path, flags) {
-		if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
+		if st := l.coord.FsyncOf(ctx, path); st != proto.FsError_FS_OK {
 			return nil, st
 		}
 	}
@@ -505,16 +512,23 @@ func (l *Layer) Open(ctx context.Context, path string, flags uint32) (backend.Fi
 	return l.Inner.Open(ctx, path, flags)
 }
 
-// Flush for a syntheticHandle is a no-op success: the interval flusher and
-// explicit Fsync handle durability. For all other handles, flush is delegated
-// to inner (transport handles coalesce dirty data there).
+// Flush for a syntheticHandle sends nothing: the interval flusher and explicit
+// Fsync handle durability. For all other handles, flush is delegated to inner
+// (transport handles coalesce dirty data there). Either way close() reports a
+// deferred write that the server has refused by now.
 func (l *Layer) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError {
 	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
 	defer l.nsMu.RUnlock()
-	if asSynthetic(fh) != nil {
-		return proto.FsError_FS_OK
+	if sh := asSynthetic(fh); sh != nil {
+		if sh.path.Detached() {
+			return proto.FsError_FS_OK
+		}
+		return l.coord.refusals.take(sh.path.Get())
 	}
-	return l.Inner.Flush(ctx, fh)
+	if st := l.Inner.Flush(ctx, fh); st != proto.FsError_FS_OK {
+		return st
+	}
+	return l.coord.refusals.take(fh.Path())
 }
 
 // Fsync is the hard durability barrier: on return the data is on the
@@ -545,6 +559,9 @@ func (l *Layer) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) p
 		if sh.path.Detached() {
 			return proto.FsError_FS_OK // unlinked: nothing left to make durable
 		}
+		if st := l.coord.refusals.take(sh.path.Get()); st != proto.FsError_FS_OK {
+			return st
+		}
 		return l.Inner.FsyncPath(ctx, sh.path.Get(), flags&fuseFsyncFdatasync != 0)
 	}
 	if l.coord.Has(fh.Path()) {
@@ -552,7 +569,10 @@ func (l *Layer) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) p
 			return st
 		}
 	}
-	return l.Inner.Fsync(ctx, fh, flags)
+	if st := l.Inner.Fsync(ctx, fh, flags); st != proto.FsError_FS_OK {
+		return st
+	}
+	return l.coord.refusals.take(fh.Path())
 }
 
 // fuseFsyncFdatasync is FUSE_FSYNC_FDATASYNC in the fsync flags.
@@ -562,15 +582,14 @@ const fuseFsyncFdatasync = 1
 // renames and unlinks deferred beneath it, which only exist in the WAL until
 // flushed. Then the server fsyncs the path.
 func (l *Layer) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
-	if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
+	if st := l.coord.FsyncOf(ctx, path); st != proto.FsError_FS_OK {
 		return st
 	}
 	return l.Inner.FsyncPath(ctx, path, datasync)
 }
 
-// Release for a syntheticHandle is a no-op: there is no inner file descriptor
-// or transport handle to close. For all other handles, release is delegated
-// to inner.
+// Release for a syntheticHandle closes at most the handle its locks are on. For
+// all other handles, release is delegated to inner.
 func (l *Layer) Release(ctx context.Context, fh backend.FileHandle) proto.FsError {
 	l.nsMu.RLock() // see nsMu: a recorded-by-handle op vs a racing rename/unlink
 	defer l.nsMu.RUnlock()
@@ -579,6 +598,11 @@ func (l *Layer) Release(ctx context.Context, fh backend.FileHandle) proto.FsErro
 		l.synthMu.Lock()
 		delete(l.synth, sh)
 		l.synthMu.Unlock()
+		sh.locksMu.Lock()
+		defer sh.locksMu.Unlock()
+		if sh.locks != nil {
+			return l.Inner.Release(ctx, sh.locks)
+		}
 		return proto.FsError_FS_OK
 	}
 	return l.Inner.Release(ctx, fh)
@@ -698,11 +722,39 @@ func (l *Layer) innerFor(ctx context.Context, fh backend.FileHandle, flags uint3
 	return ih, func() { _ = l.Inner.Release(ctx, ih) }, proto.FsError_FS_OK
 }
 
+// lockHandle returns the inner handle that fh's locks are on.
+func (l *Layer) lockHandle(ctx context.Context, fh backend.FileHandle) (backend.FileHandle, proto.FsError) {
+	sh := asSynthetic(fh)
+	if sh == nil {
+		return fh, proto.FsError_FS_OK
+	}
+	l.nsMu.RLock() // see nsMu
+	defer l.nsMu.RUnlock()
+	sh.locksMu.Lock()
+	defer sh.locksMu.Unlock()
+	if sh.locks != nil {
+		return sh.locks, proto.FsError_FS_OK
+	}
+	// A write lock needs a writable handle; the file's mode may not allow one.
+	st := proto.FsError_FS_OK
+	for _, flags := range []uint32{syscall.O_RDWR, syscall.O_RDONLY, syscall.O_WRONLY} {
+		var ih backend.FileHandle
+		if ih, _, st = l.innerFor(ctx, sh, flags); st == proto.FsError_FS_OK {
+			sh.locks = ih
+			break
+		}
+		if st != proto.FsError_FS_EACCES {
+			break
+		}
+	}
+	return sh.locks, st
+}
+
 // settle applies path's pending WAL state (a synchronous flush) so a
 // server-side op on it sees the caller's writes.
 func (l *Layer) settle(ctx context.Context, path string) proto.FsError {
 	if l.coord.Has(path) {
-		return l.coord.Fsync(ctx)
+		return l.coord.FsyncOf(ctx, path)
 	}
 	return proto.FsError_FS_OK
 }
@@ -918,6 +970,7 @@ func (l *Layer) Create(ctx context.Context, parent, name string, flags, mode uin
 		if !ok {
 			return nil, nil, proto.FsError_FS_EIO
 		}
+		l.coord.refusals.take(path) // of a file that had this name
 		return l.newSynthetic(path), attr, proto.FsError_FS_OK
 	case stderrors.Is(err, ErrNotDelegated):
 		return l.Inner.Create(ctx, parent, name, flags, mode)
@@ -967,6 +1020,7 @@ func (l *Layer) Unlink(ctx context.Context, path string) proto.FsError {
 	}
 	if st == proto.FsError_FS_OK {
 		l.open.Unlink(path)
+		l.coord.refusals.take(path) // nobody will miss those bytes
 	} else {
 		undo()
 	}
@@ -1091,6 +1145,10 @@ func (l *Layer) rename(ctx context.Context, oldPath, newPath string, flags uint3
 		if st := l.coord.Fsync(ctx); st != proto.FsError_FS_OK {
 			return st
 		}
+	}
+	// A file whose content the server refused must not replace a good one.
+	if st := l.coord.refusals.takeTree(oldPath); st != proto.FsError_FS_OK {
+		return st
 	}
 	st := l.Inner.Rename(ctx, oldPath, newPath, flags)
 	if st == proto.FsError_FS_OK {
