@@ -122,8 +122,10 @@ func (s *WalCmdSuite) TestUnmountTellsAboutUnsentWrites() {
 	q, err := wal.OpenQuarantine(filepath.Join(dir, wal.QuarantineFile))
 	s.Require().NoError(err)
 	s.Require().NoError(q.Add([]wal.QuarantinedOp{{Op: wal.Op{Kind: wal.OpWrite, Path: "f"}, Reason: "refused"}}))
-	s.Require().ErrorContains(unsentWrites(&out, st), "refused 1 of the last")
-	st.WAL.Quarantined = 1
+	s.Require().ErrorContains(unsentWrites(&out, st), "refused 1 cached write(s) of this mount")
+	st.WAL.Quarantined = 1 // it was known already, which changes nothing
+	s.Require().ErrorContains(unsentWrites(&out, st), "refused 1 cached write(s) of this mount")
+	st.WAL.QuarantinedBefore = 1
 	s.Require().NoError(unsentWrites(&out, st))
 	s.Contains(out.String(), "refused earlier")
 }

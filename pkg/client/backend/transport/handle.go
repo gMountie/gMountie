@@ -81,6 +81,9 @@ func (h *grpcFileHandle) Path() string { return h.path.Get() }
 // invariant to terminate its walk.
 func (h *grpcFileHandle) Unwrap() backend.FileHandle { return h }
 
+// Detached implements the check behind backend.Detached.
+func (h *grpcFileHandle) Detached() bool { return h.path.Detached() }
+
 // resolveHandle walks the FileHandle.Unwrap chain looking for the
 // *grpcFileHandle leaf. Returns nil if no such leaf exists in the chain
 // (the per-fd op then fails fast with EBADF). The walk terminates when

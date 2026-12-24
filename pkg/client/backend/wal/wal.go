@@ -147,6 +147,13 @@ type Coordinator struct {
 
 	// flushMu serialises all Apply streams (Flush, Replay, Fsync, interval, size).
 	flushMu flushMuType
+	// sentThrough, superseded and batchBytes are guarded by flushMu.
+	// sentThrough: the server may have applied ops up to this seq although it did
+	// not confirm them. superseded is the set of the flush at hand; batchBytes is
+	// the size of its batches (see applyBatch).
+	sentThrough uint64
+	superseded  map[uint64]bool
+	batchBytes  int
 
 	// recordMu makes a RecordOp's (log.Append + overlay.Apply) atomic with the
 	// flush path's (log.Truncate + overlay rebuild) in commitFlushed, so an op
@@ -196,6 +203,8 @@ func NewCoordinator(mgr *delegation.Manager, log *BboltLog, overlay *Overlay, op
 		log:       log,
 		overlay:   overlay,
 		flushStop: make(chan struct{}),
+		// An earlier process may have sent what it left in the log.
+		sentThrough: log.LastSeq(),
 	}
 	c.capCond = sync.NewCond(&c.capMu)
 	for _, opt := range opts {
@@ -316,6 +325,8 @@ type Stats struct {
 	FlushFailures int64
 	// Quarantined counts writes the server refused (see `gmountie wal status`).
 	Quarantined int
+	// QuarantinedBefore is how many of them are from before this mount.
+	QuarantinedBefore int
 	// Off: the server does not allow write caching, so writes go straight to it.
 	Off bool
 	// Dir is the folder with the write log and the quarantine.
@@ -328,11 +339,12 @@ func (c *Coordinator) SetOff(off bool) { c.off.Store(off) }
 // Stats returns the current write-cache state.
 func (c *Coordinator) Stats() Stats {
 	st := Stats{
-		PendingOps:    c.log.PendingOps(),
-		PendingBytes:  c.log.PendingBytes(),
-		FlushFailures: c.flushFailures.Load(),
-		Quarantined:   c.quarantine.Len(),
-		Off:           c.off.Load(),
+		PendingOps:        c.log.PendingOps(),
+		PendingBytes:      c.log.PendingBytes(),
+		FlushFailures:     c.flushFailures.Load(),
+		Quarantined:       c.quarantine.Len(),
+		QuarantinedBefore: c.quarantine.before(),
+		Off:               c.off.Load(),
 	}
 	if c.quarantine != nil {
 		st.Dir = filepath.Dir(c.quarantine.path)
@@ -630,9 +642,7 @@ func (c *Coordinator) finalFlush(maxSeq uint64) error {
 	deadline := time.Now().Add(window)
 	backoff := 100 * time.Millisecond
 	for {
-		ctx, cancel := c.flushCtx()
-		err := c.Flush(ctx, maxSeq)
-		cancel()
+		err := c.Flush(context.Background(), maxSeq)
 		if err == nil || !isTransientFlushErr(err) || window < 0 || time.Now().After(deadline) {
 			return err
 		}

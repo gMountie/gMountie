@@ -23,10 +23,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc/codes"
@@ -53,6 +55,9 @@ type fakeWatermarkStore struct {
 	mu      sync.Mutex
 	records map[watermark.Key]watermark.Record
 	advLog  []advanceCall
+	// beforeAdvance, when set, returns false for an advance that a killed server
+	// does not get to.
+	beforeAdvance func() bool
 }
 
 type advanceCall struct {
@@ -73,6 +78,9 @@ func (f *fakeWatermarkStore) Get(k watermark.Key) (watermark.Record, error) {
 func (f *fakeWatermarkStore) Advance(k watermark.Key, wm uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.beforeAdvance != nil && !f.beforeAdvance() {
+		return errors.New("killed")
+	}
 	r := f.records[k]
 	if wm > r.Watermark {
 		r.Watermark = wm
@@ -133,6 +141,7 @@ type stubApplyStream struct {
 	// endErr, when set, is returned after the last op instead of io.EOF (a
 	// broken stream).
 	endErr error
+	ended  bool // endErr was returned
 }
 
 func newStubApplyStream(ctx context.Context, ops ...*proto.WalOp) *stubApplyStream {
@@ -150,6 +159,7 @@ func (s *stubApplyStream) Recv() (*proto.WalOp, error) {
 	defer s.mu.Unlock()
 	if s.pos >= len(s.ops) {
 		if s.endErr != nil {
+			s.ended = true
 			return nil, s.endErr
 		}
 		return nil, io.EOF
@@ -1171,4 +1181,110 @@ func (s *ApplySuite) TestApply_RefusesPrivilegedXattrs() {
 		s.Equal(op.Seq, stream.acked.FailedSeq)
 		s.Equal(proto.FsError_FS_EPERM, stream.acked.Fserr)
 	}
+}
+
+// TestApply_CrashAnywhereEndsInTheSameTree: a server that dies has applied ops
+// that it did not record. The client sends them again, marked, and the tree must
+// end up as if nothing had happened, wherever that was.
+func (s *ApplySuite) TestApply_CrashAnywhereEndsInTheSameTree() {
+	caller := CreateCaller(0, 0, 0)
+	create := func(p string, mode uint32) *proto.WalOp {
+		return &proto.WalOp{Op: &proto.WalOp_Create{Create: &proto.CreateRequest{Volume: s.vol, Caller: caller, Path: p, Mode: mode}}}
+	}
+	write := func(p, data string) *proto.WalOp {
+		return &proto.WalOp{Op: &proto.WalOp_Write{Write: &proto.WriteOp{Volume: s.vol, Caller: caller, Path: p, Data: []byte(data)}}}
+	}
+	rename := func(a, b string) *proto.WalOp {
+		return &proto.WalOp{Op: &proto.WalOp_Rename{Rename: &proto.RenameRequest{Volume: s.vol, Caller: caller, OldName: a, NewName: b}}}
+	}
+	mkdir := func(p string) *proto.WalOp { return mkdirOp(s.vol, p, 0, s.sessionID, "") }
+	unlink := func(p string) *proto.WalOp { return unlinkOp(s.vol, p, 0, s.sessionID, "") }
+	rmdir := func(p string) *proto.WalOp {
+		return &proto.WalOp{Op: &proto.WalOp_Rmdir{Rmdir: &proto.RmdirRequest{Volume: s.vol, Caller: caller, Path: p}}}
+	}
+	symlink := &proto.WalOp{Op: &proto.WalOp_Symlink{Symlink: &proto.SymlinkRequest{Volume: s.vol, Caller: caller, Target: "b", LinkPath: "l"}}}
+	chmod := &proto.WalOp{Op: &proto.WalOp_SetAttr{SetAttr: &proto.SetAttrRequest{Volume: s.vol, Caller: caller, Path: "ro", Valid: fuse.FATTR_MODE, Mode: 0o400}}}
+	ops := []*proto.WalOp{
+		create("a", 0o644), write("a", "first, and longer"), rename("a", "b"),
+		create("a", 0o644), write("a", "second"), rename("a", "c"), // a name used twice
+		write("b", "B"), create("t", 0o644), write("t", "new"), rename("t", "b"), // replaces a changed file
+		mkdir("d"), create("d/f", 0o644), write("d/f", "f"), rename("d", "e"),
+		mkdir("d"), create("d/g", 0o644), write("d/g", "g"), unlink("d/g"), rmdir("d"),
+		symlink, unlink("l"), create("l", 0o644), write("l", "a file now"),
+		create("ro", 0o444), write("ro", "read-only"), chmod,
+		create("x", 0o644), write("x", "x"), rename("x", "y"), rename("y", "z"),
+		unlink("old"), create("old", 0o644), write("old", "o"),
+	}
+	for i, op := range ops {
+		op.Seq = uint64(i + 1)
+	}
+	// mark says what the client does about ops that it has sent before.
+	mark := func(sent int) {
+		gone := map[string]bool{}
+		for i := len(ops) - 1; i >= 0; i-- {
+			op := ops[i]
+			op.MaybeApplied, op.Superseded = i < sent, false
+			if !op.MaybeApplied {
+				continue
+			}
+			_, paths := walOpKindPath(op)
+			for _, p := range strings.Split(paths, " -> ") {
+				op.Superseded = op.Superseded || gone[p] || gone[filepath.Dir(p)]
+			}
+			if op.GetRename() != nil || op.GetUnlink() != nil || op.GetRmdir() != nil {
+				gone[strings.Split(paths, " -> ")[0]] = true
+			}
+		}
+	}
+	want := map[string]string{
+		"b": "new", "c": "second", "e/f": "f", "l": "a file now", "ro": "read-only", "z": "x", "old": "o",
+	}
+	for i := range (len(ops) + 1) * (len(ops) + 1) {
+		acked, crash := i/(len(ops)+1), i%(len(ops)+1)
+		if crash < acked {
+			continue
+		}
+		s.Run(fmt.Sprintf("%d-%d", acked, crash), func() {
+			s.TearDownTest()
+			s.SetupTest()
+			s.bindVolume(s.vol)
+			mark(0)
+			s.Require().NoError(os.WriteFile(filepath.Join(s.dir, "old"), []byte("server's"), 0o600))
+			s.Require().NoError(s.server.Apply(newStubApplyStream(s.ctxWithSession(), ops[:acked]...)))
+			first := newStubApplyStream(s.ctxWithSession(), ops[acked:crash]...)
+			first.endErr = errors.New("killed")
+			s.wmStore.beforeAdvance = func() bool { return !first.ended }
+			s.Require().Error(s.server.Apply(first))
+
+			s.wmStore.beforeAdvance = nil
+			mark(crash)
+			again := newStubApplyStream(s.ctxWithSession(), ops[acked:]...)
+			s.Require().NoError(s.server.Apply(again))
+			s.Equal(proto.FsError_FS_OK, again.acked.GetFserr(), "seq %d", again.acked.GetFailedSeq())
+
+			got := map[string]string{}
+			s.Require().NoError(filepath.WalkDir(s.dir, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				b, err := os.ReadFile(p)
+				rel, _ := filepath.Rel(s.dir, p)
+				got[rel] = string(b)
+				return err
+			}))
+			s.Equal(want, got)
+			s.NoDirExists(filepath.Join(s.dir, "d"))
+		})
+	}
+}
+
+// TestApply_RepeatedOpKeepsRealFailures: being sent again is no reason to drop
+// data. Without a later op that explains it, a missing folder is somebody's doing.
+func (s *ApplySuite) TestApply_RepeatedOpKeepsRealFailures() {
+	s.bindVolume(s.vol)
+	op := s.walCreate("gone/f", 1, 0)
+	op.MaybeApplied = true
+	stream := newStubApplyStream(s.ctxWithSession(), op)
+	s.Require().NoError(s.server.Apply(stream))
+	s.Equal(proto.FsError_FS_ENOENT, stream.acked.GetFserr())
 }

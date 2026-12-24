@@ -3797,7 +3797,12 @@ type WalOp struct {
 	// The server keys the dedup watermark and the revoked-gen fence by
 	// (identity, volume, wal_epoch); a fresh epoch never collides with another
 	// epoch's already-applied seqs.
-	WalEpoch      string `protobuf:"bytes,22,opt,name=wal_epoch,json=walEpoch" json:"wal_epoch,omitempty"`
+	WalEpoch string `protobuf:"bytes,22,opt,name=wal_epoch,json=walEpoch" json:"wal_epoch,omitempty"`
+	// maybe_applied: this op was sent before and never acknowledged, so the server
+	// may have applied it already. superseded: a later op that was sent before too
+	// removed or renamed its path, which can therefore be missing now.
+	MaybeApplied  bool `protobuf:"varint,23,opt,name=maybe_applied,json=maybeApplied" json:"maybe_applied,omitempty"`
+	Superseded    bool `protobuf:"varint,24,opt,name=superseded" json:"superseded,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3957,6 +3962,20 @@ func (x *WalOp) GetWalEpoch() string {
 		return x.WalEpoch
 	}
 	return ""
+}
+
+func (x *WalOp) GetMaybeApplied() bool {
+	if x != nil {
+		return x.MaybeApplied
+	}
+	return false
+}
+
+func (x *WalOp) GetSuperseded() bool {
+	if x != nil {
+		return x.Superseded
+	}
+	return false
 }
 
 type isWalOp_Op interface {
@@ -4444,7 +4463,7 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x12\n" +
 	"\x04path\x18\x03 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x04 \x01(\tR\trequestId\"\x8d\x05\n" +
+	"request_id\x18\x04 \x01(\tR\trequestId\"\xd2\x05\n" +
 	"\x05WalOp\x121\n" +
 	"\x06create\x18\x01 \x01(\v2\x17.gmountie.CreateRequestH\x00R\x06create\x12)\n" +
 	"\x05write\x18\x02 \x01(\v2\x11.gmountie.WriteOpH\x00R\x05write\x12.\n" +
@@ -4460,7 +4479,11 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\arelease\x18\v \x01(\v2\x13.gmountie.ReleaseOpH\x00R\arelease\x12\x10\n" +
 	"\x03seq\x18\x14 \x01(\x04R\x03seq\x12\x10\n" +
 	"\x03gen\x18\x15 \x01(\x04R\x03gen\x12\x1b\n" +
-	"\twal_epoch\x18\x16 \x01(\tR\bwalEpochB\x04\n" +
+	"\twal_epoch\x18\x16 \x01(\tR\bwalEpoch\x12#\n" +
+	"\rmaybe_applied\x18\x17 \x01(\bR\fmaybeApplied\x12\x1e\n" +
+	"\n" +
+	"superseded\x18\x18 \x01(\bR\n" +
+	"supersededB\x04\n" +
 	"\x02op\"p\n" +
 	"\bApplyAck\x12\x1c\n" +
 	"\twatermark\x18\x01 \x01(\x04R\twatermark\x12\x1d\n" +

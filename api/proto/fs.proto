@@ -507,6 +507,11 @@ message WalOp {
   // (identity, volume, wal_epoch); a fresh epoch never collides with another
   // epoch's already-applied seqs.
   string wal_epoch = 22;
+  // maybe_applied: this op was sent before and never acknowledged, so the server
+  // may have applied it already. superseded: a later op that was sent before too
+  // removed or renamed its path, which can therefore be missing now.
+  bool maybe_applied = 23;
+  bool superseded = 24;
 }
 
 // ApplyAck is the single terminal reply to the Apply client-streaming RPC.

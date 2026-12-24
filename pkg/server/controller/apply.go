@@ -36,6 +36,12 @@ package controller
 //     applyCheckpointOps applied ops, and best-effort when the stream breaks,
 //     so a long batch cut off mid-way is not replayed from its start.
 //
+//  7. Repeats: a server that dies between applying an op and recording it gets
+//     the op again, marked maybe_applied. Applying the ops since the last
+//     checkpoint a second time must end in the same tree: repeatedOp settles the
+//     ones that then fail, and replayGuard adds the checkpoints without which one
+//     would succeed on the wrong file.
+//
 // Create, WriteOp, and all path ops are path-based (no client fd): the server
 // opens/writes/closes a transient handle internally, using vfs.File.Flush
 // then Release. All three emit cache-invalidation events so subscribers see
@@ -107,6 +113,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		id          service.Identity
 		boundOwner  *proto.Owner // caller owner fs/id are bound to
 		checkpoint  uint64       // watermark last durably advanced
+		guard       replayGuard
 	)
 
 	// sendAck is the single exit path — always persists before acking.
@@ -290,8 +297,19 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			boundOwner = caller.GetOwner()
 		}
 
+		if committed > checkpoint && guard.before(op) {
+			if advErr := r.watermark.Advance(wmKey, committed); advErr != nil {
+				return errors.Wrap(advErr, "apply: checkpoint watermark")
+			}
+			checkpoint = committed
+			guard = replayGuard{}
+		}
+
 		// Dispatch the op.
 		st := r.applyWalOp(ctx, fs, &id, wmKey.Volume, op)
+		if st != fuse.OK && op.GetMaybeApplied() {
+			st = r.repeatedOp(ctx, fs, wmKey.Volume, op, st)
+		}
 		if st != fuse.OK {
 			kind, path := walOpKindPath(op)
 			if r.idempotentSkip(ctx, fs, op, st) {
@@ -316,11 +334,12 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 			return sendAck(seq, fserr.FromErrno(st))
 		}
 		committed = seq
-		if committed-checkpoint >= applyCheckpointOps {
+		if guard.after(op) || committed-checkpoint >= applyCheckpointOps {
 			if advErr := r.watermark.Advance(wmKey, committed); advErr != nil {
 				return errors.Wrap(advErr, "apply: checkpoint watermark")
 			}
 			checkpoint = committed
+			guard = replayGuard{}
 		}
 	}
 }
@@ -510,6 +529,110 @@ func (r *RpcServerImpl) idempotentSkip(ctx context.Context, fs vfs.FileSystem, o
 		return errno == syscall.ENOENT
 	case *proto.WalOp_Rmdir:
 		return errno == syscall.ENOENT
+	}
+	return false
+}
+
+// repeatedOp turns the failure st of an op that may have been applied before into
+// success, if that is why it failed. Anything else stays a failure: the client
+// then keeps the data.
+func (r *RpcServerImpl) repeatedOp(ctx context.Context, fs vfs.FileSystem, volume string, op *proto.WalOp, st syscall.Errno) syscall.Errno {
+	switch st {
+	case syscall.EEXIST, syscall.EACCES, syscall.ENOENT, syscall.ENOTDIR, syscall.EISDIR, syscall.ENOTEMPTY, syscall.ENODATA:
+	default:
+		return st
+	}
+	exists := func(path string, caller *proto.Caller) bool { return existingFileMode(ctx, fs, path, caller) != 0 }
+	switch v := op.Op.(type) {
+	case *proto.WalOp_Create:
+		// It is there from the first time: empty it, the writes follow again.
+		if existingFileMode(ctx, fs, v.Create.GetPath(), v.Create.GetCaller())&syscall.S_IFMT == syscall.S_IFREG {
+			return r.emptyFile(ctx, fs, volume, v.Create)
+		}
+	case *proto.WalOp_Rename:
+		if st == syscall.ENOENT && exists(v.Rename.GetNewName(), v.Rename.GetCaller()) {
+			return fuse.OK
+		}
+	case *proto.WalOp_Rmdir:
+		if st == syscall.ENOTEMPTY {
+			return fuse.OK // a later op made it again
+		}
+	}
+	if op.GetSuperseded() && st != syscall.EACCES {
+		return fuse.OK // the path is gone, or something else, because of a later op
+	}
+	return st
+}
+
+// emptyFile truncates the file that a repeated create finds.
+func (r *RpcServerImpl) emptyFile(ctx context.Context, fs vfs.FileSystem, volume string, req *proto.CreateRequest) syscall.Errno {
+	fctx := createCaller(req.Caller)
+	file, st := openForDeferredWrite(ctx, fs, req.Path, fctx)
+	if st != fuse.OK {
+		return st
+	}
+	defer file.Release()
+	if _, st := file.SetAttr(&vfs.SetAttrIn{Valid: fuse.FATTR_SIZE}); st != fuse.OK {
+		return st
+	}
+	attr, _ := fs.GetAttr(ctx, req.Path, fctx)
+	r.emitMutatedAttr(ctx, volume, req.Path, attr)
+	return fuse.OK
+}
+
+// replayGuard tells when the ops applied since the last checkpoint must be
+// recorded before the next one is applied, because applying them again on top of
+// it would change the wrong file:
+//   - "rename a b", then a new a: the repeated rename would move the new a;
+//   - "write b", then "rename a b": the repeated write would go to the new b;
+//   - "mkdir d", "rename d e": the repeated rename would find e in the way.
+type replayGuard struct {
+	moved   map[string]bool // renamed away
+	changed map[string]bool // created or changed
+	dirs    map[string]bool // made
+}
+
+// before reports whether a checkpoint has to come before op.
+func (g *replayGuard) before(op *proto.WalOp) bool {
+	switch v := op.Op.(type) {
+	case *proto.WalOp_Create:
+		return g.moved[v.Create.GetPath()]
+	case *proto.WalOp_Mkdir:
+		return g.moved[v.Mkdir.GetPath()]
+	case *proto.WalOp_Symlink:
+		return g.moved[v.Symlink.GetLinkPath()]
+	case *proto.WalOp_Rename:
+		to := v.Rename.GetNewName()
+		return g.moved[to] || g.changed[to]
+	}
+	return false
+}
+
+// after notes that op was applied, and reports whether a checkpoint has to follow.
+func (g *replayGuard) after(op *proto.WalOp) bool {
+	add := func(m *map[string]bool, path string) {
+		if *m == nil {
+			*m = map[string]bool{}
+		}
+		(*m)[path] = true
+	}
+	switch v := op.Op.(type) {
+	case *proto.WalOp_Create:
+		add(&g.changed, v.Create.GetPath())
+	case *proto.WalOp_Write:
+		add(&g.changed, v.Write.GetPath())
+	case *proto.WalOp_SetAttr:
+		add(&g.changed, v.SetAttr.GetPath())
+	case *proto.WalOp_SetXattr:
+		add(&g.changed, v.SetXattr.GetPath())
+	case *proto.WalOp_RemoveXattr:
+		add(&g.changed, v.RemoveXattr.GetPath())
+	case *proto.WalOp_Mkdir:
+		add(&g.dirs, v.Mkdir.GetPath())
+	case *proto.WalOp_Rename:
+		add(&g.moved, v.Rename.GetOldName())
+		add(&g.changed, v.Rename.GetNewName())
+		return g.dirs[v.Rename.GetOldName()]
 	}
 	return false
 }

@@ -768,12 +768,14 @@ principal.
 ### 10.4 Bounded resources
 
 - `wal.max_pending_ops` (10000) / `wal.max_pending_bytes` (64 MiB): at the
-  cap a write waits for a drain flush and fails `EIO` after
-  `wal.flush_timeout` (60 s). It does **not** fall back to a synchronous op:
+  cap a write waits for a drain flush and fails `EIO` when the server takes
+  nothing for `wal.flush_timeout` (60 s). It does **not** fall back to a synchronous op:
   that could reach the server ahead of the same path's older pending ops,
   which would then overwrite it on replay.
-- Startup replay and every flush go through bounded Apply batches; background
-  flushes are bounded by `flush_timeout`; the log tracks pending ops / bytes /
+- Startup replay and every flush go through bounded Apply batches. Each may
+  take `flush_timeout` plus the time of its bytes at 32 KiB/s, and their size
+  follows the speed of the line (`applyBatch`); a flush as a whole has no limit
+  while it makes progress. The log tracks pending ops / bytes /
   last seq instead of being scanned per fsync, tick or write.
 - The server chart requires `statePersistence.enabled` with a policy set.
 - **Refused ops are quarantined, not discarded (D8).** On a permanent ordered
@@ -798,8 +800,16 @@ principal.
   ahead of the log, the sequence jumps by `seqGap` at each start; a reused number would be
   dropped there as a duplicate. If the quarantine can't be written, the refused ops stay in
   the log and block it until there is room.
+- **A server that dies mid-batch gets ops again that it applied but did not record.** The
+  client marks them `maybe_applied`, and `superseded` where a later one of them removed or
+  renamed the path. A repeated create empties the file it finds; a repeated op whose path is
+  gone is skipped only if a later op explains that, else it is refused as usual and its data
+  kept. Some orders would still end in the wrong file (`rename a b`, a new `a`, crash: the
+  repeated rename moves the new `a`), so the server records its progress before or after
+  those ops (`replayGuard`).
 - **Locks on a deferred file** are taken on a server handle that is opened at the first lock
-  and closed with the file (`syntheticHandle.locks`).
+  and closed with the file (`syntheticHandle.locks`). The same handle serves the file if its
+  name is unlinked or replaced after a flush, while it is still open.
 - **A flush between a file's create and its rename** keeps the overlay node of the new name
   (`Overlay.Reset`), so a save by rename never shows the old content.
 

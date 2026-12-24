@@ -149,10 +149,11 @@ gmountie wal status data --clear           # drop the refused ones; then remount
 ```
 
 `recover` writes to a new folder and changes nothing else. A file that was created through
-the cache is complete there. Of a file that the server already had, only the changed parts
-are there, and the command lists those files. Compare before you copy anything back.
+the cache, or emptied and written again, is complete there. Of any other file that the
+server already had, only the changed parts are there, and the command lists those files. Compare before you copy anything back.
 
-`gmountie unmount` exits with an error when writes stayed behind, so a script can tell.
+`gmountie unmount` waits for cached writes to arrive, and exits with an error when some
+stayed behind or were refused since the volume was mounted, so a script can tell.
 
 ## Common Issues
 

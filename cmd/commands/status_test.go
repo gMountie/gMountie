@@ -128,7 +128,7 @@ func (s *StatusSuite) TestHeartbeatWritesHealthAndStops() {
 				}
 				return false, sessionProblem(status.Error(codes.Unauthenticated, "no"))
 			},
-			func() *walSummary { return &walSummary{PendingOps: 3, PendingBytes: 4096} }, stop)
+			func() *walSummary { return &walSummary{PendingOps: 3, PendingBytes: 4096} }, func() bool { return false }, stop)
 	}()
 
 	// Let a beat land, then flip health and wait for it to propagate (fixed
@@ -185,4 +185,40 @@ func (s *StatusSuite) TestRenderWarnsAboutAnotherServerVersion() {
 	s.Contains(render("v0.37.0"), "/mnt/a: this mount runs gmountie 0.38.0 and its server v0.37.0")
 	s.NotContains(render("v0.38.0"), "warning")
 	s.NotContains(render(""), "warning")
+}
+
+// TestHeartbeatTellsAboutWaitingWritesAtOnce: "synced" some seconds too long is
+// what makes somebody unplug the network cable.
+func (s *StatusSuite) TestHeartbeatTellsAboutWaitingWritesAtOnce() {
+	saved := mountStatePoll
+	mountStatePoll = 5 * time.Millisecond
+	defer func() { mountStatePoll = saved }()
+	var pending atomic.Int64
+	var unmounting atomic.Bool
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		runMountHeartbeat(mountState{Mountpoint: "/mnt/w", PID: 7}, func() (bool, string) { return true, "" },
+			func() *walSummary { return &walSummary{PendingOps: pending.Load()} }, unmounting.Load, stop)
+	}()
+	record := func(want func(mountState) bool) {
+		s.Eventually(func() bool {
+			st, ok, err := findMountState("/mnt/w")
+			return err == nil && ok && st.WAL != nil && want(st)
+		}, 2*time.Second, 5*time.Millisecond)
+	}
+	record(func(st mountState) bool { return st.WAL.PendingOps == 0 })
+	pending.Store(2)
+	record(func(st mountState) bool { return st.WAL.PendingOps == 2 })
+	pending.Store(0)
+	record(func(st mountState) bool { return st.WAL.PendingOps == 0 })
+	unmounting.Store(true)
+	record(func(st mountState) bool { return mountStatusOf(st, time.Now()) == mountStatusLeaving })
+
+	// Somebody else mounts there meanwhile.
+	s.Require().NoError(writeMountState(mountState{Mountpoint: "/mnt/w", PID: 8}))
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	<-done
+	s.True(ownsMountState("/mnt/w", 8))
 }

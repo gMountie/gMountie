@@ -66,3 +66,18 @@ func (s *RecoverSuite) TestReadPendingLeavesARunningMountAlone() {
 	s.Require().NoError(err)
 	s.Len(ops, 1)
 }
+
+// TestEmptiedFileIsComplete: "echo x > f" empties the server's file first, so
+// nothing of it is missing.
+func (s *RecoverSuite) TestEmptiedFileIsComplete() {
+	res, err := Recover([]Op{
+		{Seq: 1, Kind: OpSetAttr, Path: "f", Valid: backend.FATTR_SIZE},
+		{Seq: 2, Kind: OpWrite, Path: "f", Data: []byte("x")},
+		{Seq: 3, Kind: OpWrite, Path: "g", Data: []byte("tail"), Offset: 4},
+		{Seq: 4, Kind: OpSetAttr, Path: "g", Valid: backend.FATTR_SIZE, Size: 6},
+	}, s.T().TempDir())
+	s.Require().NoError(err)
+	s.Equal([]string{"f"}, res.Files)
+	s.Equal([]string{"g"}, res.Partial)
+	s.Empty(res.Skipped)
+}
