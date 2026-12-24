@@ -67,9 +67,9 @@ func isUnanswered(err error) bool {
 type opClass int
 
 const (
-	classIdempotentRead opClass = iota // GetAttr/Access/*XAttr get/ReadDir/Readlink/StatFs — safe across a new session
-	classFdOp                          // Read/Write/Flush/Fsync/Release/Allocate/locks — fd dies on a new session
-	classPathMutation                  // Mkdir/Rmdir/Rename/Symlink/Link/Unlink/SetAttr/SetXAttr — replay-unsafe on a new session
+	classRepeatable   opClass = iota // GetAttr/Access/*XAttr get/ReadDir/Readlink/StatFs, SetAttr — safe across a new session
+	classFdOp                        // Read/Write/Flush/Fsync/Release/Allocate/locks — fd dies on a new session
+	classPathMutation                // Mkdir/Rmdir/Rename/Symlink/Link/Unlink/SetXAttr — replay-unsafe on a new session
 )
 
 // retryClient is the slice of the gRPC Client that retryOp depends on.
@@ -95,7 +95,7 @@ var _ retryClient = (grpcclient.Client)(nil)
 // it also shares its retry window with the ops before it (outage). Transient
 // errors (Unavailable/DeadlineExceeded) retry with backoff until the window
 // elapses; permanent errors return immediately. On a session-id change
-// (Create-fallback recovery), only classIdempotentRead keeps retrying — fd-ops
+// (Create-fallback recovery), only classRepeatable keeps retrying — fd-ops
 // and path-mutations stop because their fd is dead / the new idempotency cache
 // is empty.
 func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opClass, perAttempt time.Duration, fn func(context.Context) (T, error)) (T, error) {
@@ -211,7 +211,7 @@ func retryTransfer[T any](c retryClient, fuseCtx context.Context, op string, cla
 		// could surface a spurious EEXIST/ENOENT. Attempts refused with
 		// "session not found" (Aborted) never executed, so retrying them on
 		// the new session is safe — the common case right after a restart,
-		// which used to fail the op (ENOENT). classIdempotentRead continues.
+		// which used to fail the op (ENOENT). classRepeatable continues.
 		replayUnsafe := func() bool {
 			return c.SessionID() != startID && class == classPathMutation && ambiguous
 		}

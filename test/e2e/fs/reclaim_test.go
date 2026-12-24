@@ -302,6 +302,32 @@ func (s *ReclaimAcrossRestartSuite) TestWriteFDSurvivesServerRestartNoTruncation
 		len(got), sidBefore, sidAfter)
 }
 
+// TestReadOnlyFileSurvivesServerRestart: a program may take away its own write
+// permission while it still writes the file, as git does for each object.
+func (s *ReclaimAcrossRestartSuite) TestReadOnlyFileSurvivesServerRestart() {
+	for name, mode := range map[string]os.FileMode{"readonly": 0o444, "none": 0} {
+		src := filepath.Join(s.volume.GetSrcPath(), name)
+		f, err := os.OpenFile(filepath.Join(s.volume.GetMountPath(), name), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+		s.Require().NoError(err)
+		_, err = f.WriteString("before ")
+		s.Require().NoError(err)
+		s.Require().NoError(f.Chmod(mode))
+
+		s.waitForNewSession(s.ctx.GetClient().SessionID())
+
+		_, err = f.WriteString("after")
+		s.Require().NoError(err, name)
+		s.Require().NoError(f.Close(), name)
+		fi, err := os.Stat(src)
+		s.Require().NoError(err)
+		s.Equal(mode, fi.Mode().Perm(), "the mode is as the program left it")
+		s.Require().NoError(os.Chmod(src, 0o600))
+		got, err := os.ReadFile(src)
+		s.Require().NoError(err)
+		s.Equal("before after", string(got))
+	}
+}
+
 func TestReclaimAcrossRestart(t *testing.T) {
 	suite.Run(t, new(ReclaimAcrossRestartSuite))
 }

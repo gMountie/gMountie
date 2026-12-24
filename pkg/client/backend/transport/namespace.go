@@ -23,7 +23,7 @@ func (b *BackendClient) Stat(ctx context.Context, path string) (*backend.Attr, p
 	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK {
 		return nil, st
 	}
-	res, err := retryOp(b.client, ctx, "GetAttr", classIdempotentRead, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, "GetAttr", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetAttrReply, error) {
 			return b.client.Fs().GetAttr(ctx, &proto.GetAttrRequest{
 				Volume: b.volume,
@@ -48,7 +48,7 @@ func (b *BackendClient) GetAttrIfChanged(ctx context.Context, path string, known
 	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK { // see Stat
 		return nil, false, st
 	}
-	reply, err := retryOp(b.client, ctx, "GetAttrIfChanged", classIdempotentRead, b.client.MetaTimeout(),
+	reply, err := retryOp(b.client, ctx, "GetAttrIfChanged", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetAttrIfChangedReply, error) {
 			return b.client.Fs().GetAttrIfChanged(ctx, &proto.GetAttrIfChangedRequest{
 				Volume:       b.volume,
@@ -100,7 +100,7 @@ func (b *BackendClient) ListDir(ctx context.Context, path string) ([]backend.Dir
 			return nil, st
 		}
 	}
-	res, err := retryOp(b.client, ctx, "ReadDir", classIdempotentRead, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, "ReadDir", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (listDirResult, error) {
 			stream, err := b.client.Fs().ReadDir(ctx, &proto.ReadDirRequest{
 				Volume:    b.volume,
@@ -156,7 +156,7 @@ func (b *BackendClient) ListDir(ctx context.Context, path string) ([]backend.Dir
 
 // Access mirrors access(2). Idempotent.
 func (b *BackendClient) Access(ctx context.Context, path string, mode uint32) proto.FsError {
-	res, err := retryOp(b.client, ctx, "Access", classIdempotentRead, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, "Access", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.AccessReply, error) {
 			return b.client.Fs().Access(ctx, &proto.AccessRequest{
 				Volume: b.volume,
@@ -176,7 +176,7 @@ func (b *BackendClient) Access(ctx context.Context, path string, mode uint32) pr
 // Idempotent: a repeated fsync is a no-op, so transient errors retry. Bounded
 // by the I/O timeout, since an fsync waits on the server's disk.
 func (b *BackendClient) FsyncPath(ctx context.Context, path string, datasync bool) proto.FsError {
-	res, err := retryOp(b.client, ctx, "FsyncPath", classIdempotentRead, b.client.IOTimeout(),
+	res, err := retryOp(b.client, ctx, "FsyncPath", classRepeatable, b.client.IOTimeout(),
 		func(ctx context.Context) (*proto.FsyncPathReply, error) {
 			return b.client.Fs().FsyncPath(ctx, &proto.FsyncPathRequest{
 				Volume: b.volume, Caller: callerFromCtx(ctx), Path: path, Datasync: datasync,
@@ -191,7 +191,7 @@ func (b *BackendClient) FsyncPath(ctx context.Context, path string, datasync boo
 
 // Readlink returns the target string of a symbolic link. Idempotent.
 func (b *BackendClient) Readlink(ctx context.Context, path string) (string, proto.FsError) {
-	res, err := retryOp(b.client, ctx, "Readlink", classIdempotentRead, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, "Readlink", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.ReadlinkReply, error) {
 			return b.client.Fs().Readlink(ctx, &proto.ReadlinkRequest{
 				Volume: b.volume, Caller: callerFromCtx(ctx), Path: path,
@@ -226,8 +226,21 @@ func mutatePath[Rep any](
 	statusOf func(Rep) proto.FsError,
 	logFields ...zap.Field,
 ) (Rep, proto.FsError) {
+	return mutateAs(b, ctx, op, classPathMutation, fn, statusOf, logFields...)
+}
+
+// mutateAs is mutatePath for a mutation of another retry class.
+func mutateAs[Rep any](
+	b *BackendClient,
+	ctx context.Context,
+	op string,
+	class opClass,
+	fn func(ctx context.Context, requestID string) (Rep, error),
+	statusOf func(Rep) proto.FsError,
+	logFields ...zap.Field,
+) (Rep, proto.FsError) {
 	requestID := uuid.NewString() // outside retryOp: stable across attempts for idempotency
-	res, err := retryOp(b.client, ctx, op, classPathMutation, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, op, class, b.client.MetaTimeout(),
 		func(ctx context.Context) (Rep, error) {
 			return fn(ctx, requestID)
 		})
@@ -297,7 +310,7 @@ func (b *BackendClient) Link(ctx context.Context, oldPath, newPath string) (*bac
 
 // StatFs returns filesystem statistics for the volume containing path.
 func (b *BackendClient) StatFs(ctx context.Context, path string) (*backend.StatFs, proto.FsError) {
-	res, err := retryOp(b.client, ctx, "StatFs", classIdempotentRead, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, "StatFs", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.StatFsReply, error) {
 			return b.client.Fs().StatFs(ctx, &proto.StatFsRequest{Volume: b.volume, Path: path},
 				grpc.WaitForReady(true))
@@ -320,7 +333,7 @@ func (b *BackendClient) StatFs(ctx context.Context, path string) (*backend.StatF
 
 // GetXAttr returns extended-attribute bytes. Idempotent.
 func (b *BackendClient) GetXAttr(ctx context.Context, path, attr string) ([]byte, proto.FsError) {
-	res, err := retryOp(b.client, ctx, "GetXAttr", classIdempotentRead, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, "GetXAttr", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetXAttrReply, error) {
 			return b.client.Fs().GetXAttr(ctx, &proto.GetXAttrRequest{
 				Volume: b.volume, Caller: callerFromCtx(ctx), Path: path, Attribute: attr,
@@ -384,7 +397,7 @@ func (b *BackendClient) RemoveXAttr(ctx context.Context, path, attr string) prot
 
 // ListXAttr returns extended-attribute names. Idempotent.
 func (b *BackendClient) ListXAttr(ctx context.Context, path string) ([]string, proto.FsError) {
-	res, err := retryOp(b.client, ctx, "ListXAttr", classIdempotentRead, b.client.MetaTimeout(),
+	res, err := retryOp(b.client, ctx, "ListXAttr", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.ListXAttrReply, error) {
 			return b.client.Fs().ListXAttr(ctx, &proto.ListXAttrRequest{
 				Volume: b.volume, Caller: callerFromCtx(ctx), Path: path,
@@ -538,9 +551,9 @@ func timeToFileTime(t *time.Time) *proto.FileTime {
 
 // SetAttr applies the fields named by in.Valid in one RPC, replacing the
 // removed Truncate/Chmod/Chown/Utimens fan-out (up to 4 serial RPCs + a
-// trailing GetAttr → 1 RPC). Mutating — the request_id is allocated ONCE outside
-// retryOp so all attempts within the same session hit the server's
-// idempotency cache; classPathMutation stops the retry on a session change.
+// trailing GetAttr → 1 RPC). It sets absolute values, so unlike the other
+// mutations it is repeated on a new session too: doing it twice gives the same
+// result, and Ino/Generation keep it on the file it was meant for.
 // On success the reply's final attrs are returned, so callers skip the
 // trailing Stat. A nil Attr with proto.FsError_FS_OK means the server omitted the
 // attrs (its post-apply stat failed); callers fall back to Stat.
@@ -551,7 +564,7 @@ func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.Set
 	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK {
 		return nil, st
 	}
-	res, st := mutatePath(b, ctx, "SetAttr",
+	res, st := mutateAs(b, ctx, "SetAttr", classRepeatable,
 		func(ctx context.Context, requestID string) (*proto.SetAttrReply, error) {
 			return b.client.Fs().SetAttr(ctx, &proto.SetAttrRequest{
 				Volume:     b.volume,

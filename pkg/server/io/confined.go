@@ -659,7 +659,8 @@ func (c *ConfinedLoopbackFileSystem) openConfinedDirFile(name string) (*os.File,
 
 // openLeafForXattr opens an O_PATH handle to `name` confined beneath the
 // volume root. Linux xattr syscalls have no *at variants, so we operate
-// on the fd via /proc/self/fd/N.
+// on the fd via /proc/self/fd/N. A symlink is opened itself, never what it
+// points at: the client's kernel has already followed the links it should.
 func (c *ConfinedLoopbackFileSystem) openLeafForXattr(name string) (int, error) {
 	parentFd, leaf, err := c.confinedResolve(name)
 	if err != nil {
@@ -667,7 +668,7 @@ func (c *ConfinedLoopbackFileSystem) openLeafForXattr(name string) (int, error) 
 	}
 	defer func() { _ = unix.Close(parentFd) }()
 	return unix.Openat2(parentFd, leaf, &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Flags:   unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC,
 		Resolve: resolveHow,
 	})
 }

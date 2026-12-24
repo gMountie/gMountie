@@ -5,6 +5,7 @@ import (
 	stdio "io"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -668,6 +669,55 @@ func (s *BackendClientTestSuite) TestSetAttr() {
 	s.Assert().Equal(uint64(7), attr.Ino)
 	s.Assert().Equal(uint64(1024), attr.Size)
 	s.Assert().Equal(uint32(1000), attr.Uid)
+}
+
+// TestSetAttrIsRepeatedOnANewSession: it sets absolute values, so a chmod whose
+// reply was lost in a server crash succeeds once the server is back.
+func (s *BackendClientTestSuite) TestSetAttrIsRepeatedOnANewSession() {
+	var session atomic.Value
+	session.Store("A")
+	client := grpcmocks.NewMockClient(s.T())
+	client.EXPECT().Fs().Return(s.fsClient).Maybe()
+	client.EXPECT().MetaTimeout().Return(time.Second).Maybe()
+	client.EXPECT().RetryWindow().Return(5 * time.Second).Maybe()
+	client.EXPECT().Lifetime().Return(context.Background()).Maybe()
+	client.EXPECT().Metrics().Return(nil).Maybe()
+	client.EXPECT().PerFileConfig().Return(grpcclient.PerFileConfig{}).Maybe()
+	client.EXPECT().SessionID().RunAndReturn(func() string { return session.Load().(string) }).Maybe()
+
+	s.fsClient.EXPECT().SetAttr(mock.Anything, mock.Anything, mock.Anything).
+		Run(func(context.Context, *proto.SetAttrRequest, ...grpc.CallOption) { session.Store("B") }).
+		Return(nil, status.Error(codes.Unavailable, "crashed")).Once()
+	s.fsClient.EXPECT().SetAttr(mock.Anything, mock.MatchedBy(func(req *proto.SetAttrRequest) bool {
+		return req.SessionId == "B" && req.Mode == 0o600 && req.Ino == 5
+	}), mock.Anything).Return(&proto.SetAttrReply{}, nil).Once()
+
+	_, st := NewBackendClient(client, "testVolume").SetAttr(context.Background(), "/f",
+		backend.SetAttrIn{Valid: backend.FATTR_MODE, Mode: 0o600, File: backend.FileID{Ino: 5}})
+	s.Equal(proto.FsError_FS_OK, st)
+}
+
+// TestKilledProcessDoesNotWaitToUnlock: the kernel unlocks the files of a dying
+// process and waits for that, so with the server away it could not be killed.
+func (s *BackendClientTestSuite) TestKilledProcessDoesNotWaitToUnlock() {
+	client := grpcmocks.NewMockClient(s.T())
+	client.EXPECT().File().Return(s.fileClient).Maybe()
+	client.EXPECT().RetryWindow().Return(time.Minute).Maybe()
+	client.EXPECT().Lifetime().Return(context.Background()).Maybe()
+	client.EXPECT().Metrics().Return(nil).Maybe()
+	client.EXPECT().PerFileConfig().Return(grpcclient.PerFileConfig{}).Maybe()
+	client.EXPECT().SessionID().Return("A").Maybe()
+	s.fileClient.EXPECT().SetLk(mock.Anything, mock.Anything, mock.Anything).
+		Return(nil, status.Error(codes.Unavailable, "down")).Maybe()
+
+	h := newGrpcFileHandle(client, "testVolume", "f", 1, 0, nil, time.Second, "A", "epoch-1", grpcclient.PerFileConfig{})
+	h.fileClient = s.fileClient
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	st := NewBackendClient(client, "testVolume").SetLk(ctx, h, 1, &backend.FileLock{Typ: syscall.F_UNLCK}, 0)
+	s.Equal(proto.FsError_FS_EINTR, st)
+	s.Less(time.Since(start), 20*time.Second)
 }
 
 // TestSetAttr_MasksNonWireValidBits: only the six contract bits may reach

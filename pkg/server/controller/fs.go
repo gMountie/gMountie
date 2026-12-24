@@ -577,7 +577,7 @@ func (r *RpcServerImpl) GetAttrIfChanged(ctx context.Context, request *proto.Get
 	// recall failure can't travel in-band as FS_EAGAIN. codes.Unavailable is
 	// this handler's native failure channel already (see the stat-failure
 	// branch below) and is exactly the code retryOp treats as transient for
-	// classIdempotentRead, so the client re-issues the whole call — including
+	// classRepeatable, so the client re-issues the whole call — including
 	// arbitration — within rpc.retry_window. That is the same "back off and
 	// retry" contract FS_EAGAIN carries elsewhere, delivered the only way
 	// this RPC's reply allows. A persistently failing recall spins the client's

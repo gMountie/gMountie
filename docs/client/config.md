@@ -391,6 +391,9 @@ Enabled by default. The disk tier persists chunks and metadata under
 | xattr\_ttl              | duration | 5m       | TTL for cached xattr names/values (advisory; never an enforcement decision) |
 | statfs\_ttl             | duration | 10s      | TTL for cached `statfs` (free-space) results                            |
 
+The process needs more memory than `memory_max_bytes`: about half of it again,
+plus around 100 MiB, when the cache is full. Lower the setting on a small machine.
+
 `memory_max_bytes` is validated to the range [0, 68719476736] (0 to
 64 GiB) and `disk_max_bytes` to [0, ∞). 0 disables that tier's byte
 budget — entries still age out on TTL but nothing is force-evicted on

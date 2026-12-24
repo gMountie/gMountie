@@ -59,6 +59,9 @@ func (b *BackendClient) SetLk(ctx context.Context, fh backend.FileHandle, owner 
 	if h == nil {
 		return proto.FsError_FS_EBADF
 	}
+	// Closing a file unlocks it, and a killed process must not wait for that
+	// while the server is away. Its files are closed next, which drops the lock.
+	ctx = withInterruptible(ctx)
 	// The lock is given up or changed: what was written under it must be on the
 	// server before the next holder reads the file.
 	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {

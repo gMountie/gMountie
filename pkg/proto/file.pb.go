@@ -90,13 +90,17 @@ func (x *FileLock) GetPid() uint32 {
 }
 
 type OpenRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Volume        string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
-	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller" json:"caller,omitempty"`
-	Path          string                 `protobuf:"bytes,3,opt,name=path" json:"path,omitempty"`
-	Flags         uint32                 `protobuf:"varint,4,opt,name=flags" json:"flags,omitempty"`
-	SessionId     string                 `protobuf:"bytes,5,opt,name=session_id,json=sessionId" json:"session_id,omitempty"`
-	RequestId     string                 `protobuf:"bytes,6,opt,name=request_id,json=requestId" json:"request_id,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Volume    string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
+	Caller    *Caller                `protobuf:"bytes,2,opt,name=caller" json:"caller,omitempty"`
+	Path      string                 `protobuf:"bytes,3,opt,name=path" json:"path,omitempty"`
+	Flags     uint32                 `protobuf:"varint,4,opt,name=flags" json:"flags,omitempty"`
+	SessionId string                 `protobuf:"bytes,5,opt,name=session_id,json=sessionId" json:"session_id,omitempty"`
+	RequestId string                 `protobuf:"bytes,6,opt,name=request_id,json=requestId" json:"request_id,omitempty"`
+	// Set to open a file again after the server lost it: the file that was open.
+	// Its owner gets it back even if they have made it read-only since.
+	Ino           uint64 `protobuf:"varint,7,opt,name=ino" json:"ino,omitempty"`
+	Generation    uint32 `protobuf:"varint,8,opt,name=generation" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -171,6 +175,20 @@ func (x *OpenRequest) GetRequestId() string {
 		return x.RequestId
 	}
 	return ""
+}
+
+func (x *OpenRequest) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
+}
+
+func (x *OpenRequest) GetGeneration() uint32 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
 }
 
 type OpenReply struct {
@@ -2245,7 +2263,7 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\x05start\x18\x01 \x01(\x04R\x05start\x12\x10\n" +
 	"\x03end\x18\x02 \x01(\x04R\x03end\x12$\n" +
 	"\x03typ\x18\x03 \x01(\x0e2\x12.gmountie.LockTypeR\x03typ\x12\x10\n" +
-	"\x03pid\x18\x04 \x01(\rR\x03pid\"\xb7\x01\n" +
+	"\x03pid\x18\x04 \x01(\rR\x03pid\"\xe9\x01\n" +
 	"\vOpenRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
 	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x12\n" +
@@ -2254,7 +2272,11 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x05 \x01(\tR\tsessionId\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x06 \x01(\tR\trequestId\"x\n" +
+	"request_id\x18\x06 \x01(\tR\trequestId\x12\x10\n" +
+	"\x03ino\x18\a \x01(\x04R\x03ino\x12\x1e\n" +
+	"\n" +
+	"generation\x18\b \x01(\rR\n" +
+	"generation\"x\n" +
 	"\tOpenReply\x12\x0e\n" +
 	"\x02fd\x18\x01 \x01(\x04R\x02fd\x12)\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12\x10\n" +

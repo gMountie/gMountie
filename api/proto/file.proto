@@ -25,6 +25,10 @@ message OpenRequest {
   uint32 flags = 4;
   string session_id = 5;
   string request_id = 6;
+  // Set to open a file again after the server lost it: the file that was open.
+  // Its owner gets it back even if they have made it read-only since.
+  uint64 ino = 7;
+  uint32 generation = 8;
 }
 
 message OpenReply {

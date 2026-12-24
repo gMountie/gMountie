@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"sync"
 	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/common/fsconv"
@@ -11,8 +12,11 @@ import (
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
+	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -41,6 +45,7 @@ type RpcFileServerImpl struct {
 	streamer  *service.ReadStreamer
 	bus       serverio.EventBus
 	arbiter   *delegation.Arbiter
+	reopenMu  sync.Mutex // see reopen
 	proto.UnimplementedRpcFileServer
 }
 
@@ -146,6 +151,9 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 			return &proto.OpenReply{Status: st}, nil
 		}
 		file, s := fs.Open(ctx, request.Path, request.Flags, createCaller(request.Caller))
+		if s == syscall.EACCES && request.Ino != 0 {
+			file, s = r.reopen(ctx, fs, request)
+		}
 		reply := &proto.OpenReply{Status: fserr.FromErrno(s)}
 		if s == fuse.OK {
 			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
@@ -163,6 +171,44 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 		}
 		return reply, nil
 	})
+}
+
+// reopen opens a file for a client that had it open before the server restarted
+// and may not open it any more. A program can take away its own permission while
+// it still uses the file (git does, for every object it writes), and only the
+// owner of a file can give it back. So the permission is given back for the
+// moment of the open, with the rights of the caller, whom the kernel stops if
+// the file is not theirs.
+func (r *RpcFileServerImpl) reopen(ctx context.Context, fs vfs.FileSystem, request *proto.OpenRequest) (vfs.File, syscall.Errno) {
+	r.reopenMu.Lock() // another reopen of the file must not take the open mode for the real one
+	defer r.reopenMu.Unlock()
+	caller := createCaller(request.Caller)
+	a, st := fs.GetAttr(ctx, request.Path, caller)
+	if st != fuse.OK {
+		return nil, syscall.EACCES
+	}
+	if a.Ino != request.Ino || a.Flags != request.Generation {
+		return nil, syscall.ESTALE
+	}
+	mode, needed := a.Mode&0o7777, uint32(syscall.S_IRUSR)
+	switch request.Flags & syscall.O_ACCMODE {
+	case syscall.O_WRONLY:
+		needed = syscall.S_IWUSR
+	case syscall.O_RDWR:
+		needed = syscall.S_IRUSR | syscall.S_IWUSR
+	}
+	if mode&needed == needed {
+		return fs.Open(ctx, request.Path, request.Flags, caller) // not a matter of the owner's bits
+	}
+	if _, st := fs.SetAttr(ctx, request.Path, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: mode | needed}, caller); st != fuse.OK {
+		return nil, syscall.EACCES
+	}
+	file, st := fs.Open(ctx, request.Path, request.Flags, caller)
+	if _, back := fs.SetAttr(ctx, request.Path, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: mode}, caller); back != fuse.OK {
+		log.Log.Warn("could not restore the mode of a reopened file",
+			zap.String("volume", request.Volume), zap.String("path", request.Path), zap.Error(back))
+	}
+	return file, st
 }
 
 // stillAllowed closes the new fd again when a reload took the volume away since
