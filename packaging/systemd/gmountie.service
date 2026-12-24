@@ -14,7 +14,7 @@ Group=gmountie
 ExecStart=/usr/local/bin/gmountie serve -c /etc/gmountie/server.yaml
 # Applies changed users, passwords and access rules without a restart. Other
 # changes need `systemctl restart`. A file with a mistake fails the reload.
-ExecReload=/usr/local/bin/gmountie serve --check -c /etc/gmountie/server.yaml
+ExecReload=/usr/local/bin/gmountie reload --check -c /etc/gmountie/server.yaml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s
@@ -27,9 +27,10 @@ StateDirectoryMode=0700
 Environment=XDG_STATE_HOME=/var/lib
 
 # Sandboxing. The file system is read-only except for the shared folders: list
-# every volume's path here.
+# every volume's path here. With the "-", a missing folder is reported by the
+# server itself and does not get in the way of a reload.
 ProtectSystem=strict
-ReadWritePaths=/srv/shared
+ReadWritePaths=-/srv/shared
 # Remove this line to share a folder under /home.
 ProtectHome=true
 PrivateTmp=true

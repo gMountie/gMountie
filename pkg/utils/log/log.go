@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"sync/atomic"
 
 	"github.com/pkg/errors"
@@ -63,6 +64,40 @@ func (c *swapCore) Write(e zapcore.Entry, fields []zapcore.Field) error {
 	return c.get().Write(e, fields)
 }
 func (c *swapCore) Sync() error { return c.get().Sync() }
+
+// plainErrors logs an error as its message. By itself zap adds the stack trace
+// that pkg/errors keeps, which only helps when debugging.
+type plainErrors struct{ zapcore.Core }
+
+func (c plainErrors) With(fields []zapcore.Field) zapcore.Core {
+	return plainErrors{c.Core.With(withoutStacks(fields))}
+}
+
+func (c plainErrors) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.Enabled(e.Level) {
+		return ce.AddCore(e, c)
+	}
+	return ce
+}
+
+func (c plainErrors) Write(e zapcore.Entry, fields []zapcore.Field) error {
+	return c.Core.Write(e, withoutStacks(fields))
+}
+
+// message has an error's text and hides its other methods from zap.
+type message struct{ err error }
+
+func (m message) Error() string { return m.err.Error() }
+
+func withoutStacks(fields []zapcore.Field) []zapcore.Field {
+	out := slices.Clone(fields)
+	for i, f := range out {
+		if err, ok := f.Interface.(error); ok && f.Type == zapcore.ErrorType {
+			out[i].Interface = message{err}
+		}
+	}
+	return out
+}
 
 // globalsHijacked records the HijackGlobals opt-in so subsequent Reconfigure
 // calls keep the process globals pointing at the rebuilt logger.
@@ -124,7 +159,11 @@ func Reconfigure(cfg LogConfig, sink io.Writer) error {
 		encCfg.EncodeTime = zapcore.ISO8601TimeEncoder
 		enc = zapcore.NewJSONEncoder(encCfg)
 	}
-	current.set(zapcore.NewCore(enc, zapcore.AddSync(sink), lvl))
+	core := zapcore.NewCore(enc, zapcore.AddSync(sink), lvl)
+	if lvl > zapcore.DebugLevel {
+		core = plainErrors{core}
+	}
+	current.set(core)
 
 	if globalsHijacked {
 		return applyGlobalHijack()

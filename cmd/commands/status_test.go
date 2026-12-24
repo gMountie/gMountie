@@ -122,11 +122,10 @@ func (s *StatusSuite) TestHeartbeatWritesHealthAndStops() {
 	go func() {
 		defer close(done)
 		runMountHeartbeat(mountState{Mountpoint: "/mnt/hb", Volume: "v", PID: 7},
-			func() (bool, string) {
-				if healthy.Load() {
-					return true, ""
+			func(st *mountState) {
+				if st.Healthy = healthy.Load(); !st.Healthy {
+					st.Problem = sessionProblem(status.Error(codes.Unauthenticated, "no"))
 				}
-				return false, sessionProblem(status.Error(codes.Unauthenticated, "no"))
 			},
 			func() *walSummary { return &walSummary{PendingOps: 3, PendingBytes: 4096} }, func() bool { return false }, stop)
 	}()
@@ -198,7 +197,7 @@ func (s *StatusSuite) TestHeartbeatTellsAboutWaitingWritesAtOnce() {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		runMountHeartbeat(mountState{Mountpoint: "/mnt/w", PID: 7}, func() (bool, string) { return true, "" },
+		runMountHeartbeat(mountState{Mountpoint: "/mnt/w", PID: 7}, func(st *mountState) { st.Healthy = true },
 			func() *walSummary { return &walSummary{PendingOps: pending.Load()} }, unmounting.Load, stop)
 	}()
 	record := func(want func(mountState) bool) {

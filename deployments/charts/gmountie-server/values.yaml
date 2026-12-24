@@ -141,14 +141,14 @@ config:
   auth:
     type: basic
     users:
-      - username: demo
+      - username: admin
         password_hash: '$argon2id$v=19$m=65536,t=3,p=4$Zu3uhLZjJNWQzIBQNevo3w$iqBrNtSWBuE6I7dCzQNRHZtPd/zUA8tTG3KnpyQAnew'
-        volumes: ["*"]   # all volumes; or name them: [data]
+        volumes: ["*"]   # all volumes; or name them: [shared]
   # One or more volumes. `path` is the in-container path; if
   # persistence.enabled=true (below) the PVC is mounted at the FIRST
   # volume's path automatically.
   volumes:
-    - name: data
+    - name: shared
       path: /data
 
 auth:

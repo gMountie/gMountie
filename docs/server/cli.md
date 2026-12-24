@@ -92,7 +92,9 @@ gmountie serve --check   # optional: is the file valid, and would the server sta
 gmountie reload
 ```
 
-The running server re-reads its config and applies the `auth` section: users, passwords, volume grants and revoked certificates. Anyone who was removed, lost their last volume or got a new password is disconnected at once; everyone else keeps working. Changes to other sections need a restart, and the command names them. It also prints the file that the server read. With `-c` for the server, pass the same `-c` here. A file with a mistake is refused and changes nothing.
+`gmountie reload --check` only tells whether a reload would accept the file.
+
+The running server re-reads its config and applies the `auth` section: users, passwords, volume grants and revoked certificates. Anyone who was removed, lost their last volume or got a new password is disconnected at once. Files that somebody has open on a volume they lost are closed. Everyone else keeps working. Changes to other sections need a restart, and the command names them. It also prints the file that the server read. With `-c` for the server, pass the same `-c` here. A file with a mistake is refused and changes nothing.
 
 `gmountie reload` talks to the [ops endpoint](./config.md) on this machine. When that endpoint has its own credentials, send the server a SIGHUP instead (`systemctl reload gmountie`), which does the same and logs the result. The same helps when another program uses the port (9090): the server then logs at start that its ops listener is not running. Give it another port with `server.ops.addr`.
 

@@ -43,7 +43,7 @@ gmountie serve
 # Admin password (save this — shown once): <random>
 ```
 
-That folder is empty, so the mount will be too: put a file in it to see something. **To share a folder you already have**, change `path:` under `volumes:` in the generated file and restart the server. It reads and writes as the user who runs it.
+That folder is empty, so the mount will be too: put a file in it to see something. **To share a folder you already have**, change `path:` under `volumes:` in the generated file and restart the server. It reads and writes as the user who runs it. If you started it as root, also set `uid:` and `gid:` under `mapping:` to the owner of the folder (`stat -c '%u %g' /your/folder`).
 
 Or write your own `server.yaml` from the start:
 

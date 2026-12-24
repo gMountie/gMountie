@@ -21,10 +21,10 @@ The server does everything as the user it runs as. For a new share, give it an a
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin gmountie
 sudo install -d -m 750 -g gmountie /etc/gmountie
-sudo install -d -o gmountie -g gmountie /srv/shared
+sudo install -d -o gmountie -g gmountie /srv/shared      # only for a new, empty folder
 ```
 
-**Sharing a folder that already has files?** Then run the server as the user who owns them, for example `alice`: skip the `useradd`, use `alice` instead of `gmountie` in the commands on this page, and set `User=alice` and `Group=alice` in the unit. New files then belong to `alice` too, and local programs keep working. To give each client user their own identity on the server instead, see [Identity & ownership](../concepts/identity.mdx).
+**Sharing a folder that already has files?** Then run the server as the user who owns them, for example `alice`. Leave out the `useradd` and the last command, which would change the folder's owner and permissions. Use `alice` instead of `gmountie` in the other commands on this page, and set `User=alice` and `Group=alice` in the unit. New files then belong to `alice` too, and local programs keep working. To give each client user their own identity on the server instead, see [Identity & ownership](../concepts/identity.mdx).
 
 ## 2. Write the config
 
@@ -67,7 +67,7 @@ Group=gmountie
 ExecStart=/usr/local/bin/gmountie serve -c /etc/gmountie/server.yaml
 # Applies changed users, passwords and access rules without a restart. Other
 # changes need `systemctl restart`. A file with a mistake fails the reload.
-ExecReload=/usr/local/bin/gmountie serve --check -c /etc/gmountie/server.yaml
+ExecReload=/usr/local/bin/gmountie reload --check -c /etc/gmountie/server.yaml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s
@@ -80,9 +80,10 @@ StateDirectoryMode=0700
 Environment=XDG_STATE_HOME=/var/lib
 
 # Sandboxing. The file system is read-only except for the shared folders: list
-# every volume's path here.
+# every volume's path here. With the "-", a missing folder is reported by the
+# server itself and does not get in the way of a reload.
 ProtectSystem=strict
-ReadWritePaths=/srv/shared
+ReadWritePaths=-/srv/shared
 # Remove this line to share a folder under /home.
 ProtectHome=true
 PrivateTmp=true
@@ -185,11 +186,15 @@ WantedBy=multi-user.target
 
 Set `User=` to the person who needs the files: **a mount is readable only by the user who made it**, not even by root. To let others in, see [`fuse.allow_other`](../client/config.md#fuse-options). Each mount has its own settings file:
 
+```bash
+sudo install -d /etc/gmountie                                 # unless it is there already
+sudo install -m 600 /dev/null /etc/gmountie/shared.env        # readable by root only, before the password is in it
+sudo nano /etc/gmountie/shared.env                            # or any other editor
+```
+
 ```bash title="/etc/gmountie/shared.env"
 # Settings for one mount: gmountie-mount@NAME.service reads /etc/gmountie/NAME.env.
-# It holds the password, so keep it readable by root only:
-#
-#   sudo install -m 600 gmountie.env.example /etc/gmountie/shared.env
+# It holds the password, so keep it readable by root only (mode 600).
 SERVER=admin@host.example:9449
 VOLUME=shared
 MOUNTPOINT=/mnt/shared

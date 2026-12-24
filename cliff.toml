@@ -4,7 +4,8 @@
 # changelog line: write it for users.
 #
 #   feat → Added, fix → Fixed, perf → Performance; a "!" or a
-#   "BREAKING CHANGE:" footer → Breaking. Every other type is left out.
+#   "BREAKING CHANGE:" footer → Breaking, with the footer's text. Every other
+#   type is left out.
 #
 # Preview the next release's notes: git cliff <previous tag>..HEAD --tag vX.Y.Z
 # (a stable release spans its alpha cycle: start at the previous STABLE tag and
@@ -18,6 +19,9 @@ body = """
 ### {{ group | striptags | trim }}
 {% for commit in commits %}
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }}\
+{% for footer in commit.footers | filter(attribute="breaking", value=true) %} — \
+{{ footer.value | split(pat="\n") | join(sep=" ") | trim }}\
+{% endfor %}\
 {% endfor %}
 {% else %}
 No user-facing changes.
@@ -39,6 +43,8 @@ commit_preprocessors = [
 ]
 commit_parsers = [
   { message = "^[a-z]+(\\([^)]*\\))?!:", group = "<!-- 0 -->Breaking" },
+  # The commit body ends where the footers begin, so look in both.
+  { footer = "^BREAKING[ -]CHANGE", group = "<!-- 0 -->Breaking" },
   { body = "BREAKING[ -]CHANGE", group = "<!-- 0 -->Breaking" },
   { message = "^feat", group = "<!-- 1 -->Added" },
   { message = "^fix", group = "<!-- 2 -->Fixed" },

@@ -12,7 +12,9 @@ You don't need a proxy for encryption: the server speaks TLS on its own, and cli
 
 ## What you need
 
-- A running server ([systemd](./systemd.md) or [Docker](./docker.md)). If the proxy is on the same machine, set `server.address: 127.0.0.1`, so nobody can go around it.
+- A running server ([systemd](./systemd.md) or [Docker](./docker.md)). If the proxy is on the same machine, make sure that nobody can go around it:
+  - With systemd, set `server.address: 127.0.0.1`.
+  - With Docker, keep `server.address: 0.0.0.0`, because the container has a loopback address of its own, and publish the port on this machine only: `-p 127.0.0.1:9449:9449`. The compose file does that by default.
 - A DNS name that points to the machine, and ports `80` and `443` open.
 
 In the examples the proxy speaks TLS to the server as well, and accepts the server's own certificate without checking it. That is fine on one machine or a network you trust. All three were tested with large uploads and idle mounts.
@@ -106,7 +108,7 @@ A proxy sees the traffic decrypted, including the login. Client certificates (`a
 
 ## Without TLS to the server
 
-On the same machine you can also switch the server's TLS off. The server only allows this on a loopback address:
+On the same machine you can also switch the server's TLS off. The server only allows this on a loopback address, so it does not work for a server in a Docker container of its own:
 
 ```yaml
 server:

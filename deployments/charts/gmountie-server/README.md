@@ -36,7 +36,7 @@ helm install gmountie deployments/charts/gmountie-server \
 The `config.auth` block is rendered into a chart-managed **Secret**
 (never the ConfigMap) and concatenated with the rest of the config at
 container start. The default values ship a published demo credential
-(`demo`/`demo`); the chart **refuses to render** when that hash is still
+(`admin` / `demo`); the chart **refuses to render** when that hash is still
 present and the install is externally exposed (`service.type`
 LoadBalancer/NodePort, `ingress.enabled`, `gateway.enabled`, or the
 `exposedExternally` opt-in). Generate a real hash with `gmountie genpass`.
