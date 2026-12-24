@@ -145,7 +145,7 @@ func (s *SubscribeStreamSuite) TestCtxCancelTearsDownStream() {
 	cancel()
 	select {
 	case err := <-done:
-		s.Require().Error(err) // ctx.Err() returned
+		s.Require().NoError(err, "every unmount ends like this: it must not count as a failed call")
 	case <-time.After(time.Second):
 		s.FailNow("Subscribe didn't return after ctx cancel")
 	}

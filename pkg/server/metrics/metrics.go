@@ -38,7 +38,7 @@ type Metrics struct {
 	AuthFailures *prometheus.CounterVec
 
 	// PreLoginDrops counts connections closed before they logged in, per
-	// reason (too_many_connections, too_much_data). Growth means a flood.
+	// reason (too_many_connections, too_much_data, compressed). Growth means a flood.
 	PreLoginDrops *prometheus.CounterVec
 
 	// TLSReloadFailures counts failed server-cert reload attempts (stat blip,

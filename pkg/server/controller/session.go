@@ -79,6 +79,7 @@ func (c *SessionController) Resume(ctx context.Context, req *proto.SessionResume
 			return nil, status.Error(codes.PermissionDenied, "session does not belong to the caller")
 		}
 		sessIdentity = sess.Principal()
+		followCert(ctx, sess)
 	}
 	// Resume only reports whether the session still exists; it does NOT
 	// cancel the grace reaper. Only an attached Keepalive stream keeps a
@@ -102,6 +103,14 @@ func (c *SessionController) Resume(ctx context.Context, req *proto.SessionResume
 		wm = rec.Watermark
 	}
 	return &proto.SessionResumeReply{Resumed: resumed, Watermark: wm}, nil
+}
+
+// followCert records the certificate that ctx's connection uses, so that revoking
+// a renewed one ends the session too.
+func followCert(ctx context.Context, sess service.Session) {
+	if serial, ok := service.VerifiedCertSerial(ctx); ok && serial != sess.Serial() {
+		sess.SetSerial(serial)
+	}
 }
 
 func (c *SessionController) WhoAmI(ctx context.Context, req *proto.WhoAmIRequest) (*proto.Identity, error) {
@@ -140,6 +149,7 @@ func (c *SessionController) Keepalive(req *proto.KeepaliveRequest, stream proto.
 	if sess.Principal() != "" && ctxP != sess.Principal() {
 		return status.Error(codes.PermissionDenied, "session does not belong to the caller")
 	}
+	followCert(stream.Context(), sess)
 	closed, ok := sess.OpenStream()
 	if !ok {
 		return status.Error(codes.ResourceExhausted, "too many streams for this session")

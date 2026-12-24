@@ -161,6 +161,9 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 				reply.Status = proto.FsError_FS_EMFILE // per-session fd cap (or session reaped)
 				return reply, nil
 			}
+			if err := r.stillAllowed(ctx, sess, request.Volume, reply.Fd); err != nil {
+				return nil, err
+			}
 			var attr fuse.Attr
 			if file.GetAttr(&attr) == fuse.OK {
 				reply.Ino, reply.Generation = attr.Ino, attr.Flags
@@ -208,6 +211,16 @@ func (r *RpcFileServerImpl) reopen(ctx context.Context, fs vfs.FileSystem, reque
 	return file, st
 }
 
+// stillAllowed closes the new fd again when a reload took the volume away since
+// the request was let in: the reload closes only the files it finds.
+func (r *RpcFileServerImpl) stillAllowed(ctx context.Context, sess service.Session, volume string, fd uint64) error {
+	err := r.fsService.PrincipalCanAccess(ctx, volume)
+	if err != nil {
+		sess.ReleaseFile(fd)
+	}
+	return err
+}
+
 func (r *RpcFileServerImpl) Create(ctx context.Context, request *proto.CreateRequest) (*proto.CreateReply, error) {
 	sess, err := resolveSession(ctx, r.sessions, request.SessionId)
 	if err != nil {
@@ -230,6 +243,9 @@ func (r *RpcFileServerImpl) Create(ctx context.Context, request *proto.CreateReq
 				// (the client sees open(O_CREAT) fail with "too many open files").
 				reply.Status = proto.FsError_FS_EMFILE
 				return reply, nil
+			}
+			if err := r.stillAllowed(ctx, sess, request.Volume, reply.Fd); err != nil {
+				return nil, err
 			}
 			reply.Grant = grantFor(ctx, r.arbiter, request.SessionId, request.Volume, request.Delegation)
 			if attr, gst := fs.GetAttr(ctx, request.Path, createCaller(request.Caller)); gst == fuse.OK {
