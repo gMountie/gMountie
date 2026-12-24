@@ -38,11 +38,19 @@ A config file with a mistake is refused and changes nothing.`,
 		if err != nil {
 			return err
 		}
+		if reloadCheck {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s can be reloaded\n", serverConfigPath())
+			return nil
+		}
 		return requestReload(cmd, cfg.Server.Ops)
 	},
 }
 
+// reloadCheck is the --check flag.
+var reloadCheck bool
+
 func init() {
+	reloadCmd.Flags().BoolVar(&reloadCheck, "check", false, "only check that a reload would accept the config file")
 	rootCmd.AddCommand(reloadCmd)
 }
 

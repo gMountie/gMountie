@@ -50,8 +50,8 @@ Documentation=https://docs.gmountie.dev
 StartLimitIntervalSec=0
 
 [Service]
-# The path that `command -v gmountie` prints. %h is your home folder.
-ExecStart=%h/.local/bin/gmountie mount --profile %i
+# The path that `command -v gmountie` prints.
+ExecStart=/usr/local/bin/gmountie mount --profile %i
 Restart=on-failure
 RestartSec=10s
 
@@ -98,7 +98,7 @@ launchctl bootout gui/$(id -u)/dev.gmountie.shared      # to stop and unmount
 
 ## Check it
 
-`gmountie status` lists the mount and says so when it has a problem, for example a changed password.
+`gmountie status` lists the mount and says so when it has a problem, for example a changed password. If the mount is not listed, the log says why: `journalctl --user -u gmountie@shared` on Linux, `/tmp/gmountie-shared.log` on macOS.
 
 ## See also
 

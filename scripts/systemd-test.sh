@@ -77,6 +77,12 @@ echo "volums: []" | sudo tee -a "$config" >/dev/null
 if sudo systemctl reload gmountie; then fail "a reload with a broken config succeeded"; fi
 systemctl is-active --quiet gmountie || fail "a failed reload stopped the server"
 sudo mv "$config.good" "$config"
+# Taking access away must work even while a disk is missing.
+sudo mv /srv/shared /srv/away
+sudo gmountie user remove alice -c "$config" >/dev/null
+sudo systemctl reload gmountie || fail "a reload while a volume's folder is missing failed"
+sudo mv /srv/away /srv/shared
+wait_for "the removed user to be refused" sh -c "! GMOUNTIE_AUTH_PASSWORD='$password' gmountie ls alice@127.0.0.1:9449"
 echo more >> /mnt/shared/file || fail "the mount did not survive the reloads"
 
 echo "== restarts"

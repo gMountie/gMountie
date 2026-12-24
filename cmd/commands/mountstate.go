@@ -44,8 +44,8 @@ type mountState struct {
 	Cache   bool        `json:"cache,omitempty"`
 	WAL     *walSummary `json:"wal,omitempty"`
 	LogPath string      `json:"log_path,omitempty"`
-	// Version is this mount's gMountie release, ServerVersion the server's when
-	// it was mounted ("" when the server did not say).
+	// Version is this mount's gMountie release, ServerVersion the server's
+	// ("" when the server did not say).
 	Version       string `json:"version,omitempty"`
 	ServerVersion string `json:"server_version,omitempty"`
 	// Unmounting: the volume is no longer mounted, or about to be, and its process

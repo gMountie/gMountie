@@ -94,6 +94,22 @@ func Load(certPath, keyPath string) (tls.Certificate, []byte, error) {
 	return cert, certPEM, nil
 }
 
+// HalfPair returns an error that says what to do when only one of the two files
+// of a generated pair exists, and nil when both or neither do.
+func HalfPair(certPath, keyPath string) error {
+	_, certErr := os.Lstat(certPath)
+	_, keyErr := os.Lstat(keyPath)
+	there, missing := certPath, keyPath
+	switch {
+	case errors.Is(certErr, os.ErrNotExist) == errors.Is(keyErr, os.ErrNotExist):
+		return nil
+	case certErr != nil:
+		there, missing = keyPath, certPath
+	}
+	return fmt.Errorf("%s is missing, but %s is still there. Restore the missing file from a backup, or move the "+
+		"other one away: the server then makes a new pair, and each client has to accept the new certificate", missing, there)
+}
+
 // LoadOrGenerate atomically loads the certificate from disk if both files
 // already exist, or generates a new self-signed cert for host if neither does,
 // writes it (key 0600, cert 0644), and returns the result. It never replaces a
@@ -116,8 +132,8 @@ func LoadOrGenerate(certPath, keyPath, host string) (tls.Certificate, []byte, st
 		return tls.Certificate{}, nil, "", err
 	}
 
-	if _, statErr := os.Lstat(certPath); statErr == nil {
-		return tls.Certificate{}, nil, "", fmt.Errorf("%s exists but its key does not (move the certificate away to have a new pair made): %w", certPath, err)
+	if err := HalfPair(certPath, keyPath); err != nil {
+		return tls.Certificate{}, nil, "", err
 	}
 
 	// Generate a fresh cert.

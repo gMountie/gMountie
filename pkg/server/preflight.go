@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pkg/errors"
 	"golang.org/x/sys/unix"
@@ -28,6 +29,9 @@ func Check(cfg *config.Config) (warnings []string, err error) {
 	if err := cfg.ValidateVolumePaths(); err != nil {
 		return nil, errors.Wrap(err, "invalid volume configuration")
 	}
+	if err := checkVolumeAccess(cfg); err != nil {
+		return nil, err
+	}
 	if err := validateTransport(cfg); err != nil {
 		return nil, err
 	}
@@ -38,14 +42,16 @@ func Check(cfg *config.Config) (warnings []string, err error) {
 	}
 	if !cfg.Server.TLS.Disabled {
 		certPath, keyPath := resolveCertPaths(cfg.Server.TLS)
-		_, _, err := servertls.Load(certPath, keyPath)
+		cert, _, err := servertls.Load(certPath, keyPath)
 		if errors.Is(err, os.ErrNotExist) && !ownCertificate(cfg.Server.TLS) {
-			if _, statErr := os.Lstat(certPath); os.IsNotExist(statErr) {
-				err = nil // the pair is generated at startup
-			}
+			// Without both files the pair is generated at startup.
+			err = servertls.HalfPair(certPath, keyPath)
 		}
 		if err != nil {
 			return nil, errors.Wrap(err, "load server cert")
+		}
+		if w := expiryWarning(certPath, cert.Leaf, time.Now()); w != "" {
+			warnings = append(warnings, w)
 		}
 	}
 	ops := cfg.Server.Ops
@@ -65,7 +71,35 @@ func Check(cfg *config.Config) (warnings []string, err error) {
 			}
 		}
 	}
-	return append(cfg.UnusedMappings(), volumeWarnings(cfg)...), nil
+	warnings = append(warnings, cfg.UnusedMappings()...)
+	return append(warnings, volumeWarnings(cfg)...), nil
+}
+
+// checkVolumeAccess fails for a folder that this process may not enter: the
+// server could not open the volume.
+func checkVolumeAccess(cfg *config.Config) error {
+	for _, v := range cfg.Volumes {
+		if err := unix.Access(v.Path, unix.X_OK); err != nil {
+			return errors.Errorf("volume %q: uid %d, as which the server runs, may not open the folder %s: %v",
+				v.Name, os.Geteuid(), v.Path, err)
+		}
+	}
+	return nil
+}
+
+// expiryWarning says so when the server's certificate is not valid at now.
+// Clients that pinned the certificate still connect, hence no error.
+func expiryWarning(path string, leaf *x509.Certificate, now time.Time) string {
+	const effect = "clients that check it against a CA refuse to connect"
+	switch {
+	case leaf == nil:
+		return ""
+	case now.After(leaf.NotAfter):
+		return fmt.Sprintf("the certificate %s expired on %s; %s", path, leaf.NotAfter.Format(time.DateOnly), effect)
+	case now.Before(leaf.NotBefore):
+		return fmt.Sprintf("the certificate %s is not valid before %s; %s", path, leaf.NotBefore.Format(time.DateOnly), effect)
+	}
+	return ""
 }
 
 // bindAddress is the host:port the server listens on.
@@ -105,8 +139,10 @@ func loadClientCAs(path string) (*x509.CertPool, error) {
 func volumeWarnings(cfg *config.Config) []string {
 	var out []string
 	for _, v := range cfg.Volumes {
-		if w := writeWarning(v, os.Geteuid()); w != "" {
-			out = append(out, w)
+		for _, w := range []string{mappingWarning(v, os.Geteuid()), writeWarning(v, os.Geteuid())} {
+			if w != "" {
+				out = append(out, w)
+			}
 		}
 	}
 	f, err := os.Open("/proc/self/mountinfo")
@@ -138,6 +174,16 @@ func volumeWarnings(cfg *config.Config) []string {
 		}
 	}
 	return out
+}
+
+// mappingWarning says so when v gives each user an identity of their own and the
+// server lacks the root rights to do that.
+func mappingWarning(v *config.VolumeConfig, euid int) string {
+	if euid == 0 || v.Mapping.Mode == config.MappingModeSquash || v.Mapping.Mode == "" {
+		return ""
+	}
+	return fmt.Sprintf("volume %q: mapping.mode: %s needs a server that runs as root. This one runs as uid %d, so every "+
+		"user acts as that uid and new files belong to it", v.Name, v.Mapping.Mode, euid)
 }
 
 // writeWarning says so when the one identity that serves v may not write to its

@@ -4,10 +4,12 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
+	"path/filepath"
 	"time"
 
 	"github.com/pkg/errors"
 	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 var (
@@ -25,6 +27,10 @@ type bboltStore struct {
 // invariant required by Advance and RevokeGen.
 func OpenBBolt(path string) (Store, error) {
 	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second})
+	if errors.Is(err, bolterrors.ErrTimeout) {
+		return nil, errors.Errorf("another gmountie server uses the state folder %s. Stop that one, or give this one "+
+			"a folder of its own with the environment variable XDG_STATE_HOME", filepath.Dir(path))
+	}
 	if err != nil {
 		return nil, errors.Wrap(err, "open watermark bbolt")
 	}

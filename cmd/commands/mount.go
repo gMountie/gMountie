@@ -3,7 +3,6 @@
 package commands
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -25,7 +24,6 @@ import (
 	"go.gmountie.dev/gmountie/pkg/client/config"
 	"go.gmountie.dev/gmountie/pkg/client/grpc"
 	"go.gmountie.dev/gmountie/pkg/client/mount"
-	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -518,16 +516,13 @@ func runMount(t *mountTarget) error {
 		Volume:     volume,
 		PID:        os.Getpid(),
 		StartedAt:  time.Now(),
-		Healthy:    c.SessionLive(),
 		Cache:      t.cfg.Cache != nil && t.cfg.Cache.Enabled,
 		LogPath:    os.Getenv(daemonLogEnv),
 		Version:    pkg.GetBuildInfo().Version,
 	}
-	versionCtx, cancel := context.WithTimeout(context.Background(), c.MetaTimeout())
-	if reply, err := c.Version().Get(versionCtx, &proto.VersionRequest{}); err == nil {
-		baseState.ServerVersion = reply.GetVersion()
-	}
-	cancel()
+	watch := &serverWatch{client: c, volume: volume}
+	watch.ask()
+	watch.refresh(&baseState)
 	if err := writeMountState(baseState); err != nil {
 		log.Log.Warn("could not record mount state", zap.Error(err))
 	}
@@ -544,9 +539,10 @@ func runMount(t *mountTarget) error {
 	stopHeartbeat := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	var unmounting atomic.Bool
+	stopWatch := watch.start()
 	go func() {
 		defer close(heartbeatDone)
-		runMountHeartbeat(baseState, func() (bool, string) { return c.SessionLive(), sessionProblem(c.SessionProblem()) }, func() *walSummary { return walSummaryOf(mounter, volume) }, unmounting.Load, stopHeartbeat)
+		runMountHeartbeat(baseState, watch.refresh, func() *walSummary { return walSummaryOf(mounter, volume) }, unmounting.Load, stopHeartbeat)
 	}()
 
 	// Release a waiting --daemon parent now that the mount is up (no-op
@@ -579,6 +575,7 @@ func runMount(t *mountTarget) error {
 	// `gmountie unmount` waits for it. It keeps the state of the write cache that
 	// it had last, so the final flush is seen to the end.
 	unmounting.Store(true)
+	stopWatch()
 	if err := mounter.Close(); err != nil {
 		log.Log.Error("failed to close the mounter", zap.Error(err))
 	}
@@ -636,7 +633,7 @@ func walSummaryOf(m mount.SingleVolumeMounter, volume string) *walSummary {
 // affect the running mount. An immediate first beat means status reflects
 // health without waiting a full interval, and so does one when cached writes start
 // or stop waiting, or unmounting turns true.
-func runMountHeartbeat(base mountState, health func() (bool, string), wal func() *walSummary, unmounting func() bool, stop <-chan struct{}) {
+func runMountHeartbeat(base mountState, refresh func(*mountState), wal func() *walSummary, unmounting func() bool, stop <-chan struct{}) {
 	ticker := time.NewTicker(mountHeartbeatInterval)
 	defer ticker.Stop()
 	poll := time.NewTicker(mountStatePoll)
@@ -648,7 +645,7 @@ func runMountHeartbeat(base mountState, health func() (bool, string), wal func()
 		if rec.Unmounting && !ownsMountState(rec.Mountpoint, rec.PID) {
 			return // mounted again, by another process
 		}
-		rec.Healthy, rec.Problem = health()
+		refresh(&rec)
 		if wal != nil {
 			if rec.WAL = wal(); rec.WAL == nil {
 				rec.WAL = last.WAL // closed

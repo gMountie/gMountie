@@ -234,6 +234,21 @@ func (s *UserCmdSuite) TestReloadReportsTheOutcome() {
 	s.Require().ErrorContains(err, "is it running")
 }
 
+// TestReloadCheck runs before a service manager signals the server. It must not
+// need the volumes, or access could not be taken away while a disk is missing.
+func (s *UserCmdSuite) TestReloadCheck() {
+	reloadCheck = true
+	defer func() { reloadCheck = false }()
+	config := strings.Replace(userCmdConfig, "path: /tmp", "path: /no/such/dir", 1)
+	s.Require().NoError(os.WriteFile(s.path, []byte(config), 0o600))
+	out, err := s.run(reloadCmd, "")
+	s.Require().NoError(err)
+	s.Contains(out, "can be reloaded")
+	s.Require().NoError(os.WriteFile(s.path, []byte(config+"volums: []\n"), 0o600))
+	_, err = s.run(reloadCmd, "")
+	s.Require().ErrorContains(err, "volums")
+}
+
 // TestUsersOfAStaticMapping: with one uid per user, the mapping and the user are
 // two edits, and each step must leave a config that the server accepts.
 func (s *UserCmdSuite) TestUsersOfAStaticMapping() {

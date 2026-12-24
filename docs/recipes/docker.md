@@ -148,7 +148,7 @@ To let Prometheus scrape it, set [`server.plain_metrics_addr`](../server/config.
 ## Good to know
 
 - **Server only.** Mounting needs the host's FUSE, so run the client on the host. Other containers can then [use the mount](./mount-in-containers.md).
-- **Per-user identities** (`static`, `system` or `passthrough` [mapping](../concepts/identity.mdx)) need a server that runs as root: `--user 0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN`. The image's default user can't do that; every file belongs to the container's user.
+- **Per-user identities** (`static`, `system` or `passthrough` [mapping](../concepts/identity.mdx)) need a server that runs as root: `--user 0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add DAC_OVERRIDE`. The image's default user can't do that; every file belongs to the container's user.
 - **A certificate that browsers and clients trust** needs a [reverse proxy](./caddy-reverse-proxy.md), or your own `server.tls.cert_file`.
 
 ## Kubernetes

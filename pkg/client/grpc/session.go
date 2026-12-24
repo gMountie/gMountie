@@ -19,6 +19,7 @@ const (
 	recoveryInitialBackoff     = 200 * time.Millisecond
 	recoveryMaxBackoff         = 2 * time.Second
 	defaultReattachCallTimeout = 5 * time.Second
+	recoveryLogInterval        = 10 * time.Minute
 )
 
 // SessionHandshake owns the client-side lifecycle of a server session: it
@@ -232,6 +233,8 @@ func (h *SessionHandshake) keepaliveLoop(initial proto.SessionService_KeepaliveC
 // or an error if h.streamCtx is cancelled.
 func (h *SessionHandshake) recover() (proto.SessionService_KeepaliveClient, error) {
 	backoff := recoveryInitialBackoff
+	var lastLogged string
+	var loggedAt time.Time
 	for {
 		if h.streamCtx.Err() != nil {
 			return nil, h.streamCtx.Err()
@@ -248,9 +251,11 @@ func (h *SessionHandshake) recover() (proto.SessionService_KeepaliveClient, erro
 		if h.streamCtx.Err() != nil {
 			return nil, h.streamCtx.Err()
 		}
-		log.Log.Warn("session recovery attempt failed; backing off",
-			zap.Duration("backoff", backoff),
-			zap.Error(err))
+		// A server can be away for days: repeat the same problem only rarely.
+		if msg := err.Error(); msg != lastLogged || time.Since(loggedAt) >= recoveryLogInterval {
+			lastLogged, loggedAt = msg, time.Now()
+			log.Log.Warn("no session with the server; trying again until it answers", zap.Error(err))
+		}
 
 		t := time.NewTimer(backoff)
 		select {

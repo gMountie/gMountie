@@ -36,6 +36,13 @@ func (s *StoreSuite) TestAdvanceIsMonotoneAndDurable() {
 	s.Require().NoError(st2.Close())
 }
 
+func (s *StoreSuite) TestSecondServerIsToldWhatToDo() {
+	st := s.open()
+	_, err := OpenBBolt(filepath.Join(s.dir, "wm.db"))
+	s.Require().ErrorContains(err, "another gmountie server uses the state folder "+s.dir)
+	s.Require().NoError(st.Close())
+}
+
 func (s *StoreSuite) TestRevokeGenPersists() {
 	k := Key{Identity: "bob", Volume: "vol"}
 	st := s.open()

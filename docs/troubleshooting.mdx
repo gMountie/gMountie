@@ -109,7 +109,7 @@ The server didn't accept the username and password.
 
 ### `no access to volume "<name>" on <host:port>`
 
-You're logged in, but the volume doesn't exist or isn't in your user's `volumes` list on the server. The server doesn't say which, on purpose. `gmountie ls <host:port>` shows the ones you can use.
+You're logged in, but the volume doesn't exist or isn't in your user's `volumes` list on the server. The server doesn't say which, on purpose. `gmountie ls <user>@<host>:<port>` shows the ones you can use.
 
 ### `<host:port> did not understand the login`
 
@@ -200,7 +200,7 @@ Write coalescing should be batching them — confirm `rpc.write_coalesce_bytes >
 
 ```yaml
 rpc:
-  write_coalesce_bytes: 1048576   # 1 MiB; 0 disables, max 16 MiB
+  write_coalesce_bytes: 1048576   # 1 MiB; 0 disables, max 4 MiB
 ```
 
 :::warning[Durability after coalescing]

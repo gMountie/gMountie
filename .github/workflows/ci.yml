@@ -282,6 +282,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: chart tests
         run: ./scripts/chart-test.sh
+      - name: release notes put each change under the right heading
+        run: ./scripts/changelog-test.sh
 
   install-script:
     runs-on: ubuntu-latest

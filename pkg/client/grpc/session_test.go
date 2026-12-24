@@ -1,14 +1,18 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	mockProto "go.gmountie.dev/gmountie/internal/mocks/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/proto"
+	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
@@ -245,6 +249,33 @@ func (s *SessionHandshakeTestSuite) TestKeepaliveResumeFailureFallsBackToCreate(
 
 	s.Require().NoError(handshake.Close())
 	s.Require().Eventually(func() bool { return !handshake.isRunning() }, time.Second, 5*time.Millisecond)
+}
+
+// TestSameProblemIsLoggedOnce: a server can be away for days.
+func (s *SessionHandshakeTestSuite) TestSameProblemIsLoggedOnce() {
+	var buf bytes.Buffer
+	s.Require().NoError(log.Reconfigure(log.LogConfig{Format: "json"}, &buf))
+	defer func() { _ = log.Reconfigure(log.LogConfig{}, os.Stderr) }()
+	s.sessionClient.EXPECT().Create(mock.Anything, mock.Anything).
+		Return(&proto.SessionCreateReply{SessionId: "abc-123"}, nil).Once()
+	stream := mockProto.NewMockSessionService_KeepaliveClient(s.T())
+	stream.EXPECT().Recv().Return(nil, status.Error(codes.Unavailable, "cut")).Once()
+	s.sessionClient.EXPECT().Keepalive(mock.Anything, mock.Anything).Return(stream, nil).Once()
+	var attempts atomic.Int32
+	s.sessionClient.EXPECT().Resume(mock.Anything, mock.Anything).
+		RunAndReturn(func(context.Context, *proto.SessionResumeRequest, ...grpc.CallOption) (*proto.SessionResumeReply, error) {
+			if attempts.Add(1) < 3 {
+				return nil, status.Error(codes.Unavailable, "still down")
+			}
+			return nil, status.Error(codes.Unauthenticated, "wrong password")
+		})
+
+	handshake := NewSessionHandshake(s.sessionClient)
+	s.Require().NoError(handshake.Establish(context.Background()))
+	s.Eventually(func() bool { return attempts.Load() >= 4 }, 5*time.Second, 10*time.Millisecond)
+	s.Require().NoError(handshake.Close())
+	s.Equal(1, strings.Count(buf.String(), "still down"))
+	s.Equal(1, strings.Count(buf.String(), "wrong password"), "a new problem is told at once")
 }
 
 func (s *SessionHandshakeTestSuite) TestCloseInterruptsRecovery() {

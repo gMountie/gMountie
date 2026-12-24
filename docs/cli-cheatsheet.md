@@ -35,10 +35,10 @@ These work on every subcommand:
 
 | Flag             | Default                         | Meaning                                 |
 | ---------------- | ------------------------------- | --------------------------------------- |
-| `-c, --config`   | `~/.config/gmountie/<role>.yaml` | Path to the YAML config file.           |
+| `-c, --config`   | `~/.config/gmountie/server.yaml` or `client.yaml` | Path to the YAML config file. |
 | `-v, --verbose`  | `false`                         | Enable verbose (debug-level) logging.   |
 
-If `-c` is omitted, gMountie writes a default config to the per-role path on first run.
+Without `-c`, `gmountie serve` writes a default config on its first run. The client needs no config file.
 
 ## `gmountie serve`
 
@@ -100,7 +100,7 @@ gmountie status
 ```
 
 Lists the volumes currently mounted by gMountie (foreground and `--daemon`) with
-their mountpoint, server, volume, pid, and uptime. Entries whose process has
+their mountpoint, server, volume, pid, uptime, and whether they work. Entries whose process has
 died are pruned automatically. Prints `No active gMountie mounts.` when there
 are none.
 
@@ -206,7 +206,7 @@ gmountie serve -c /etc/gmountie/server.yaml
 # Add a user, or change a password, then apply it without a restart
 gmountie user add alice
 gmountie user passwd admin
-gmountie reload
+gmountie reload                     # with the same -c as `serve`, if you use one
 
 # Print the server cert fingerprint for TOFU pinning on the client
 gmountie fingerprint

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	stdlog "log"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/suite"
 	"go.uber.org/zap"
 )
@@ -31,6 +33,19 @@ func (s *LogTestSuite) TestReconfigureSwitchesEncoder() {
 	Log.Info("hello", zap.String("k", "v"))
 	s.Assert().Contains(buf.String(), `"msg":"hello"`, "JSON encoder must produce structured output")
 	s.Assert().Contains(buf.String(), `"k":"v"`, "fields should be present in JSON")
+}
+
+// TestStacksOnlyWhenDebugging: pkg/errors keeps a stack trace, which zap adds.
+func (s *LogTestSuite) TestStacksOnlyWhenDebugging() {
+	defer func() { _ = Reconfigure(LogConfig{}, os.Stderr) }()
+	for level, want := range map[string]bool{"info": false, "debug": true} {
+		var buf bytes.Buffer
+		s.Require().NoError(Reconfigure(LogConfig{Format: "json", Level: level}, &buf))
+		Log.With(zap.NamedError("first", errors.New("one"))).Warn("w", zap.Error(errors.New("two")), zap.Error(nil))
+		s.Contains(buf.String(), `"first":"one"`)
+		s.Contains(buf.String(), `"error":"two"`)
+		s.Equal(want, strings.Contains(buf.String(), "Verbose"), level)
+	}
 }
 
 // TestReconfigureWhileLogging: an embedded server configures the logger at its

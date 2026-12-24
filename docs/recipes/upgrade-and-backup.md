@@ -33,11 +33,11 @@ gMountie stores your files as ordinary files in the folders you share. It is **n
 
 Back up the folders on the server itself, not through a mount. That is faster, and it keeps owners and permissions.
 
-The state of a container is in a named volume. Copy it out and back in like this:
+The state of a container is in a named volume. Copy it out and back in as a tar file, which keeps the owner of the files. The server cannot read them otherwise:
 
 ```bash
-docker cp gmountie:/state ./state-backup       # back up
-docker cp ./state-backup/. gmountie:/state     # restore, then: docker restart gmountie
+docker cp -a gmountie:/state - > state.tar      # back up
+docker cp -a - gmountie:/ < state.tar           # restore, then: docker restart gmountie
 ```
 
 **To restore a server**, put the folders, the configuration and the state back in their places with their owners, then start the same version of gMountie. Clients that were mounted continue or can mount again without a question about the certificate.
@@ -53,11 +53,12 @@ gmountie status                       # lists what is mounted
 gmountie unmount ~/shared
 systemctl --user disable --now gmountie@shared   # if you mount at login
 rm ~/.config/systemd/user/gmountie@.service
+gmountie wal status shared            # only with the write cache, for each volume: is anything unsent?
 rm "$(command -v gmountie)"           # with sudo when it is in /usr/local/bin
 rm -rf ~/.cache/gmountie ~/.config/gmountie ~/.local/state/gmountie   # cache, settings and known servers
 ```
 
-If you used the write cache, check first that `gmountie wal status` lists nothing: those writes are only in `~/.cache/gmountie`. FUSE itself (`fuse3`, macFUSE) stays, since other programs may use it.
+Writes that `gmountie wal status` lists are only in `~/.cache/gmountie`: mount that volume once more, or save them with `gmountie wal recover`, before you delete the folder. FUSE itself (`fuse3`, macFUSE) stays, since other programs may use it.
 
 On a server with the systemd unit:
 
