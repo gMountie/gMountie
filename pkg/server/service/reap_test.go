@@ -53,6 +53,38 @@ func (s *ReapSuite) TestRegisterFileAfterReap_NoLeak() {
 	s.Equal(0, fm.openFor("vol"), "a reaped session must not increment the open-files gauge")
 }
 
+// TestListingsWaitForASlot: a session can't take more than its share of the
+// server's threads, but a client with many listings only has to wait.
+func (s *ReapSuite) TestListingsWaitForASlot() {
+	m := s.newManager()
+	id, _ := m.Create("alice", "")
+	sess, _ := m.Get(id)
+	var end func()
+	for range maxListingsPerSession {
+		var ok bool
+		end, ok = sess.BeginListing(context.Background())
+		s.Require().True(ok)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, ok := sess.BeginListing(ctx)
+	s.False(ok)
+	end()
+	_, ok = sess.BeginListing(context.Background())
+	s.True(ok)
+}
+
+// TestOpenFileKeepsAShortPath: a path can be spelled far longer than the file
+// system allows ("a/./././b"), and stays in memory while the file is open.
+func (s *ReapSuite) TestOpenFileKeepsAShortPath() {
+	m := s.newManager()
+	id, _ := m.Create("alice", "")
+	sess, _ := m.Get(id)
+	e, ok := sess.GetFile(sess.RegisterFile("vol", "a/././b", vfs.DefaultFile{}))
+	s.Require().True(ok)
+	s.Equal("a/b", e.Path())
+}
+
 func (s *ReapSuite) TestReapIf_BlockedSerialReaped() {
 	m := s.newManager()
 	keepID, _ := m.Create("alice", "1111")

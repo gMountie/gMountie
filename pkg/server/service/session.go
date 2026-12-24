@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"math"
+	gopath "path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,9 +102,16 @@ type Session interface {
 	// Principal returns the authenticated principal that created this session.
 	// Set once at Create time; never mutated.
 	Principal() string
-	// Serial returns the canonical cert SerialKey bound at Create (empty for
-	// basic-auth). Used by the reaper to match a blocked serial out of band.
+	// Serial returns the canonical SerialKey of the certificate the session's
+	// client uses (empty for basic-auth). Used by the reaper to match a blocked
+	// serial out of band.
 	Serial() string
+	// SetSerial records that the client now uses another certificate: it renews
+	// them while the session goes on.
+	SetSerial(serial string)
+	// BeginListing waits for one of the session's directory listing slots; end
+	// gives it back. ok=false when ctx ended first.
+	BeginListing(ctx context.Context) (end func(), ok bool)
 	// Done is closed when the session ends (grace expiry, revocation, shutdown).
 	// Whatever outlives a single request must stop then: authorization is
 	// checked when a stream opens, not while it runs.
@@ -229,6 +237,11 @@ const DefaultMaxSessionsPerUser = 256
 // has three; after a bad connection the old ones linger until it times out.
 const maxStreamsPerSession = 64
 
+// maxListingsPerSession caps the directory listings one session reads at a time;
+// more of them wait. A listing holds an OS thread with its user's identity until
+// the client has taken all of it.
+const maxListingsPerSession = 32
+
 // ErrTooManySessions is Create's error for a principal at its session limit.
 var ErrTooManySessions = errors.New("too many sessions for this user")
 
@@ -268,8 +281,9 @@ const DefaultIdempotencyCacheSize = 4096
 
 type sessionImpl struct {
 	id        string
-	principal string // set once at Create; never mutated
-	serial    string // canonical cert SerialKey; "" for basic-auth
+	principal string                 // set once at Create; never mutated
+	serial    atomic.Pointer[string] // canonical cert SerialKey; "" for basic-auth
+	listings  chan struct{}          // one token per listing under way
 	fdNum     atomic.Uint64
 	files     *xsync.Map[uint64, *FileEntry]
 	replies   *lru.Cache[string, any]
@@ -292,7 +306,18 @@ type sessionImpl struct {
 
 func (s *sessionImpl) ID() string        { return s.id }
 func (s *sessionImpl) Principal() string { return s.principal }
-func (s *sessionImpl) Serial() string    { return s.serial }
+func (s *sessionImpl) Serial() string    { return *s.serial.Load() }
+
+func (s *sessionImpl) SetSerial(serial string) { s.serial.Store(&serial) }
+
+func (s *sessionImpl) BeginListing(ctx context.Context) (func(), bool) {
+	select {
+	case s.listings <- struct{}{}:
+		return func() { <-s.listings }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
 
 func (s *sessionImpl) Done() <-chan struct{} { return s.done }
 
@@ -350,6 +375,7 @@ func (s *sessionImpl) RegisterFile(volume, path string, file vfs.File) uint64 {
 	}
 	fd := s.fdNum.Add(1)
 	entry := &FileEntry{File: file, Volume: volume, Fd: fd}
+	path = gopath.Clean(path) // the client may spell it much longer
 	entry.path.Store(&path)
 	entry.refs.Store(1) // the fd table's own ref
 	s.files.Store(fd, entry)
@@ -494,7 +520,7 @@ func (m *sessionManagerImpl) Create(principal, serial string) (string, error) {
 	sess := &sessionImpl{
 		id:        id,
 		principal: principal,
-		serial:    serial,
+		listings:  make(chan struct{}, maxListingsPerSession),
 		files:     xsync.NewMap[uint64, *FileEntry](),
 		replies:   replies,
 		metrics:   m.metrics,
@@ -503,6 +529,7 @@ func (m *sessionManagerImpl) Create(principal, serial string) (string, error) {
 		maxUser:   m.maxFilesPerUser,
 		done:      make(chan struct{}),
 	}
+	sess.SetSerial(serial)
 	m.sessions.Store(id, sess)
 	m.metrics.SessionsActiveInc()
 	// Arm the grace reaper immediately: a session is only kept alive by an
@@ -589,7 +616,7 @@ func (m *sessionManagerImpl) MarkDisconnected(id string) {
 func (m *sessionManagerImpl) ReapIf(pred func(principal, serial string) bool) int {
 	reaped := 0
 	m.sessions.Range(func(id string, sess *sessionImpl) bool {
-		if !pred(sess.principal, sess.serial) {
+		if !pred(sess.principal, sess.Serial()) {
 			return true
 		}
 		if _, ok := m.sessions.LoadAndDelete(id); ok {

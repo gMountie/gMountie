@@ -239,13 +239,17 @@ not a max-age that would break active mounts.
   the auth interceptor sees it. Past the limit the *oldest* connection without a
   login is closed, so a flood that sits on the slots doesn't lock out a real
   client. A known session id in a request's headers counts as a login, before
-  the body is read. Dropped connections show up in
+  the body is read; an unknown one is refused there. Compressed data before the
+  login closes the connection, because it can unpack to far more than the budget;
+  the client compresses only what belongs to a session. Dropped connections show up in
   `gmountie_server_prelogin_drops_total` (`pkg/server/grpc/loginguard.go`).
 - **After the login**, limits are per user, not per connection: sessions
   (`server.session.max_per_user`) and open files (`max_open_files_per_user`).
   A session has at most 64 long-lived streams, and identifiers that a client
   makes up (`request_id`, `wal_epoch`) at most 128 bytes, since the server
-  stores them.
+  stores them. Any other string of a request is limited to 16 KiB
+  (`pkg/server/grpc/requestlimits.go`), and a session reads at most 32 directory
+  listings at a time; more of them wait.
 - **Password checks** (argon2id, 64 MiB each) run in a few slots, for gRPC logins
   and the ops endpoint alike (`passhash.Limiter`); without a free slot the caller
   is told to retry.

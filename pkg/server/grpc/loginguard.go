@@ -14,7 +14,11 @@ import (
 
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/tap"
 )
 
@@ -135,11 +139,39 @@ func (g *loginGuard) tap(sessions service.SessionManager) tap.ServerInHandle {
 		if ids := info.Header.Get(common.MetadataSessionID); sessions != nil && len(ids) > 0 && ids[0] != "" {
 			if _, err := sessions.Get(ids[0]); err == nil {
 				markLoggedIn(ctx)
+			} else if info.FullMethodName != methodSessionCreate && info.FullMethodName != methodSessionResume {
+				// What the handler would say, before the body takes up memory. The
+				// client logs in again and repeats the request.
+				return ctx, status.Error(codes.Aborted, "session not found")
 			}
 		}
 		return ctx, nil
 	}
 }
+
+// TagRPC implements stats.Handler.
+func (g *loginGuard) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context { return ctx }
+
+// HandleRPC closes a connection that sends compressed data before its login:
+// maxPreLoginBytes counts what arrives, and that can unpack to far more. Our
+// client compresses nothing without a session. gRPC names the compression only
+// here, after the tap and before it reads the body.
+func (g *loginGuard) HandleRPC(_ context.Context, s stats.RPCStats) {
+	in, ok := s.(*stats.InHeader)
+	if !ok || in.Compression == "" || in.Compression == encoding.Identity {
+		return
+	}
+	if a, ok := in.RemoteAddr.(guardedAddr); ok && g.release(a.conn) {
+		g.dropped(a.conn, "compressed")
+		_ = a.conn.Conn.Close()
+	}
+}
+
+// TagConn implements stats.Handler.
+func (g *loginGuard) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+
+// HandleConn implements stats.Handler.
+func (g *loginGuard) HandleConn(context.Context, stats.ConnStats) {}
 
 // markLoggedIn lifts the limits from the connection that carries ctx's request.
 func markLoggedIn(ctx context.Context) {

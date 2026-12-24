@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -513,6 +514,16 @@ func (c *ClientImpl) WhoAmI(ctx context.Context, volume string) (*proto.Identity
 	})
 }
 
+// uncompressed is for calls without a session: the server takes no compressed
+// data from strangers.
+var uncompressed = grpc.UseCompressor(encoding.Identity)
+
+// beforeLogin reports whether the server may not know the session of a call: it
+// has none, or it asks whether the server still knows it.
+func beforeLogin(sessionID, method string) bool {
+	return sessionID == "" || method == proto.SessionService_Create_FullMethodName || method == proto.SessionService_Resume_FullMethodName
+}
+
 // sessionIDUnaryInterceptor injects the current session_id into outgoing unary
 // RPC metadata. It is a no-op when SessionID() is empty (i.e. during the
 // initial SessionService/Create call) so Create hits full argon2 auth.
@@ -521,6 +532,9 @@ func (c *ClientImpl) sessionIDUnaryInterceptor() grpc.UnaryClientInterceptor {
 		cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		if id := c.SessionID(); id != "" {
 			ctx = metadata.AppendToOutgoingContext(ctx, common.MetadataSessionID, id)
+		}
+		if beforeLogin(c.SessionID(), method) {
+			opts = append(opts, uncompressed)
 		}
 		return invoker(ctx, method, req, reply, cc, opts...)
 	}
@@ -534,6 +548,9 @@ func (c *ClientImpl) sessionIDStreamInterceptor() grpc.StreamClientInterceptor {
 		method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
 		if id := c.SessionID(); id != "" {
 			ctx = metadata.AppendToOutgoingContext(ctx, common.MetadataSessionID, id)
+		}
+		if beforeLogin(c.SessionID(), method) {
+			opts = append(opts, uncompressed)
 		}
 		return streamer(ctx, desc, cc, method, opts...)
 	}

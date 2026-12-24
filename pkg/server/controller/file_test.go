@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 
 type RpcFileServerTestSuite struct {
 	suite.Suite
+	access     atomic.Bool // may the user use the volume?
 	server     *RpcFileServerImpl
 	fsService  *mockservice.MockVolumeService
 	sessionMgr service.SessionManager
@@ -36,6 +38,13 @@ type RpcFileServerTestSuite struct {
 
 func (s *RpcFileServerTestSuite) SetupTest() {
 	s.fsService = new(mockservice.MockVolumeService)
+	s.access.Store(true)
+	s.fsService.EXPECT().PrincipalCanAccess(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, string) error {
+		if s.access.Load() {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied, "no")
+	}).Maybe()
 	// Default permissive stub for ResolveIdentity — Create now consults it to
 	// fill Owner.user_name/group_name on the post-create stat. Tests that care
 	// about the names can override via .On("ResolveIdentity", ...).
@@ -52,6 +61,21 @@ func (s *RpcFileServerTestSuite) SetupTest() {
 func (s *RpcFileServerTestSuite) TearDownTest() {
 	_ = s.sessionMgr.Stop(context.Background())
 	s.bus.Close()
+}
+
+// TestOpenRacingAReload: the volume is taken from the user after the open was let
+// in. The reload closes only files it finds, so the open has to look again.
+func (s *RpcFileServerTestSuite) TestOpenRacingAReload() {
+	s.access.Store(false)
+	mockFs := new(vfsmock.MockFileSystem)
+	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
+	file := new(vfsmock.MockFile)
+	file.EXPECT().Release().Return().Once()
+	mockFs.EXPECT().Open(mock.Anything, "f", uint32(0), mock.Anything).Return(file, fuse.OK)
+	_, err := s.server.Open(testAuthedCtx("test-user"),
+		&proto.OpenRequest{Volume: "testVolume", Path: "f", Caller: CreateCaller(0, 0, 0), SessionId: s.sessionID, RequestId: "r"})
+	s.Equal(codes.PermissionDenied, status.Code(err))
+	file.AssertExpectations(s.T())
 }
 
 func (s *RpcFileServerTestSuite) TestOpen() {
