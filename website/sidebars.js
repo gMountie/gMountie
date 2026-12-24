@@ -63,6 +63,7 @@ const sidebars = {
         {type: 'doc', id: 'design/architecture', label: 'Architecture & protocol'},
         {type: 'doc', id: 'design/client-architecture', label: 'Client architecture'},
         {type: 'doc', id: 'design/macos-mount', label: 'macOS mount'},
+        {type: 'doc', id: 'design/promises', label: 'Promises'},
         {type: 'doc', id: 'design/caching-and-consistency', label: 'Caching & consistency'},
         {type: 'doc', id: 'design/performance', label: 'Performance design'},
         {type: 'doc', id: 'design/identity-and-permissions', label: 'Identity & permissions'},
