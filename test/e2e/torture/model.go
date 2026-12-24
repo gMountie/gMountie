@@ -28,9 +28,10 @@ import (
 
 // node is one entry of the model tree.
 type node struct {
-	dir  bool
-	data []byte
-	link string // symlink target ("" = not a symlink)
+	dir    bool
+	data   []byte
+	link   string // symlink target ("" = not a symlink)
+	linked bool   // had several names at some time
 }
 
 // model is the expected filesystem state: volume-relative slash paths → node.
@@ -373,6 +374,7 @@ func (m *model) apply(o op) {
 		delete(m.m, o.p)
 	case opLink:
 		m.m[o.dst] = m.m[o.p]
+		m.m[o.p].linked = true
 	case opRenameDir:
 		moved := map[string]*node{}
 		for p, n := range m.m {

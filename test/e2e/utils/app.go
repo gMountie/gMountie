@@ -967,6 +967,12 @@ func (c *AppTestingContext) NewSiblingClientDirect(cacheCfg *clientConfig.CacheC
 	return c.newSiblingClient("passthrough:///"+c.tcpListener.Addr().String(), cacheCfg)
 }
 
+// NewSiblingClientVia is NewSiblingClient over a connection of its own: the
+// sibling dials proxy, so each client's line can be cut separately.
+func (c *AppTestingContext) NewSiblingClientVia(proxy *TCPProxy, cacheCfg *clientConfig.CacheConfig) (*client.AppContext, error) {
+	return c.newSiblingClient("passthrough:///"+proxy.Addr(), cacheCfg)
+}
+
 func (c *AppTestingContext) newSiblingClient(endpoint string, cacheCfg *clientConfig.CacheConfig) (*client.AppContext, error) {
 	if cacheCfg == nil {
 		// Like the harness's own client: production cache at a temp path.
