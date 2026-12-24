@@ -221,7 +221,7 @@ const (
 	slowestLine = 32 << 10
 	// firstApplyBytes is the size of the batches until the speed of the line is
 	// known, and minApplyBytes the smallest.
-	firstApplyBytes = 1 << 20
+	firstApplyBytes = 4 << 20
 	minApplyBytes   = 256 << 10
 	// A batch that takes less than fastBatch is followed by a bigger one, and
 	// one that takes more than slowBatch by a smaller one: what an interrupted

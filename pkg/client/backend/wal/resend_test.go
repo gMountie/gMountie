@@ -106,7 +106,7 @@ func (s *FlushSuite) TestBatchesGrowOnAFastLine() {
 		return ackAll(func(n int) time.Duration { sizes = append(sizes, n/mib); return 0 }), nil
 	}
 	s.Require().NoError(s.coord.Flush(context.Background(), s.log.LastSeq()))
-	s.Equal([]int{1, 4, 7}, sizes)
+	s.Equal([]int{4, 8}, sizes)
 }
 
 // TestTornQuarantine: a crash or a full disk in the middle of an append leaves half
