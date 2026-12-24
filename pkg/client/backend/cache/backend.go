@@ -8,6 +8,7 @@ import (
 	"context"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/client/backend/cache/persist"
@@ -71,6 +72,7 @@ type cachedBackend struct {
 	// was called with a non-nil *persist.Persist. Owned by this cachedBackend:
 	// Close() shuts it down after stopping the subscriber.
 	persist *persist.Persist
+	span    spanSize
 }
 
 // invalidationSource is the one wire method the cache decorator needs from the
@@ -535,7 +537,30 @@ const (
 	// over-read kicks in (mirrors the io-layer readahead threshold), so random
 	// reads don't amplify bandwidth.
 	prefetchSeqThreshold = 3
+	// prefetchSpanTime bounds a span on a slow line: the reader waits for all of
+	// it before it gets the first byte.
+	prefetchSpanTime = 4 * time.Second
 )
+
+// spanSize is how much a sequential read fetches at once: as much as the line
+// carried in prefetchSpanTime when it was last measured.
+type spanSize struct{ rate atomic.Int64 } // bytes per second for one reader; 0 = unknown
+
+func (s *spanSize) chunks(chunkSize int64) int {
+	rate := s.rate.Load()
+	if rate == 0 {
+		return prefetchSpanChunks
+	}
+	return int(min(max(rate*int64(prefetchSpanTime/time.Second)/chunkSize, 1), prefetchSpanChunks))
+}
+
+// measured records that n bytes took d. Less than a chunk tells more about the
+// round trip than about the line.
+func (s *spanSize) measured(n int, d time.Duration, chunkSize int64) {
+	if int64(n) >= chunkSize {
+		s.rate.Store(max(int64(float64(n)/max(d.Seconds(), 1e-6)), 1))
+	}
+}
 
 func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int64, dest []byte) (int, proto.FsError) {
 	ch, ok := fh.(*cachedHandle)
@@ -614,41 +639,41 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 		// the link; per-chunk RPCs stall ~1 RTT each — the WAN readahead-defeat).
 		// chunkStart is the requested chunk's start, so it's the first chunk of
 		// the span; the extra chunks are cached for the upcoming sequential reads.
-		// If a concurrent over-read is already fetching this chunk, wait for it
-		// and retry from cache rather than launching a duplicate, overlapping
-		// span fetch (the bandwidth-amplification the goroutine dump exposed).
-		if doneCh, waiting := ch.waitInflight(chunkIndex); waiting {
-			<-doneCh
-			continue
-		}
-		b.rec.CacheMissInc("data")
 		spanChunks := 1
 		if prefetch {
-			spanChunks = prefetchSpanChunks
+			spanChunks = b.span.chunks(chunkSize)
 		}
-		// For an over-read, publish the in-flight span so concurrent reads
-		// covered by it wait (above) instead of duplicating the fetch.
-		var finishSpan func()
-		if spanChunks > 1 {
-			finishSpan = ch.beginSpanFetch(chunkIndex, spanChunks)
+		running, own := ch.claimFetch(chunkIndex, spanChunks)
+		if running != nil {
+			// A concurrent read is already fetching this chunk: take it from
+			// the cache then, or ask for it if it did not stay there.
+			<-running.done
+			if running.st != proto.FsError_FS_OK && running.st != proto.FsError_FS_EINTR {
+				return total, running.st
+			}
+			continue
 		}
+		if c, v := b.data.getV(ch.path.Get(), chunkIndex); c != nil && v == ver {
+			ch.finishFetch(own, proto.FsError_FS_OK) // it arrived since we looked
+			continue
+		}
+		spanChunks = own.end - own.start
+		b.rec.CacheMissInc("data")
 		// Capture the path's invalidation generation BEFORE sampling the server,
 		// so the chunks cached below carry the generation as-of the read. If an
 		// invalidation lands during/after the fetch, the persist of these chunks
 		// is dropped (or undone) rather than resurrecting stale bytes on disk.
 		spanGen := b.data.currentGen(ch.path.Get())
 		buf := make([]byte, spanChunks*int(chunkSize))
+		asked := time.Now()
 		n, st := b.Inner.Read(ctx, ch.inner, chunkStart, buf)
 		if st != proto.FsError_FS_OK {
-			if finishSpan != nil {
-				finishSpan()
-			}
+			ch.finishFetch(own, st)
 			return total, st
 		}
+		b.span.measured(n, time.Since(asked), chunkSize)
 		if n == 0 {
-			if finishSpan != nil {
-				finishSpan()
-			}
+			ch.finishFetch(own, st)
 			return total, proto.FsError_FS_OK
 		}
 		// Cache every chunk the span returned: full chunks plus a final short
@@ -667,9 +692,7 @@ func (b *cachedBackend) Read(ctx context.Context, fh backend.FileHandle, off int
 			b.data.putGen(ch.path.Get(), chunkIndex+j, cbuf, spanGen, ver)
 		}
 		// Chunks cached; wake any waiters so they serve from cache.
-		if finishSpan != nil {
-			finishSpan()
-		}
+		ch.finishFetch(own, st)
 		// Serve the requested chunk — the first in the span, buf[0:served].
 		served := n
 		if served > int(chunkSize) {

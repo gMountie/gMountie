@@ -110,8 +110,8 @@ per-attempt deadline and exponential backoff (100 ms → 1 s).
 | Option                  | Type     | Default  | Description                                                 |
 |-------------------------|----------|----------|-------------------------------------------------------------|
 | timeout\_meta           | duration | 10s      | Deadline for a single metadata-op attempt (Lookup, GetAttr, Readdir, …). The one-time pre-session connect/resolve uses at least 30s regardless, so a cold mTLS dial on a slow link isn't bounded by this. |
-| timeout\_io             | duration | 30s      | Deadline for a single data-op attempt (Read, Write, …)      |
-| retry\_window           | duration | 60s      | Wall-clock budget for retrying one FS op through transient failures. `0` = fail-fast (single attempt, no retry). Set high for hard-mount-style behaviour. Lookups, opens, reads and namespace changes share the window during an outage, so a command on a dead server fails after about this long in total; writes and syncs always get a full window each. |
+| timeout\_io             | duration | 30s      | How long a single data-op attempt (Read, Write, …) may go without an answer. A slow line is not a failure: for a read the time counts from the last data that arrived, and data still under way adds what it needs at 32 KiB/s. |
+| retry\_window           | duration | 60s      | Wall-clock budget for retrying one FS op through transient failures; a read gets a new one whenever data arrives. `0` = fail-fast (single attempt, no retry). Set high for hard-mount-style behaviour. Lookups, opens, reads and namespace changes share the window during an outage, so a command on a dead server fails after about this long in total; writes and syncs always get a full window each. |
 | readahead\_chunk\_bytes | integer  | 1048576  | Size of a single readahead fetch / prefetch chunk (0 disables readahead) |
 | readahead\_threshold    | integer  | 3        | Sequential reads required before a prefetch is armed        |
 | readahead\_window       | integer  | 16       | Prefetch chunks kept in flight ahead of the cursor (range 1–64) |

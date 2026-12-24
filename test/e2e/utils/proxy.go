@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/pkg/errors"
 )
@@ -29,6 +30,8 @@ type TCPProxy struct {
 	severed bool
 	closed  bool
 	conns   map[*connPair]struct{}
+	rate    int // bytes per second in each direction; 0 = no limit
+	busy    [2]sync.Mutex
 }
 
 // NewTCPProxy creates a TCPProxy that listens on 127.0.0.1:0 and forwards
@@ -102,6 +105,33 @@ func (p *TCPProxy) Close() error {
 	return p.lis.Close()
 }
 
+// Limit makes the proxy a slow line that carries rate bytes per second in each
+// direction, shared by all its connections; 0 lifts the limit.
+func (p *TCPProxy) Limit(rate int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rate = rate
+}
+
+// slowWriter writes to a connection at the rate of the line.
+type slowWriter struct {
+	io.Writer
+	p   *TCPProxy
+	dir int
+}
+
+func (w slowWriter) Write(b []byte) (int, error) {
+	w.p.mu.Lock()
+	rate := w.p.rate
+	w.p.mu.Unlock()
+	if rate > 0 {
+		w.p.busy[w.dir].Lock()
+		time.Sleep(time.Duration(len(b)) * time.Second / time.Duration(rate))
+		w.p.busy[w.dir].Unlock()
+	}
+	return w.Writer.Write(b)
+}
+
 // acceptLoop runs until the listener is closed. It accepts connections and,
 // if not severed, dials upstream and starts bidirectional forwarding.
 func (p *TCPProxy) acceptLoop() {
@@ -146,14 +176,14 @@ func (p *TCPProxy) forward(cp *connPair) {
 
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(cp.upstream, cp.client)
+		_, _ = io.Copy(slowWriter{cp.upstream, p, 0}, cp.client)
 		// Signal the other direction to stop.
 		_ = cp.upstream.Close()
 	}()
 
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(cp.client, cp.upstream)
+		_, _ = io.Copy(slowWriter{cp.client, p, 1}, cp.upstream)
 		// Signal the other direction to stop.
 		_ = cp.client.Close()
 	}()

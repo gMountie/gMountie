@@ -99,6 +99,11 @@ var _ retryClient = (grpcclient.Client)(nil)
 // and path-mutations stop because their fd is dead / the new idempotency cache
 // is empty.
 func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opClass, perAttempt time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	return retryTransfer(c, fuseCtx, op, class, perAttempt, nil, fn)
+}
+
+// retryTransfer is retryOp for a request that carries file data: see transfer.
+func retryTransfer[T any](c retryClient, fuseCtx context.Context, op string, class opClass, perAttempt time.Duration, t *transfer, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	window := c.RetryWindow()
 	life := c.Lifetime()
@@ -159,11 +164,16 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 			// attempt otherwise takes all of perAttempt.
 			timeout = min(perAttempt, max(time.Until(deadline), outageGrace))
 		}
-		attemptCtx, cancel := context.WithTimeout(base, timeout)
+		// An op that carries no data to lose stops waiting sooner on a retry.
+		attemptCtx, cancel, expired := attemptContext(base, timeout, t, !down && (attempt == 0 || !interactive))
 		stop := context.AfterFunc(life, cancel)
+		began := time.Now()
 		res, err := fn(attemptCtx)
 		stop()
 		cancel()
+		if err != nil && expired() {
+			err = status.Error(codes.DeadlineExceeded, "no data for too long")
+		}
 
 		if err == nil {
 			out.answered()
@@ -178,6 +188,11 @@ func retryOp[T any](c retryClient, fuseCtx context.Context, op string, class opC
 		}
 		if !isRetryableGrpcError(err) {
 			return zero, err // permanent
+		}
+		if at, ok := t.progressSince(began); ok {
+			// Bytes arrived: the server was there, so this is a new outage.
+			out.answered()
+			deadline, backoff, down = at.Add(window), retryInitialDelay, false
 		}
 		if isAmbiguousGrpcError(err) {
 			out.failed(time.Now(), window)

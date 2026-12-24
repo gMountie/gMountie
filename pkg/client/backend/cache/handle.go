@@ -1,10 +1,12 @@
 package cache
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
+	"go.gmountie.dev/gmountie/pkg/proto"
 )
 
 // cachedHandle wraps an inner backend.FileHandle returned by the inner
@@ -28,19 +30,15 @@ type cachedHandle struct {
 	// Sequential-read detection for prefetch over-read (cachedBackend.Read).
 	// A caching FUSE fs rarely sees the kernel fan reads out concurrently, so a
 	// small mutex over the heuristic counters is cheap and keeps -race clean.
-	// seqMu also guards the in-flight over-read range below.
+	// seqMu also guards fetches.
 	seqMu   sync.Mutex
 	seqLast int // last chunk index read (-1 = none yet)
 	seqRun  int // consecutive in-order reads
 
-	// In-flight over-read dedup: when one read is over-reading a span of chunks,
-	// concurrent reads whose chunk falls in that span WAIT on inflightDone and
-	// serve from cache once it lands, instead of launching a duplicate (and
-	// overlapping) span fetch. [inflightStart,inflightEnd) is the span; nil
-	// inflightDone means no over-read is in flight.
-	inflightStart int
-	inflightEnd   int
-	inflightDone  chan struct{}
+	// fetches are the chunk ranges being read from the server right now. A read
+	// that needs one of those chunks waits for it instead of asking twice: the
+	// kernel reads ahead in parallel pieces much smaller than a chunk.
+	fetches []*chunkFetch
 }
 
 // newCachedHandle wraps an inner handle.
@@ -66,37 +64,40 @@ func (h *cachedHandle) recordRead(chunkIndex, threshold int) (prefetch bool) {
 	return h.seqRun >= threshold
 }
 
-// waitInflight reports whether chunkIndex is covered by an in-flight over-read;
-// if so it returns that fetch's done-channel to wait on. The caller waits, then
-// re-checks the cache (the span will have landed) instead of duplicating the
-// fetch.
-func (h *cachedHandle) waitInflight(chunkIndex int) (<-chan struct{}, bool) {
-	h.seqMu.Lock()
-	defer h.seqMu.Unlock()
-	if h.inflightDone != nil && chunkIndex >= h.inflightStart && chunkIndex < h.inflightEnd {
-		return h.inflightDone, true
-	}
-	return nil, false
+// chunkFetch is a read of the chunks [start, end) that is under way.
+type chunkFetch struct {
+	start, end int
+	done       chan struct{}
+	st         proto.FsError // valid once done is closed
 }
 
-// beginSpanFetch registers [start,start+span) as the in-flight over-read so
-// concurrent reads covered by it wait (waitInflight) rather than duplicating the
-// fetch. It returns a finish func the caller MUST call once the span's chunks
-// are cached (or the fetch failed) to wake the waiters and clear the range.
-func (h *cachedHandle) beginSpanFetch(start, span int) (finish func()) {
-	ch := make(chan struct{})
+// claimFetch returns the fetch that already covers chunk (running), or registers
+// a new one of up to span chunks, which stops short of the next one under way.
+// The caller must end a new one with finishFetch.
+func (h *cachedHandle) claimFetch(chunk, span int) (running, own *chunkFetch) {
 	h.seqMu.Lock()
-	h.inflightStart, h.inflightEnd, h.inflightDone = start, start+span, ch
-	h.seqMu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			h.seqMu.Lock()
-			h.inflightStart, h.inflightEnd, h.inflightDone = 0, 0, nil
-			h.seqMu.Unlock()
-			close(ch)
-		})
+	defer h.seqMu.Unlock()
+	end := chunk + span
+	for _, f := range h.fetches {
+		if chunk >= f.start && chunk < f.end {
+			return f, nil
+		}
+		if f.start > chunk {
+			end = min(end, f.start)
+		}
 	}
+	own = &chunkFetch{start: chunk, end: end, done: make(chan struct{})}
+	h.fetches = append(h.fetches, own)
+	return nil, own
+}
+
+// finishFetch ends f and wakes whoever waits for it.
+func (h *cachedHandle) finishFetch(f *chunkFetch, st proto.FsError) {
+	h.seqMu.Lock()
+	h.fetches = slices.DeleteFunc(h.fetches, func(o *chunkFetch) bool { return o == f })
+	h.seqMu.Unlock()
+	f.st = st
+	close(f.done)
 }
 
 // Path returns the path the wrapper was constructed with. This is the

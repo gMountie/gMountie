@@ -30,7 +30,20 @@ func (s *ValidityTrackerSuite) TestMarkUnverifiedTransitions() {
 func (s *ValidityTrackerSuite) TestZeroStampNeverTrusted() {
 	v := newValidityTracker()
 	s.Assert().False(v.trusted(0), "an unstamped (disk-loaded) entry is never trusted")
+	v.markGlobalVerified()
+	s.Assert().False(v.trusted(0))
 	s.Assert().True(v.trusted(v.currentEpoch()))
+}
+
+// TestNothingIsTrustedWithoutStream: an entry fetched while the push stream is
+// down can change unnoticed right after.
+func (s *ValidityTrackerSuite) TestNothingIsTrustedWithoutStream() {
+	v := newValidityTracker()
+	s.False(v.trusted(v.currentEpoch()), "before the first heartbeat")
+	v.markGlobalVerified()
+	s.True(v.trusted(v.currentEpoch()))
+	v.markGlobalUnverified()
+	s.False(v.trusted(v.currentEpoch()), "after the stream was lost")
 }
 
 // TestStreamLiveDoesNotTrustPriorEntries is the regression for the

@@ -161,13 +161,20 @@ func (b *BackendClient) Read(ctx context.Context, fh backend.FileHandle, off int
 // return shape. A clean stream end before dest is full returns the short
 // count with proto.FsError_FS_OK (EOF); a non-OK status returns (0, status).
 //
-// Idempotent: each retry attempt opens a fresh stream; no request_id.
+// Idempotent: each retry attempt opens a fresh stream for what is still missing;
+// no request_id. A slow line is not a failure: see transfer.
 func (b *BackendClient) readLive(ctx context.Context, h *grpcFileHandle, off int64, dest []byte) (int, proto.FsError) {
 	// classFdOp: server-streaming Read. WaitForReady parks the stream-open on a
 	// CONNECTING channel instead of burning retry attempts on instant
 	// Unavailable; the per-attempt deadline still bounds the wait. On a session
 	// change the fd is dead, so retryOp stops retrying.
-	res, err := retryOp(h.client, ctx, "Read", classFdOp, h.ioTimeout, func(ctx context.Context) (readResult, error) {
+	defer b.reading.begin(readFrameAllowance)()
+	t := &transfer{load: &b.reading}
+	written := 0 // across attempts: a retry goes on where the last one stopped
+	res, err := retryTransfer(h.client, ctx, "Read", classFdOp, h.ioTimeout, t, func(ctx context.Context) (readResult, error) {
+		if written == len(dest) && written > 0 {
+			return readResult{status: proto.FsError_FS_OK, written: written}, nil // only the end of the stream was lost
+		}
 		if err := h.reclaimIfStale(ctx); err != nil {
 			return readResult{}, err
 		}
@@ -177,8 +184,8 @@ func (b *BackendClient) readLive(ctx context.Context, h *grpcFileHandle, off int
 		stream, err := dataClient.Read(ctx, &proto.ReadRequest{
 			Volume:    h.volume,
 			Fd:        snap.fd,
-			Offset:    off,
-			Size:      uint32(len(dest)),
+			Offset:    off + int64(written),
+			Size:      uint32(len(dest) - written),
 			SessionId: snap.sessionID,
 		}, grpc.WaitForReady(true))
 		if err != nil {
@@ -188,6 +195,7 @@ func (b *BackendClient) readLive(ctx context.Context, h *grpcFileHandle, off int
 		for {
 			frame, recvErr := stream.Recv()
 			if errors.Is(recvErr, io.EOF) {
+				out.written = written
 				return out, nil
 			}
 			if recvErr != nil {
@@ -202,11 +210,12 @@ func (b *BackendClient) readLive(ctx context.Context, h *grpcFileHandle, off int
 				// Terminal OK frame: server signalled clean end-of-stream.
 				continue
 			}
-			if out.written+len(data) > len(dest) {
+			if written+len(data) > len(dest) {
 				return readResult{}, errors.New("server sent more bytes than requested")
 			}
-			copy(dest[out.written:], data)
-			out.written += len(data)
+			copy(dest[written:], data)
+			written += len(data)
+			t.progress()
 		}
 	})
 	if err != nil {
@@ -247,7 +256,9 @@ func (b *BackendClient) doPrefetch(h *grpcFileHandle, off int64) {
 		return
 	}
 	chunk, gen := h.readahead.chunkSize, h.readahead.Gen()
-	ctx, cancel := context.WithTimeout(h.lifeCtx, h.ioTimeout)
+	defer b.reading.begin(readFrameAllowance)()
+	t := &transfer{load: &b.reading}
+	ctx, cancel, _ := attemptContext(h.lifeCtx, h.ioTimeout, t, true)
 	defer cancel()
 	if h.reclaimIfStale(ctx) != nil {
 		return // prefetch errors are swallowed; next synchronous Read will refetch
@@ -290,6 +301,7 @@ func (b *BackendClient) doPrefetch(h *grpcFileHandle, off int64) {
 		}
 		copy(buf[written:], data)
 		written += len(data)
+		t.progress()
 	}
 	if written == 0 {
 		return
@@ -304,7 +316,8 @@ func (b *BackendClient) writeImpl(ctx context.Context, h *grpcFileHandle, data [
 	// WaitForReady parks the call on a CONNECTING channel instead of burning
 	// retry attempts on instant Unavailable; the per-attempt deadline still
 	// bounds the wait.
-	res, err := retryOp(h.client, ctx, "Write", classFdOp, h.ioTimeout,
+	defer b.writing.begin(len(data))()
+	res, err := retryTransfer(h.client, ctx, "Write", classFdOp, h.ioTimeout, &transfer{load: &b.writing},
 		func(ctx context.Context) (*proto.WriteReply, error) {
 			if err := h.reclaimIfStale(ctx); err != nil {
 				return nil, err
@@ -461,7 +474,8 @@ func (b *BackendClient) writeAndFlushImpl(ctx context.Context, h *grpcFileHandle
 	// classFdOp: WriteAndFlush is idempotent (same fd/offset/data replayed) so
 	// transient errors retry within the session; a session change kills the fd
 	// and stops the retry.
-	res, err := retryOp(h.client, ctx, "WriteAndFlush", classFdOp, h.ioTimeout,
+	defer b.writing.begin(len(data))()
+	res, err := retryTransfer(h.client, ctx, "WriteAndFlush", classFdOp, h.ioTimeout, &transfer{load: &b.writing},
 		func(ctx context.Context) (*proto.WriteAndFlushReply, error) {
 			if err := h.reclaimIfStale(ctx); err != nil {
 				return nil, err

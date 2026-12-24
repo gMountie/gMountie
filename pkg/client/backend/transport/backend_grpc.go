@@ -68,6 +68,8 @@ type BackendClient struct {
 	releases  releaseLog
 	// open tracks every open handle's path so Rename/Unlink move or detach it.
 	open backend.OpenPaths
+	// reading and writing are the file data under way in each direction.
+	reading, writing linkLoad
 }
 
 // BackendOption customizes a BackendClient at construction.
