@@ -258,18 +258,21 @@ func (s *Server) getOptions() []grpc.ServerOption {
 			grpc2.ServerUnaryLogContext(), // 2. session_id, volume from request getters.
 			authInterceptor.Unary(),       // 3. user (already injects).
 			unaryLog,                      // 4. finish-call line w/ all fields.
+			limitStringsUnary,             // 5. overlong names and paths.
 		},
 		s.extraUnaryInterceptors...,
 	)
 
 	streamInterceptors := append(
 		[]grpc.StreamServerInterceptor{
-			recoverStream,                         // 0. see recoverUnary.
-			grpc2.ServerStreamRequestID(),         // 1. request_id from metadata (also injects log field).
-			grpc2.ServerStreamLogContext(),        // 2. session_fp/volume holder, filled by the first message.
-			authInterceptor.Stream(),              // 3. user (already injects).
-			streamLog,                             // 4. finish-call line; reads the holder via StreamLogFields.
-			shutdownStreamInterceptor(s.shutdown), // 5. end mount-lifetime streams on shutdown.
+			recoverStream,                          // 0. see recoverUnary.
+			grpc2.ServerStreamRequestID(),          // 1. request_id from metadata (also injects log field).
+			grpc2.ServerStreamLogContext(),         // 2. session_fp/volume holder, filled by the first message.
+			authInterceptor.Stream(),               // 3. user (already injects).
+			streamLog,                              // 4. finish-call line; reads the holder via StreamLogFields.
+			shutdownStreamInterceptor(s.shutdown),  // 5. end mount-lifetime streams on shutdown.
+			revokedStreamInterceptor(s.revocation), // 6. and when their certificate is revoked.
+			limitStringsStream,                     // 7. see limitStringsUnary.
 		},
 		s.extraStreamInterceptors...,
 	)
@@ -279,7 +282,7 @@ func (s *Server) getOptions() []grpc.ServerOption {
 		grpc.ChainStreamInterceptor(streamInterceptors...),
 	}
 	if s.guard != nil {
-		opts = append(opts, grpc.InTapHandle(s.guard.tap(s.sessionManager)))
+		opts = append(opts, grpc.InTapHandle(s.guard.tap(s.sessionManager)), grpc.StatsHandler(s.guard))
 	}
 	// Wire TLS credentials when provided. When nil the server uses plaintext
 	// (only permitted for loopback-bound listeners; the bootstrap enforces this).

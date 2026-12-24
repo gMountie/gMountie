@@ -49,6 +49,8 @@ const (
 	methodSessionResume = proto.SessionService_Resume_FullMethodName
 )
 
+var errCertRevoked = status.Error(codes.Unauthenticated, "client certificate revoked")
+
 // AuthInterceptor is a server interceptor for authentication.
 type AuthInterceptor struct {
 	authService service.AuthService
@@ -155,9 +157,8 @@ func (i *AuthInterceptor) authorize(ctx context.Context, fullMethod string) (con
 	// servers and tests without a store are unaffected.
 	if i.revocation != nil {
 		if serial, ok := service.VerifiedCertSerial(ctx); ok && i.revocation.IsBlocked(serial) {
-			err := status.Errorf(codes.Unauthenticated, "client certificate revoked")
-			i.denied(ctx, fullMethod, "revoked", err)
-			return nil, err
+			i.denied(ctx, fullMethod, "revoked", errCertRevoked)
+			return nil, errCertRevoked
 		}
 	}
 

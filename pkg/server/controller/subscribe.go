@@ -52,7 +52,7 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil // an unmount, not an error
 		case <-busDone:
 			// Subscription ended on the bus side (bus Close or a backpressure
 			// overflow drop). The event channel is never closed — done is the

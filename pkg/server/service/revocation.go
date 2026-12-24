@@ -3,6 +3,7 @@ package service
 import (
 	"math/big"
 	"sort"
+	"sync"
 	"sync/atomic"
 
 	"go.gmountie.dev/gmountie/pkg/server/config"
@@ -38,6 +39,20 @@ func ParseSerialKey(s string) (string, bool) {
 // fully-consistent map, never a half-updated one.
 type RevocationStore struct {
 	blocked atomic.Pointer[map[string]struct{}]
+
+	mu      sync.Mutex
+	changed chan struct{} // closed by the next Set; nil until somebody waits
+}
+
+// Changed returns a channel that is closed when the blocklist is replaced. Take
+// it before IsBlocked, so that no change falls between the two.
+func (r *RevocationStore) Changed() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.changed == nil {
+		r.changed = make(chan struct{})
+	}
+	return r.changed
 }
 
 // NewRevocationStore returns a store with an empty blocklist.
@@ -62,6 +77,12 @@ func (r *RevocationStore) Set(serials []string) {
 		}
 	}
 	r.blocked.Store(&m)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.changed != nil {
+		close(r.changed)
+		r.changed = nil
+	}
 }
 
 // IsBlocked reports whether the given SerialKey is in the current blocklist.

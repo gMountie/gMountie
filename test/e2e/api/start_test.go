@@ -158,15 +158,56 @@ func (s *StartSuite) TestRevokedByReload() {
 	s.Require().NoError(s.login(open))
 
 	s.writeConfig("", alice)
+	s.reload()
+	s.Require().Error(s.login(open), "the open connection must be refused")
+	s.Error(s.login(s.dial(alice)), "a new connection must be refused")
+}
+
+func (s *StartSuite) reload() {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://"+s.opsAddr+"/ops/acl/reload", nil)
 	s.Require().NoError(err)
 	res, err := http.DefaultClient.Do(req)
 	s.Require().NoError(err)
 	defer res.Body.Close()
 	s.Require().Equal(http.StatusOK, res.StatusCode)
+}
 
-	s.Require().Error(s.login(open), "the open connection must be refused")
-	s.Error(s.login(s.dial(alice)), "a new connection must be refused")
+// TestRevokedAfterRenewal: a client renews its certificate while its session goes
+// on. Revoking the new one ends the session; revoking the old one only ends what
+// still uses the old connection.
+func (s *StartSuite) TestRevokedAfterRenewal() {
+	s.writeConfig("")
+	s.start()
+	for _, revokeNew := range []bool{true, false} {
+		was, now := s.client("alice", time.Hour), s.client("alice", time.Hour)
+		before, after := proto.NewSessionServiceClient(s.dial(was)), proto.NewSessionServiceClient(s.dial(now))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		created, err := before.Create(ctx, &proto.SessionCreateRequest{})
+		s.Require().NoError(err)
+		resume := func(c proto.SessionServiceClient) bool {
+			res, err := c.Resume(ctx, &proto.SessionResumeRequest{SessionId: created.SessionId})
+			s.Require().NoError(err)
+			return res.Resumed
+		}
+		stream, err := before.Keepalive(ctx, &proto.KeepaliveRequest{SessionId: created.SessionId})
+		s.Require().NoError(err)
+		s.Require().True(resume(before))
+		s.Require().True(resume(after))
+
+		if revokeNew {
+			s.writeConfig("", now)
+			s.reload()
+			s.False(resume(before), "the session must be gone")
+		} else {
+			s.writeConfig("", was)
+			s.reload()
+			s.True(resume(after), "the renewed client goes on")
+		}
+		_, err = stream.Recv()
+		s.Contains([]codes.Code{codes.Unauthenticated, codes.Aborted}, status.Code(err), "the stream must end at once: %v", err)
+		s.NoError(ctx.Err())
+	}
 }
 
 func (s *StartSuite) TestMinTLSVersion() {

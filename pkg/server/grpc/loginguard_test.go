@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/common"
+	"go.gmountie.dev/gmountie/pkg/common/grpc/snappy"
 	"go.gmountie.dev/gmountie/pkg/server/config"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
@@ -95,8 +96,8 @@ func (s *LoginGuardSuite) call(cc *grpc.ClientConn, size int, kv ...string) erro
 		body[i] = 'x'
 	}
 	_, err := healthpb.NewHealthClient(cc).Check(ctx, &healthpb.HealthCheckRequest{Service: string(body)})
-	if status.Code(err) == codes.NotFound {
-		return nil // the health service answered: the request got through
+	if c := status.Code(err); c == codes.NotFound || c == codes.InvalidArgument {
+		return nil // answered from the body (InvalidArgument: maxStringField), so it got through
 	}
 	return err
 }
@@ -144,7 +145,29 @@ func (s *LoginGuardSuite) TestStrangerCannotSendMuch() {
 func (s *LoginGuardSuite) TestKnownSessionMayStartWithALargeWrite() {
 	s.serve(4)
 	s.Require().NoError(s.call(s.client(), 8<<20, common.MetadataSessionID, "known"))
-	s.Equal(codes.Unavailable, status.Code(s.call(s.client(), 8<<20, common.MetadataSessionID, "made-up")))
+	s.Equal(codes.Aborted, status.Code(s.call(s.client(), 8<<20, common.MetadataSessionID, "made-up")),
+		"refused by its headers, in the way that makes the client log in again")
+}
+
+// TestStrangerCannotCompress: a few KiB can unpack to max_recv_message_size, and
+// gRPC does that before it asks for the login.
+func (s *LoginGuardSuite) TestStrangerCannotCompress() {
+	s.serve(4)
+	small := grpc.UseCompressor(snappy.Name)
+	check := func(cc *grpc.ClientConn, kv ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := healthpb.NewHealthClient(cc).Check(metadata.AppendToOutgoingContext(ctx, kv...),
+			&healthpb.HealthCheckRequest{}, small)
+		return err
+	}
+	s.Equal(codes.Unavailable, status.Code(check(s.client())))
+	s.InDelta(1, testutil.ToFloat64(s.metrics.PreLoginDrops.WithLabelValues("compressed")), 0.5)
+
+	s.Require().NoError(check(s.client(), common.MetadataSessionID, "known"))
+	cc := s.client()
+	s.Require().NoError(s.call(cc, 1, common.MetadataAuthBasicPassword, "right"))
+	s.Require().NoError(check(cc, common.MetadataAuthBasicPassword, "right"), "logged in")
 }
 
 // TestClosedConnectionsFreeTheirSlot: only open connections count.

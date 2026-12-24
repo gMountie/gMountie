@@ -273,6 +273,13 @@ func (r *RpcServerImpl) ReadDir(req *proto.ReadDirRequest, stream proto.RpcFs_Re
 	if st := arbitrateContention(stream.Context(), r.arbiter, sessionIDFromContext(stream.Context()), req.Volume, req.Path); st != proto.FsError_FS_OK {
 		return stream.Send(&proto.ReadDirBatch{Status: st})
 	}
+	if sess, err := r.sessions.Get(sessionIDFromContext(stream.Context())); err == nil {
+		end, ok := sess.BeginListing(stream.Context())
+		if !ok {
+			return nil // the client gave up
+		}
+		defer end()
+	}
 	fctx := createCaller(req.Caller)
 	send := func(entries []vfs.DirEntryPlus) error {
 		batch := &proto.ReadDirBatch{Entries: make([]*proto.DirEntryPlus, len(entries))}
