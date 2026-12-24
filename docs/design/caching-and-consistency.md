@@ -510,13 +510,14 @@ When two clients A and B are both mounted on the same volume:
 5. Client B's next `Read` for that path is a cache miss → fetches fresh bytes
    from the server.
 
-If the Subscribe stream is down (network blip, reconnecting), step 3 is
-delayed. The stream drop started a new trust epoch, so the first `Read` from
-client B triggers a `GetAttrIfChanged` revalidation, which detects the version
-change and invalidates the stale data before serving; when the stream comes
-back, the reconnect starts another epoch so entries trusted during the gap are
-revalidated once more. Independently, every chunk is version-checked against
-the trusted attrs (§4.2), so a missed event can at worst cost a refetch.
+If the Subscribe stream is down (network blip, reconnecting), step 3 does not
+happen, so client B trusts nothing it has cached until the stream is back: each
+use asks the server first (`GetAttrIfChanged`, one round trip), which detects the
+version change before stale data is served. The first heartbeat of the new stream
+starts a new trust epoch, so every entry is revalidated once more. The client
+reopens the stream after 1 second, doubling up to 30 seconds while the server
+stays away. Independently, every chunk is version-checked against the trusted
+attrs (§4.2), so a missed event can at worst cost a refetch.
 
 ## 5. Invalidation: local mutations
 

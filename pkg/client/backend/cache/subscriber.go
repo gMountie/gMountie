@@ -48,10 +48,17 @@ type subscribeConsumer struct {
 	open            func(ctx context.Context) (subscribeStream, error)
 	unverifiedSince time.Time // zero when currently verified
 	rec             metrics.Recorder
+	after           func(time.Duration) <-chan time.Time // time.After, or a test's
 }
 
+// Waits between attempts to open the push stream.
+const (
+	minSubscribeBackoff = time.Second
+	maxSubscribeBackoff = 30 * time.Second
+)
+
 func newSubscribeConsumer(client invalidationSource, volume string, cache subscribeBackendOps, validity *validityTracker, rec metrics.Recorder) *subscribeConsumer {
-	c := &subscribeConsumer{client: client, volume: volume, cache: cache, validity: validity, rec: rec}
+	c := &subscribeConsumer{client: client, volume: volume, cache: cache, validity: validity, rec: rec, after: time.After}
 	// Capture the mounter's local identity once: Subscribe is a long-lived
 	// background loop with no per-op FUSE ctx (matches the WhoAmI pattern in
 	// pkg/client/grpc/client.go). The server uses this Caller to bind a
@@ -71,9 +78,12 @@ func (c *subscribeConsumer) run(ctx context.Context) {
 	c.unverifiedSince = time.Now()
 	c.rec.SubscribeStreamStateSet(false)
 
-	backoff := time.Second
+	backoff := minSubscribeBackoff
 	for ctx.Err() == nil {
 		err := c.runOnce(ctx)
+		if c.validity.globalState() == stateVerified {
+			backoff = minSubscribeBackoff // the stream worked: this is a new outage
+		}
 		if err != nil && ctx.Err() == nil {
 			log.Log.Warn("subscribe stream error",
 				zap.String("volume", c.volume),
@@ -89,14 +99,9 @@ func (c *subscribeConsumer) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-c.after(backoff):
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
-			}
-		}
+		backoff = min(2*backoff, maxSubscribeBackoff)
 	}
 }
 

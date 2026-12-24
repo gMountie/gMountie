@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -197,6 +198,7 @@ func (s *SubscribeConsumerSuite) TestRunMarksVerifiedThenUnverifiedAcrossReconne
 		cache:    be,
 		validity: v,
 		rec:      metrics.NopRecorder{},
+		after:    time.After,
 		open: func(_ context.Context) (subscribeStream, error) {
 			opened++
 			if opened == 1 {
@@ -245,22 +247,36 @@ func (s *SubscribeConsumerSuite) TestRunMarksVerifiedThenUnverifiedAcrossReconne
 	}
 }
 
-// TestBackoffCapIs30s pins the reconnect backoff ceiling without sleeping:
-// repeatedly applying the doubling logic from run() must saturate at 30s and
-// never exceed it. Guards against a regression that lets the cap drift or the
-// doubling overflow past the bound.
-func (s *SubscribeConsumerSuite) TestBackoffCapIs30s() {
-	backoff := time.Second
-	for i := 0; i < 100; i++ {
-		if backoff < 30*time.Second {
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
+// TestBackoffRestartsAfterAWorkingStream: the waits double up to the cap while
+// the server is away, but a drop after a working stream is a new outage. Counted
+// over the life of a mount, every later drop cost 30 seconds without push.
+func (s *SubscribeConsumerSuite) TestBackoffRestartsAfterAWorkingStream() {
+	const failures = 7
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var opened int
+	var waits []time.Duration
+	c := &subscribeConsumer{
+		cache: &fakeBackendForSubscriber{}, validity: newValidityTracker(), rec: metrics.NopRecorder{},
+		open: func(context.Context) (subscribeStream, error) {
+			if opened++; opened <= failures {
+				return nil, errors.New("server away")
 			}
-		}
-		s.Require().LessOrEqual(backoff, 30*time.Second, "backoff must never exceed the 30s cap")
+			return &scriptedStream{steps: []recvStep{{ev: &proto.SubscribeEvent{Kind: proto.SubscribeEvent_HEARTBEAT}}, {err: io.EOF}}}, nil
+		},
+		after: func(d time.Duration) <-chan time.Time {
+			if waits = append(waits, d); len(waits) == failures+2 {
+				cancel()
+				return nil
+			}
+			now := make(chan time.Time, 1)
+			now <- time.Now()
+			return now
+		},
 	}
-	s.Assert().Equal(30*time.Second, backoff, "backoff must saturate exactly at the 30s cap")
+	c.run(ctx)
+	sec := time.Second
+	s.Equal([]time.Duration{sec, 2 * sec, 4 * sec, 8 * sec, 16 * sec, 30 * sec, 30 * sec, sec, sec}, waits)
 }
 
 func TestSubscribeConsumerSuite(t *testing.T) { suite.Run(t, new(SubscribeConsumerSuite)) }

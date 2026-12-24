@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -253,6 +254,56 @@ func (s *CachedBackendTestSuite) TestSequentialReadOverReadsSpan() {
 		s.Require().Equal(proto.FsError_FS_OK, st)
 		s.Require().Equal(cs, n)
 	}
+}
+
+// TestConcurrentReadsShareAFetch: the kernel reads ahead in parallel pieces of a
+// chunk. On a slow line each of them fetched the whole chunk.
+func (s *CachedBackendTestSuite) TestConcurrentReadsShareAFetch() {
+	h, innerH := s.openCachedHandle("/par")
+	const cs = 1024
+	s.inner.EXPECT().Read(mock.Anything, innerH, int64(0), mock.Anything).
+		RunAndReturn(func(ctx context.Context, fh backend.FileHandle, off int64, dest []byte) (int, proto.FsError) {
+			time.Sleep(100 * time.Millisecond)
+			return fillReturn(ctx, fh, off, dest)
+		}).Once()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			n, st := s.b.Read(context.Background(), h, int64(i*cs/8), make([]byte, cs/8))
+			s.Equal(proto.FsError_FS_OK, st)
+			s.Equal(cs/8, n)
+		})
+	}
+	wg.Wait()
+}
+
+// TestFetchesDontOverlap: a span stops where another fetch starts, and the end
+// of one fetch does not hide the others.
+func (s *CachedBackendTestSuite) TestFetchesDontOverlap() {
+	h := newCachedHandle(nil, "f")
+	_, late := h.claimFetch(5, 4)
+	_, early := h.claimFetch(2, 16)
+	s.Equal([]int{2, 5}, []int{early.start, early.end})
+	h.finishFetch(early, proto.FsError_FS_OK)
+	running, own := h.claimFetch(8, 1)
+	s.Same(late, running)
+	s.Nil(own)
+}
+
+// TestSpanFollowsTheLine: on a slow line a sequential reader must not wait for
+// 16 chunks before it gets the first, and a fast one goes back to full spans.
+func (s *CachedBackendTestSuite) TestSpanFollowsTheLine() {
+	const mib = 1 << 20
+	span := &spanSize{}
+	s.Equal(prefetchSpanChunks, span.chunks(mib), "nothing measured yet")
+	span.measured(16*mib, 64*time.Second, mib)
+	s.Equal(1, span.chunks(mib))
+	span.measured(1*mib, 800*time.Millisecond, mib) // 10 Mbit/s
+	s.Equal(5, span.chunks(mib))
+	span.measured(100, time.Second, mib) // the end of a file says nothing
+	s.Equal(5, span.chunks(mib))
+	span.measured(5*mib, 100*time.Millisecond, mib)
+	s.Equal(prefetchSpanChunks, span.chunks(mib))
 }
 
 // TestRandomReadDoesNotOverRead guards the gating: non-sequential reads must NOT
@@ -936,12 +987,17 @@ func (s *CachedBackendTestSuite) TestUnverifiedStateGatesStatViaGetAttrIfChanged
 	// An entry not stamped in the current epoch (e.g. loaded from the disk tier
 	// of a previous mount) must revalidate once, then be trusted.
 	be.attr.putPositive("f", &backend.Attr{Ino: 7, Size: 11, Version: 42})
-	inner.EXPECT().GetAttrIfChanged(mock.Anything, "f", uint64(42)).Return(nil, true, proto.FsError_FS_OK).Once()
-	a, st := be.Stat(context.Background(), "f")
-	s.Require().Equal(proto.FsError_FS_OK, st)
-	s.Assert().Equal(uint64(42), a.Version)
+	inner.EXPECT().GetAttrIfChanged(mock.Anything, "f", uint64(42)).Return(nil, true, proto.FsError_FS_OK).Times(3)
+	for range 2 { // without the stream every use asks again
+		a, st := be.Stat(context.Background(), "f")
+		s.Require().Equal(proto.FsError_FS_OK, st)
+		s.Assert().Equal(uint64(42), a.Version)
+	}
 
-	// Revalidated this epoch: trusted, no further RPC (Once above enforces).
+	be.validity.markGlobalVerified()
+	_, st := be.Stat(context.Background(), "f")
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	// Revalidated with the stream live: trusted, no further RPC.
 	_, st = be.Stat(context.Background(), "f")
 	s.Require().Equal(proto.FsError_FS_OK, st)
 }

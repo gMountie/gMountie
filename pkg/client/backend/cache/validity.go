@@ -25,7 +25,8 @@ const (
 // (markGlobalUnverified) AND stream (re)established (markGlobalVerified). A
 // transition means events may have been missed (no resume cursor exists), so
 // every entry cached before it must be revalidated once (one GetAttrIfChanged)
-// before it is trusted again. Entries fetched or revalidated within the live
+// before it is trusted again. While no stream is attached nothing is trusted.
+// Entries fetched or revalidated within the live
 // epoch are trusted with zero RPCs until the next transition; push
 // invalidations keep them fresh in the meantime.
 //
@@ -78,7 +79,9 @@ func (v *validityTracker) trusted(stamp uint64) bool {
 	if v.trustAll.Load() {
 		return true
 	}
-	return stamp != 0 && stamp == v.epoch.Load()
+	// Without the push stream nothing says that an entry changed, not even one
+	// fetched a moment ago.
+	return stamp != 0 && stamp == v.epoch.Load() && v.globalState() == stateVerified
 }
 
 // markTrustAll switches to TTL-only freshness (Subscribe disabled).
