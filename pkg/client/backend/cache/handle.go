@@ -108,3 +108,6 @@ func (h *cachedHandle) Path() string { return h.path.Get() }
 // Unwrap returns the inner handle. backend.BackendClient's resolveHandle
 // walks Unwrap chains to find the leaf *grpcFileHandle.
 func (h *cachedHandle) Unwrap() backend.FileHandle { return h.inner }
+
+// Detached implements the check behind backend.Detached.
+func (h *cachedHandle) Detached() bool { return h.path.Detached() }

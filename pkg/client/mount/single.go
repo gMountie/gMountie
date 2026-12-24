@@ -614,12 +614,21 @@ func (m *SingleVolumeMounterImpl) WALStats(volume string) (wal.Stats, bool) {
 func (m *SingleVolumeMounterImpl) doRelease(volume string) error {
 	m.mounts.Delete(volume)
 	m.mountPaths.Delete(volume)
-	if m.coords != nil {
-		m.coords.Delete(volume)
-	}
 	var err error
 	if be, ok := m.backends.LoadAndDelete(volume); ok {
+		var coord *wal.Coordinator
+		if m.coords != nil {
+			coord, _ = m.coords.Load(volume)
+		}
 		err = be.Close()
+		if coord != nil { // WALStats shows the final flush; a new mount may have its own by now
+			m.coords.Compute(volume, func(cur *wal.Coordinator, _ bool) (*wal.Coordinator, xsync.ComputeOp) {
+				if cur == coord {
+					return nil, xsync.DeleteOp
+				}
+				return cur, xsync.CancelOp
+			})
+		}
 	}
 	if p, ok := m.persists.LoadAndDelete(volume); ok {
 		_ = p.Close()

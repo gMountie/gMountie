@@ -38,6 +38,7 @@ import (
 	"context"
 	stderrors "errors"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,9 +79,10 @@ type flushConfig struct {
 	capOps int
 	// capBytes caps the pending write payload the same way (0 = no cap).
 	capBytes int64
-	// flushTimeout bounds every background flush (interval, cap drain, final,
-	// replay): a stuck server must not pin them forever. 0 = defaultFlushTimeout.
-	// It is also how long a capped RecordOp waits for room before failing.
+	// flushTimeout bounds every batch of a flush, on top of the time its bytes
+	// take on a slow line (see applyBatch): a stuck server must not pin a flush
+	// forever. 0 = defaultFlushTimeout. It is also how long a capped RecordOp
+	// waits without any progress before failing.
 	flushTimeout time.Duration
 
 	// maxApplyOps / maxApplyBytes bound a SINGLE Apply stream. A flush of a large
@@ -199,19 +201,95 @@ func WithCaps(maxOps int, maxBytes int64) Option {
 	}
 }
 
-// WithFlushTimeout bounds background flushes and the cap wait (see
+// WithFlushTimeout bounds the batches of a flush and the cap wait (see
 // config.flushTimeout).
 func WithFlushTimeout(d time.Duration) Option {
 	return func(c *Coordinator) { c.cfg.flushTimeout = d }
 }
 
-// flushCtx returns a context bounded by the flush timeout.
-func (c *Coordinator) flushCtx() (context.Context, context.CancelFunc) {
-	d := c.cfg.flushTimeout
-	if d <= 0 {
-		d = defaultFlushTimeout
+// timeout is the configured flush timeout.
+func (c *Coordinator) timeout() time.Duration {
+	if d := c.cfg.flushTimeout; d > 0 {
+		return d
 	}
-	return context.WithTimeout(context.Background(), d)
+	return defaultFlushTimeout
+}
+
+const (
+	// slowestLine (bytes/s) is the speed a batch may drop to before its flush
+	// counts as stuck.
+	slowestLine = 32 << 10
+	// firstApplyBytes is the size of the batches until the speed of the line is
+	// known, and minApplyBytes the smallest.
+	firstApplyBytes = 1 << 20
+	minApplyBytes   = 256 << 10
+	// A batch that takes less than fastBatch is followed by a bigger one, and
+	// one that takes more than slowBatch by a smaller one: what an interrupted
+	// batch has sent is sent again.
+	fastBatch = 3 * time.Second
+	slowBatch = 15 * time.Second
+)
+
+// applyBatch sends one batch, for as long as its size takes on a slow line and
+// the flush timeout on top. The caller holds flushMu.
+func (c *Coordinator) applyBatch(ctx context.Context, batch []Op, bytes, maxBytes int) (*proto.ApplyAck, error) {
+	limit := c.timeout() + time.Duration(bytes)*time.Second/slowestLine
+	bctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	start := time.Now()
+	ack, err := c.applyOps(bctx, batch)
+	switch took := time.Since(start); {
+	case err != nil:
+		// The server may have applied any part of it.
+		c.sentThrough = max(c.sentThrough, batch[len(batch)-1].Seq)
+		if bctx.Err() != nil {
+			c.batchBytes = max(c.batchBytes/4, minApplyBytes)
+		}
+	case took > slowBatch:
+		c.batchBytes = max(c.batchBytes/2, minApplyBytes)
+	case took < fastBatch && bytes >= c.batchBytes:
+		c.batchBytes = min(c.batchBytes*4, maxBytes)
+	}
+	return ack, err
+}
+
+// superseded returns the seqs of the ops among ops whose path a later one removed,
+// renamed, or renamed away the directory of. Only ops that the server may have
+// applied already count: when they are sent again, such a path can be missing.
+func superseded(ops []Op, sentThrough uint64) map[uint64]bool {
+	gone := map[string]bool{}
+	out := map[uint64]bool{}
+	for i := len(ops) - 1; i >= 0; i-- {
+		op := ops[i]
+		if op.Seq > sentThrough {
+			continue
+		}
+		if underAny(gone, op.Path) || (op.NewPath != "" && underAny(gone, op.NewPath)) {
+			out[op.Seq] = true
+		}
+		switch op.Kind {
+		case OpUnlink, OpRmdir, OpRename:
+			gone[op.Path] = true
+		}
+	}
+	return out
+}
+
+// underAny reports whether p or a directory above it is in set.
+func underAny(set map[string]bool, p string) bool {
+	if len(set) == 0 {
+		return false
+	}
+	for {
+		if set[p] {
+			return true
+		}
+		i := strings.LastIndexByte(p, '/')
+		if i < 0 {
+			return false
+		}
+		p = p[:i]
+	}
 }
 
 // WithQuarantine keeps ops the server permanently refuses in q (and writes
@@ -254,6 +332,8 @@ func (c *Coordinator) applyOps(ctx context.Context, ops []Op) (*proto.ApplyAck, 
 
 	for _, op := range ops {
 		walOp := opToWalOp(op, c.cfg.volume, c.cfg.caller, c.log.Epoch())
+		walOp.MaybeApplied = op.Seq <= c.sentThrough
+		walOp.Superseded = c.superseded[op.Seq]
 		if serr := stream.Send(walOp); serr != nil {
 			if errors.Is(serr, io.EOF) {
 				// Server closed the stream early — CloseAndRecv carries the real ack.
@@ -324,6 +404,10 @@ func (c *Coordinator) flushRangeOnce(ctx context.Context, from, throughSeq uint6
 	}
 
 	maxOps, maxBytes := c.applyLimits()
+	if c.batchBytes == 0 {
+		c.batchBytes = firstApplyBytes
+	}
+	c.superseded = superseded(pending, c.sentThrough)
 	log.Log.Debug("wal Flush: streaming pending ops via Apply (chunked)",
 		zap.Uint64("through_seq", throughSeq), zap.Uint64("watermark", wm),
 		zap.Int("pending", len(pending)), zap.Int("max_apply_ops", maxOps))
@@ -337,12 +421,12 @@ func (c *Coordinator) flushRangeOnce(ctx context.Context, from, throughSeq uint6
 	// (those ops were discarded or retained per that path — not re-sent here).
 	for start := 0; start < len(pending); {
 		end, batchBytes := start, 0
-		for end < len(pending) && end-start < maxOps && batchBytes < maxBytes {
+		for end < len(pending) && end-start < maxOps && batchBytes < min(maxBytes, c.batchBytes) {
 			batchBytes += len(pending[end].Data)
 			end++
 		}
 		batch := pending[start:end]
-		ack, err := c.applyOps(ctx, batch)
+		ack, err := c.applyBatch(ctx, batch, batchBytes, maxBytes)
 		if perr := c.processAck(reason, ack, batch, err); perr != nil {
 			return perr
 		}
@@ -490,7 +574,7 @@ func (c *Coordinator) Fsync(_ context.Context) proto.FsError {
 	// async-preemption signal included. Flushing under it failed a rename's
 	// flush-first (or an fsync) with EIO at random (torture harness: "context
 	// canceled" opening the Apply stream). Each attempt runs under the
-	// coordinator's own bounded flush context instead, like retryOp detaches
+	// coordinator's own per-batch limits instead, like retryOp detaches
 	// transport calls; the retry window below bounds the whole call.
 	// A transient failure (server restarting, session not yet recovered, a
 	// recall in flight) is retried — like Close's final flush — within the
@@ -504,9 +588,7 @@ func (c *Coordinator) Fsync(_ context.Context) proto.FsError {
 	deadline := time.Now().Add(window)
 	backoff := 50 * time.Millisecond
 	for {
-		fctx, cancel := c.flushCtx()
-		err := c.Flush(fctx, c.log.LastSeq())
-		cancel()
+		err := c.Flush(context.Background(), c.log.LastSeq())
 		if err == nil {
 			return proto.FsError_FS_OK
 		}
@@ -743,9 +825,7 @@ func (c *Coordinator) StartIntervalFlusher(d time.Duration) {
 					continue
 				}
 				log.Log.Debug("wal interval flusher: tick", zap.Int64("pending_ops", c.log.PendingOps()), zap.Uint64("max_seq", c.log.LastSeq()))
-				ctx, cancel := c.flushCtx()
-				err := c.Flush(ctx, c.log.LastSeq())
-				cancel()
+				err := c.Flush(context.Background(), c.log.LastSeq())
 				lastStallWarn = c.noteFlushResult(err, lastStallWarn, time.Now())
 			}
 		}
@@ -806,7 +886,7 @@ func (c *Coordinator) overCap() bool {
 }
 
 // waitForCap blocks while the pending WAL is at its cap, kicking a drain
-// flush, and fails with ErrWALFull if no room appears within flush_timeout.
+// flush, and fails with ErrWALFull if the server takes nothing for flush_timeout.
 // Must be called WITHOUT flushMu held (it needs to release capMu for the
 // flusher to signal capCond). capMu is the mutex on capCond.
 //
@@ -818,10 +898,7 @@ func (c *Coordinator) waitForCap() error {
 	if (c.cfg.capOps == 0 && c.cfg.capBytes == 0) || !c.overCap() {
 		return nil
 	}
-	wait := c.cfg.flushTimeout
-	if wait <= 0 {
-		wait = defaultFlushTimeout
-	}
+	wait := c.timeout()
 	deadline := time.Now().Add(wait)
 	wake := time.AfterFunc(wait, func() {
 		c.capMu.Lock()
@@ -832,7 +909,12 @@ func (c *Coordinator) waitForCap() error {
 
 	c.capMu.Lock()
 	defer c.capMu.Unlock()
+	taken := c.watermark.Load()
 	for c.overCap() {
+		if wm := c.watermark.Load(); wm != taken {
+			taken, deadline = wm, time.Now().Add(wait)
+			wake.Reset(wait)
+		}
 		if !time.Now().Before(deadline) {
 			log.Log.Error("wal: pending write log stayed full; failing the write",
 				zap.String("volume", c.cfg.volume), zap.Int64("pending_ops", c.log.PendingOps()),
@@ -842,9 +924,7 @@ func (c *Coordinator) waitForCap() error {
 		// Spawn a drain flush only when no flush is already in flight.
 		if c.flushing.CompareAndSwap(false, true) {
 			go func() {
-				ctx, cancel := c.flushCtx()
-				_ = c.Flush(ctx, c.log.LastSeq())
-				cancel()
+				_ = c.Flush(context.Background(), c.log.LastSeq())
 				// Signal under capMu so no wakeup can be missed.
 				c.capMu.Lock()
 				c.flushing.Store(false)

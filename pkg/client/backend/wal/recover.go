@@ -42,8 +42,9 @@ func ReadPending(path string) ([]Op, error) {
 
 // Recovered is what Recover made of a set of ops.
 type Recovered struct {
-	// Files are complete. Partial ones existed on the server before: only the
-	// parts written through the cache are here, and the rest is empty.
+	// Files are complete. Partial ones existed on the server before, and were
+	// not emptied: only the parts written through the cache are here, and the
+	// rest is empty.
 	Files, Partial []string
 	// Skipped are ops that mean nothing without the server's copy.
 	Skipped []Op
@@ -136,12 +137,21 @@ func (r *recovery) apply(op Op) error {
 }
 
 func (r *recovery) setAttr(p string, op Op) error {
+	if op.Valid&backend.FATTR_SIZE != 0 && op.Size == 0 {
+		// Emptied: nothing of the server's copy is missing from here on.
+		if st, err := r.root.Lstat(p); err != nil || st.Mode().IsRegular() {
+			if err := r.write(p, os.O_TRUNC, func(*os.File) error { return nil }); err != nil {
+				return err
+			}
+			delete(r.partial, op.Path)
+		}
+	}
 	if st, err := r.root.Lstat(p); err != nil {
 		return err
 	} else if st.Mode()&fs.ModeSymlink != 0 {
 		return errServerOnly
 	}
-	if op.Valid&backend.FATTR_SIZE != 0 {
+	if op.Valid&backend.FATTR_SIZE != 0 && op.Size != 0 {
 		if err := r.write(p, 0, func(f *os.File) error { return f.Truncate(int64(op.Size)) }); err != nil {
 			return err
 		}

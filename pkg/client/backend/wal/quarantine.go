@@ -2,7 +2,10 @@ package wal
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	stderrors "errors"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -33,6 +36,7 @@ type Quarantine struct {
 	mu    sync.Mutex
 	roots []string
 	count int // quarantined ops on record
+	old   int // the ones that were on record when it was opened
 }
 
 // OpenQuarantine loads (or starts) the quarantine at path.
@@ -45,7 +49,7 @@ func OpenQuarantine(path string) (*Quarantine, error) {
 	for _, e := range entries {
 		q.addRootsLocked(e.Op)
 	}
-	q.count = len(entries)
+	q.count, q.old = len(entries), len(entries)
 	return q, nil
 }
 
@@ -57,6 +61,14 @@ func (q *Quarantine) Len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.count
+}
+
+// before returns how many quarantined ops were on record when q was opened.
+func (q *Quarantine) before() int {
+	if q == nil {
+		return 0
+	}
+	return q.old
 }
 
 func (q *Quarantine) addRootsLocked(op Op) {
@@ -89,23 +101,13 @@ func (q *Quarantine) Add(entries []QuarantinedOp) error {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	f, err := os.OpenFile(q.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(q.path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return errors.Wrap(err, "open wal quarantine")
 	}
-	enc := json.NewEncoder(f)
-	for _, e := range entries {
-		if err := enc.Encode(e); err != nil {
-			_ = f.Close()
-			return errors.Wrap(err, "write wal quarantine")
-		}
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return errors.Wrap(err, "sync wal quarantine")
-	}
-	if err := f.Close(); err != nil {
-		return errors.Wrap(err, "close wal quarantine")
+	err = appendEntries(f, entries)
+	if err = stderrors.Join(err, f.Close()); err != nil {
+		return errors.Wrap(err, "write wal quarantine")
 	}
 	for _, e := range entries {
 		q.addRootsLocked(e.Op)
@@ -114,8 +116,59 @@ func (q *Quarantine) Add(entries []QuarantinedOp) error {
 	return nil
 }
 
+// appendEntries adds entries after the last complete line of f, and leaves f
+// without any of them if it fails, as on a full disk: the ops are still in the
+// write log then.
+func appendEntries(f *os.File, entries []QuarantinedOp) error {
+	end, err := completeSize(f)
+	if err != nil {
+		return err
+	}
+	if err := f.Truncate(end); err != nil {
+		return err
+	}
+	if _, err := f.Seek(end, io.SeekStart); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(f)
+	for _, e := range entries {
+		if err = enc.Encode(e); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		return stderrors.Join(err, f.Truncate(end))
+	}
+	return nil
+}
+
+// completeSize is the size of f up to the end of its last complete line. A crash
+// in the middle of an append leaves an incomplete one.
+func completeSize(f *os.File) (int64, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 64<<10)
+	for end := st.Size(); end > 0; {
+		n := min(end, int64(len(buf)))
+		if _, err := f.ReadAt(buf[:n], end-n); err != nil {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return end - n + int64(i) + 1, nil
+		}
+		end -= n
+	}
+	return 0, nil
+}
+
 // ReadQuarantine returns the entries of the quarantine file at path (none if
-// it does not exist).
+// it does not exist). An incomplete last line is left out: the write that it
+// belongs to is still in the write log.
 func ReadQuarantine(path string) ([]QuarantinedOp, error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
@@ -126,7 +179,11 @@ func ReadQuarantine(path string) ([]QuarantinedOp, error) {
 	}
 	defer func() { _ = f.Close() }()
 	var out []QuarantinedOp
-	sc := bufio.NewScanner(f)
+	end, err := completeSize(f)
+	if err != nil {
+		return nil, errors.Wrap(err, "read wal quarantine")
+	}
+	sc := bufio.NewScanner(io.LimitReader(f, end))
 	sc.Buffer(make([]byte, 0, 1<<20), 1<<30)
 	for sc.Scan() {
 		if len(sc.Bytes()) == 0 {

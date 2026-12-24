@@ -244,3 +244,36 @@ func (s *UnmountSuite) TestLockedCacheNamesTheOtherMount() {
 	s.Require().ErrorContains(cacheLockedError("h:9449", "v"), "already mounted at /mnt/x (process 4242)")
 	s.Require().ErrorContains(cacheLockedError("h:9449", "other"), "an earlier mount")
 }
+
+// TestUnmountWaitsForCachedWrites: what the record said before the signal can be
+// some seconds old, and exit code 0 means that everything has arrived.
+func (s *UnmountSuite) TestUnmountWaitsForCachedWrites() {
+	old := unmountFlushWait
+	unmountFlushWait = 400 * time.Millisecond
+	defer func() { unmountFlushWait = old }()
+	checkMounted = func(string) mountCheck { return mountNo }
+	for _, arrive := range []bool{true, false} {
+		rec := mountState{Mountpoint: "/mnt/wal", PID: 4242, WAL: &walSummary{}, HeartbeatAt: time.Now()}
+		s.Require().NoError(writeMountState(rec))
+		signalMount = func(int) error {
+			rec.Unmounting, rec.HeartbeatAt, rec.WAL = true, time.Now().Add(time.Second), &walSummary{PendingOps: 3}
+			s.Require().NoError(writeMountState(rec))
+			if arrive {
+				time.AfterFunc(200*time.Millisecond, func() {
+					rec.WAL = &walSummary{}
+					_ = writeMountState(rec)
+				})
+			}
+			return nil
+		}
+		var out bytes.Buffer
+		start := time.Now()
+		err := unmountTarget(&out, "/mnt/wal")
+		s.GreaterOrEqual(time.Since(start), 200*time.Millisecond)
+		if arrive {
+			s.Require().NoError(err)
+			continue
+		}
+		s.Require().ErrorContains(err, "3 cached write(s) have not reached the server")
+	}
+}

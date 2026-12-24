@@ -48,6 +48,9 @@ type mountState struct {
 	// it was mounted ("" when the server did not say).
 	Version       string `json:"version,omitempty"`
 	ServerVersion string `json:"server_version,omitempty"`
+	// Unmounting: the volume is no longer mounted, or about to be, and its process
+	// is waiting for open files to close or for cached writes to arrive.
+	Unmounting bool `json:"unmounting,omitempty"`
 	// Orphaned marks a kernel gMountie mount with no live process: a dead
 	// mountpoint left by a killed or crashed mount (#273). Synthesised by
 	// `gmountie status`, never written to a state file.
@@ -74,6 +77,8 @@ type walSummary struct {
 	PendingSince  time.Time `json:"pending_since,omitempty"`
 	FlushFailures int64     `json:"flush_failures,omitempty"`
 	Quarantined   int       `json:"quarantined,omitempty"`
+	// QuarantinedBefore of them are from before this mount.
+	QuarantinedBefore int `json:"quarantined_before,omitempty"`
 	// Off: the server does not allow write caching.
 	Off bool `json:"off,omitempty"`
 	// Dir holds the write log and the quarantine.
@@ -83,6 +88,10 @@ type walSummary struct {
 // mountHeartbeatInterval is how often the running mount refreshes its record's
 // health. A var so tests can shorten it.
 var mountHeartbeatInterval = 5 * time.Second
+
+// mountStatePoll is how often it checks whether cached writes started or stopped
+// waiting for the server, which the record says without waiting for the next beat.
+var mountStatePoll = 500 * time.Millisecond
 
 // mountHeartbeatStaleWindow is how long a mount whose process is alive but no
 // longer refreshing its record can go before it's reported "stale" (the daemon
@@ -95,12 +104,16 @@ const (
 	mountStatusActive   = "active"   // session healthy (or pre-heartbeat record)
 	mountStatusDegraded = "degraded" // process alive but session not healthy (e.g. revoked/reconnecting)
 	mountStatusStale    = "stale"    // process alive but heartbeat stopped (daemon wedged)
+	mountStatusLeaving  = "unmounting"
 )
 
 // mountStatusOf classifies a record's health at time now. A zero HeartbeatAt
 // (record written before this feature, or before the first tick) is reported
 // active rather than guessed-degraded.
 func mountStatusOf(st mountState, now time.Time) string {
+	if st.Unmounting {
+		return mountStatusLeaving
+	}
 	if st.HeartbeatAt.IsZero() {
 		return mountStatusActive
 	}
@@ -190,6 +203,13 @@ func removeMountState(mountpoint string) error {
 		return err
 	}
 	return nil
+}
+
+// ownsMountState reports whether the record of mountpoint is pid's: once a volume
+// is unmounted, another process can mount something there.
+func ownsMountState(mountpoint string, pid int) bool {
+	st, ok, err := findMountState(mountpoint)
+	return err == nil && ok && st.PID == pid
 }
 
 // findMountState returns the live mount record for a mountpoint, if any.

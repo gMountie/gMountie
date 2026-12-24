@@ -32,8 +32,8 @@ var (
 	// unmountDrainWait is how long a detached mount's process may take to exit
 	// before we say that files are still open in it.
 	unmountDrainWait = 2 * time.Second
-	// unmountFlushWait is the same for a mount with cached writes to send. The
-	// mount itself gives up after 30 s.
+	// unmountFlushWait is the same for a mount that may have cached writes to
+	// send. The mount itself gives up after 30 s without an answer.
 	unmountFlushWait = 40 * time.Second
 )
 
@@ -60,8 +60,9 @@ const (
 // the timeout is reported busy. Polling the mountpoint (not just the process)
 // is what makes a busy unmount succeed promptly instead of a 10 s false error.
 //
-// drain is how long a process whose mount is detached may take to exit.
-func waitMountExit(pid int, mountpoint string, drain time.Duration) unmountOutcome {
+// synced tells whether a process whose mount is detached has no cached writes left
+// to send: that long it may take to exit, up to unmountFlushWait.
+func waitMountExit(pid int, mountpoint string, synced func() bool) unmountOutcome {
 	deadline := time.Now().Add(unmountWaitTimeout)
 	for {
 		if !processAlive(pid) {
@@ -69,7 +70,8 @@ func waitMountExit(pid int, mountpoint string, drain time.Duration) unmountOutco
 		}
 		if checkMounted(mountpoint) == mountNo {
 			// Without open files the process is gone in a moment.
-			for end := time.Now().Add(drain); time.Now().Before(end); time.Sleep(unmountPollInterval) {
+			for start := time.Now(); time.Since(start) < unmountDrainWait ||
+				(!synced() && time.Since(start) < unmountFlushWait); time.Sleep(unmountPollInterval) {
 				if !processAlive(pid) {
 					return outcomeProcessGone
 				}
@@ -245,15 +247,27 @@ func unmountTarget(out io.Writer, path string) error {
 		return err
 	} else if ok && processAlive(st.PID) {
 		_, _ = fmt.Fprintf(out, "Stopping gMountie mount at %s (pid %d)…\n", abs, st.PID)
+		signalled := time.Now()
 		if err := signalMount(st.PID); err != nil {
 			return fmt.Errorf("signal mount process %d: %w", st.PID, err)
 		}
-		drain := unmountDrainWait
-		if st.WAL != nil && st.WAL.PendingOps > 0 {
+		if waiting(st.WAL) {
 			_, _ = fmt.Fprintf(out, "Sending %d cached write(s) to the server…\n", st.WAL.PendingOps)
-			drain = unmountFlushWait
 		}
-		switch waitMountExit(st.PID, abs, drain) {
+		// latest is what the mount says about its cached writes since the signal:
+		// what it said before may be some seconds old.
+		latest := func() *walSummary {
+			if now, ok, err := findMountState(abs); err == nil && ok && now.PID == st.PID && now.HeartbeatAt.After(signalled) {
+				return now.WAL
+			}
+			return nil
+		}
+		caches := st.WAL != nil && (!st.WAL.Off || waiting(st.WAL))
+		synced := func() bool {
+			w := latest()
+			return !caches || (w != nil && !waiting(w))
+		}
+		switch waitMountExit(st.PID, abs, synced) {
 		case outcomeProcessGone:
 			_ = removeMountState(abs)
 			_, _ = fmt.Fprintf(out, "Unmounted %s\n", abs)
@@ -262,8 +276,20 @@ func unmountTarget(out io.Writer, path string) error {
 			// The mountpoint is already detached; the process is draining open
 			// files and exits when they close, removing its own record then —
 			// so don't delete it here (a heartbeat from the still-live process
-			// could otherwise race a re-create). End-state is correct: rc=0.
+			// could otherwise race a re-create). End-state is correct: rc=0,
+			// unless cached writes are left.
+			if !synced() {
+				left := "the last cached writes"
+				if w := latest(); w != nil {
+					left = fmt.Sprintf("%d cached write(s)", w.PendingOps)
+				}
+				return fmt.Errorf("unmounted, but %s have not reached the server after %s; process %d still tries, and what is "+
+					"left when it ends is kept and sent by the next mount of this volume", left, unmountFlushWait, st.PID)
+			}
 			_, _ = fmt.Fprintf(out, "Unmounted %s (process %d is still finishing: programs have files or a shell open in it, or it is waiting for the server)\n", abs, st.PID)
+			if w := latest(); w != nil {
+				return refusedWrites(out, w)
+			}
 			return nil
 		default: // outcomeBusy
 			return fmt.Errorf("mount process %d is still attached at %s after %s; the mountpoint may be stuck",
@@ -322,12 +348,22 @@ func unsentWrites(out io.Writer, st mountState) error {
 		return fmt.Errorf("unmounted, but %d cached write(s) did not reach the server; they are kept, and the next mount "+
 			"of this volume sends them (`gmountie wal status %s` lists them)", len(pending), name)
 	}
-	refused, err := wal.ReadQuarantine(filepath.Join(st.WAL.Dir, wal.QuarantineFile))
+	return refusedWrites(out, st.WAL)
+}
+
+// refusedWrites returns an error if the server refused a write of the mount that w
+// is the state of, and prints a note about older ones.
+func refusedWrites(out io.Writer, w *walSummary) error {
+	if w.Dir == "" {
+		return nil
+	}
+	name := filepath.Join(filepath.Base(filepath.Dir(w.Dir)), filepath.Base(w.Dir))
+	refused, err := wal.ReadQuarantine(filepath.Join(w.Dir, wal.QuarantineFile))
 	if err != nil {
 		return fmt.Errorf("unmounted, but can't read the refused writes: %w", err)
 	}
-	if n := len(refused) - st.WAL.Quarantined; n > 0 {
-		return fmt.Errorf("unmounted, but the server refused %d of the last cached write(s); they are kept, see `gmountie wal status %s`", n, name)
+	if n := len(refused) - w.QuarantinedBefore; n > 0 {
+		return fmt.Errorf("unmounted, but the server refused %d cached write(s) of this mount; they are kept, see `gmountie wal status %s`", n, name)
 	}
 	if len(refused) > 0 {
 		_, _ = fmt.Fprintf(out, "Note: %d write(s) that the server refused earlier are still kept, see `gmountie wal status %s`\n", len(refused), name)

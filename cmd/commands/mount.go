@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -390,12 +391,11 @@ func cacheLockedError(addr, volume string) error {
 	const ownCache = "or give this mount a cache of its own: --set cache.path=<folder>"
 	states, _ := listMountStates()
 	for _, st := range states {
-		if st.Server != addr || st.Volume != volume || !processAlive(st.PID) {
+		if st.Server != addr || st.Volume != volume || st.Unmounting || !processAlive(st.PID) {
 			continue
 		}
 		return fmt.Errorf("%q is already mounted at %s (process %d); use that folder, %s", volume, st.Mountpoint, st.PID, ownCache)
 	}
-	// An unmounted volume has no record, but its process lives on while needed.
 	return fmt.Errorf("another gmountie process still uses the cache of %q, most likely an earlier mount in which "+
 		"programs have files or a shell open; close them and try again, %s", volume, ownCache)
 }
@@ -463,7 +463,7 @@ func runMount(t *mountTarget) error {
 	// Fail fast (before minting a client cert / opening the cache) if this
 	// machine already has a live gMountie mount at this path — re-mounting the
 	// same path otherwise surfaces as an opaque local cache-lock error.
-	if st, ok, err := findMountState(t.mountpoint); err == nil && ok && processAlive(st.PID) {
+	if st, ok, err := findMountState(t.mountpoint); err == nil && ok && !st.Unmounting && processAlive(st.PID) {
 		return fmt.Errorf("%s is already mounted (volume %q, pid %d); unmount it first", t.mountpoint, st.Volume, st.PID)
 	}
 
@@ -522,7 +522,11 @@ func runMount(t *mountTarget) error {
 	if err := writeMountState(baseState); err != nil {
 		log.Log.Warn("could not record mount state", zap.Error(err))
 	}
-	defer func() { _ = removeMountState(t.mountpoint) }()
+	defer func() {
+		if ownsMountState(t.mountpoint, baseState.PID) {
+			_ = removeMountState(t.mountpoint)
+		}
+	}()
 
 	// Heartbeat the session-health flag into the record so `gmountie status`
 	// (a separate process) can tell a working mount from a zombie whose
@@ -530,9 +534,10 @@ func runMount(t *mountTarget) error {
 	// removeMountState — so a final tick can't resurrect the record.
 	stopHeartbeat := make(chan struct{})
 	heartbeatDone := make(chan struct{})
+	var unmounting atomic.Bool
 	go func() {
 		defer close(heartbeatDone)
-		runMountHeartbeat(baseState, func() (bool, string) { return c.SessionLive(), sessionProblem(c.SessionProblem()) }, func() *walSummary { return walSummaryOf(mounter, volume) }, stopHeartbeat)
+		runMountHeartbeat(baseState, func() (bool, string) { return c.SessionLive(), sessionProblem(c.SessionProblem()) }, func() *walSummary { return walSummaryOf(mounter, volume) }, unmounting.Load, stopHeartbeat)
 	}()
 
 	// Release a waiting --daemon parent now that the mount is up (no-op
@@ -559,6 +564,14 @@ func runMount(t *mountTarget) error {
 	}
 	if waitForUnmount(sig, served) {
 		log.Log.Sugar().Infof("Volume %s was unmounted; exiting", volume)
+	}
+
+	// The record stays until the last cached write is on its way out, because
+	// `gmountie unmount` waits for it. It keeps the state of the write cache that
+	// it had last, so the final flush is seen to the end.
+	unmounting.Store(true)
+	if err := mounter.Close(); err != nil {
+		log.Log.Error("failed to close the mounter", zap.Error(err))
 	}
 
 	// Stop the heartbeat before the deferred removeMountState runs, so a final
@@ -602,7 +615,8 @@ func walSummaryOf(m mount.SingleVolumeMounter, volume string) *walSummary {
 	}
 	return &walSummary{
 		PendingOps: st.PendingOps, PendingBytes: st.PendingBytes, PendingSince: st.PendingSince,
-		FlushFailures: st.FlushFailures, Quarantined: st.Quarantined, Off: st.Off, Dir: st.Dir,
+		FlushFailures: st.FlushFailures, Quarantined: st.Quarantined, QuarantinedBefore: st.QuarantinedBefore,
+		Off: st.Off, Dir: st.Dir,
 	}
 }
 
@@ -611,20 +625,42 @@ func walSummaryOf(m mount.SingleVolumeMounter, volume string) *walSummary {
 // session-liveness probe (grpc.Client.SessionLive) plus why it is down. Best-effort: a failed
 // write is logged and retried on the next tick — a heartbeat hiccup must never
 // affect the running mount. An immediate first beat means status reflects
-// health without waiting a full interval.
-func runMountHeartbeat(base mountState, health func() (bool, string), wal func() *walSummary, stop <-chan struct{}) {
+// health without waiting a full interval, and so does one when cached writes start
+// or stop waiting, or unmounting turns true.
+func runMountHeartbeat(base mountState, health func() (bool, string), wal func() *walSummary, unmounting func() bool, stop <-chan struct{}) {
 	ticker := time.NewTicker(mountHeartbeatInterval)
 	defer ticker.Stop()
+	poll := time.NewTicker(mountStatePoll)
+	defer poll.Stop()
+	last := base
 	beat := func() {
 		rec := base
+		rec.Unmounting = unmounting()
+		if rec.Unmounting && !ownsMountState(rec.Mountpoint, rec.PID) {
+			return // mounted again, by another process
+		}
 		rec.Healthy, rec.Problem = health()
 		if wal != nil {
-			rec.WAL = wal()
+			if rec.WAL = wal(); rec.WAL == nil {
+				rec.WAL = last.WAL // closed
+			}
 		}
 		rec.HeartbeatAt = time.Now()
+		last = rec
 		if err := writeMountState(rec); err != nil {
 			log.Log.Warn("mount heartbeat write failed", zap.Error(err))
 		}
+	}
+	stale := func() bool {
+		if unmounting() != last.Unmounting {
+			return true
+		}
+		if wal == nil || last.WAL == nil {
+			return false
+		}
+		now := wal()
+		// While `gmountie unmount` waits, every change is of interest.
+		return now != nil && (waiting(now) != waiting(last.WAL) || (last.Unmounting && now.PendingOps != last.WAL.PendingOps))
 	}
 	beat()
 	for {
@@ -633,9 +669,16 @@ func runMountHeartbeat(base mountState, health func() (bool, string), wal func()
 			return
 		case <-ticker.C:
 			beat()
+		case <-poll.C:
+			if stale() {
+				beat()
+			}
 		}
 	}
 }
+
+// waiting reports whether cached writes wait for the server.
+func waiting(w *walSummary) bool { return w != nil && w.PendingOps > 0 }
 
 // newMountCmd constructs the mount command with its own flag state.
 func newMountCmd() *cobra.Command {

@@ -33,6 +33,22 @@ func (l *LivePath) Get() string { return *l.p.Load() }
 // file, so nothing may be reopened or recorded by it.
 func (l *LivePath) Detached() bool { return l.detached.Load() }
 
+// Detached reports whether the file that fh is open on was unlinked or replaced
+// meanwhile (see LivePath.Detached). A handle tells by having a Detached method.
+func Detached(fh FileHandle) bool {
+	for fh != nil {
+		if d, ok := fh.(interface{ Detached() bool }); ok {
+			return d.Detached()
+		}
+		next := fh.Unwrap()
+		if next == fh {
+			return false
+		}
+		fh = next
+	}
+	return false
+}
+
 // rebase moves the path to newPath when it is oldPath, or to the same
 // relative place under newPath when it is beneath oldPath. Reports whether it
 // moved.
