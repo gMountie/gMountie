@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type ReclaimFlagsSuite struct {
@@ -311,4 +313,46 @@ func reclaimStatus(err error) proto.FsError {
 		return proto.FsError_FS_OK
 	}
 	return fdOpStatus(err)
+}
+
+// TestReopenNamesTheFile: the server gives an owner a file back only if it is
+// the one that was open.
+func (s *ReclaimStaleSuite) TestReopenNamesTheFile() {
+	client, fileClient := s.restartedClient()
+	fileClient.EXPECT().Open(mock.Anything, mock.MatchedBy(func(req *proto.OpenRequest) bool {
+		return req.Ino == 5 && req.Generation == 6
+	}), mock.Anything).Return(&proto.OpenReply{Fd: 9, Ino: 5, Generation: 6}, nil).Once()
+
+	h := s.newStaleHandle(client, fileClient, "f", 7, uint32(syscall.O_RDWR), "A")
+	st := *h.state.Load()
+	st.id = backend.FileID{Ino: 5, Gen: 6}
+	h.state.Store(&st)
+	s.Require().NoError(h.reclaimIfStale(context.Background()))
+}
+
+// TestReleaseGoesOnAfterTheRetryWindow: otherwise the file and its locks stay
+// open on the server until the client is unmounted.
+func (s *ReclaimStaleSuite) TestReleaseGoesOnAfterTheRetryWindow() {
+	client := grpcmocks.NewMockClient(s.T())
+	client.EXPECT().SessionID().Return("A").Maybe()
+	client.EXPECT().Lifetime().Return(context.Background()).Maybe()
+	fileClient := mockProto.NewMockRpcFileClient(s.T())
+	client.EXPECT().File().Return(fileClient).Maybe()
+	fileClient.EXPECT().Release(mock.Anything, mock.Anything, mock.Anything).
+		Return(nil, status.Error(codes.Unavailable, "down")).Twice()
+	fileClient.EXPECT().Release(mock.Anything, mock.MatchedBy(func(req *proto.ReleaseRequest) bool {
+		return req.Fd == 7 && req.SessionId == "A"
+	}), mock.Anything).Return(&proto.ReleaseReply{}, nil).Once()
+
+	h := s.newStaleHandle(client, fileClient, "f", 7, uint32(syscall.O_RDWR), "A")
+	done := make(chan struct{})
+	go func() { h.releaseWhenBack(); close(done) }()
+	s.Eventually(func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}, 30*time.Second, 10*time.Millisecond)
 }

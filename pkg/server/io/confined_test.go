@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -183,4 +184,25 @@ func (s *ConfinedOpenDirSuite) TestOpeningAPipeDoesNotWait() {
 	case <-time.After(5 * time.Second):
 		s.Fail("still waiting for the other end of the pipe")
 	}
+}
+
+// TestXattrsOfASymlink: they are its own, not those of the file it names.
+func (s *ConfinedOpenDirSuite) TestXattrsOfASymlink() {
+	const attr = "user.gmountie"
+	target := filepath.Join(s.rootDir, "d", "f.txt")
+	if err := unix.Setxattr(target, attr, []byte("target"), 0); err != nil {
+		s.T().Skipf("no user xattrs here: %v", err)
+	}
+	for name, to := range map[string]string{"valid": "d/f.txt", "dangling": "gone", "absolute": "/etc/hostname", "outside": "../../x"} {
+		s.Require().NoError(os.Symlink(to, filepath.Join(s.rootDir, name)))
+		_, st := s.fs.GetXAttr(context.Background(), name, attr, nil)
+		s.Equal(syscall.ENODATA, st, name)
+		names, st := s.fs.ListXAttr(context.Background(), name, nil)
+		s.Equal(fuse.OK, st, name)
+		s.NotContains(names, attr, name)
+		s.Equal(syscall.EPERM, s.fs.SetXAttr(context.Background(), name, attr, []byte("link"), 0, nil), "%s: Linux has no user xattrs on symlinks", name)
+	}
+	got, st := s.fs.GetXAttr(context.Background(), "d/f.txt", attr, nil)
+	s.Equal(fuse.OK, st)
+	s.Equal("target", string(got))
 }

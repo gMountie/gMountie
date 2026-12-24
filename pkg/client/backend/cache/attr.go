@@ -352,8 +352,10 @@ func (c *attrCache) bumpSize(path string, id backend.FileID, writtenEnd, written
 	if ae == nil || ae.negative || ae.attr == nil {
 		return false
 	}
-	if !attrCacheable(ae.attr) {
-		c.st.remove(path) // the next Stat asks the server
+	if !attrCacheable(ae.attr) || ae.attr.Mode&(syscall.S_ISUID|syscall.S_ISGID) != 0 {
+		// The next Stat asks the server: a write takes the setuid and setgid
+		// bits off a file.
+		c.st.remove(path)
 		return false
 	}
 	if id.Ino != 0 && ae.attr.ID() != id {

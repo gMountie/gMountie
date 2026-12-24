@@ -71,7 +71,7 @@ type RetryOpSuite struct {
 func (s *RetryOpSuite) TestRetriesTransientUntilSuccess() {
 	f := &fakeRetryClient{id: "A", life: context.Background(), window: 2 * time.Second, meta: 50 * time.Millisecond}
 	calls := 0
-	_, err := retryOp[int](f, context.Background(), "Op", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+	_, err := retryOp[int](f, context.Background(), "Op", classRepeatable, f.meta, func(ctx context.Context) (int, error) {
 		calls++
 		if calls < 3 {
 			return 0, status.Error(codes.Unavailable, "down")
@@ -86,7 +86,7 @@ func (s *RetryOpSuite) TestRetriesTransientUntilSuccess() {
 func (s *RetryOpSuite) TestPermanentNoRetry() {
 	f := &fakeRetryClient{id: "A", life: context.Background(), window: 2 * time.Second, meta: 50 * time.Millisecond}
 	calls := 0
-	_, err := retryOp[int](f, context.Background(), "Op", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+	_, err := retryOp[int](f, context.Background(), "Op", classRepeatable, f.meta, func(ctx context.Context) (int, error) {
 		calls++
 		return 0, status.Error(codes.PermissionDenied, "no")
 	})
@@ -99,7 +99,7 @@ func (s *RetryOpSuite) TestWindowExpiry() {
 	f := &fakeRetryClient{id: "A", life: context.Background(), window: 150 * time.Millisecond, meta: 20 * time.Millisecond}
 	calls := 0
 	start := time.Now()
-	_, err := retryOp[int](f, context.Background(), "Op", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+	_, err := retryOp[int](f, context.Background(), "Op", classRepeatable, f.meta, func(ctx context.Context) (int, error) {
 		calls++
 		return 0, status.Error(codes.Unavailable, "down")
 	})
@@ -112,7 +112,7 @@ func (s *RetryOpSuite) TestWindowExpiry() {
 func (s *RetryOpSuite) TestZeroWindowSingleAttempt() {
 	f := &fakeRetryClient{id: "A", life: context.Background(), window: 0, meta: 20 * time.Millisecond}
 	calls := 0
-	_, _ = retryOp[int](f, context.Background(), "Op", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+	_, _ = retryOp[int](f, context.Background(), "Op", classRepeatable, f.meta, func(ctx context.Context) (int, error) {
 		calls++
 		return 0, status.Error(codes.Unavailable, "down")
 	})
@@ -147,7 +147,7 @@ func (s *RetryOpSuite) TestFuseCtxCancelDoesNotAbortButLifetimeDoes() {
 	entered := make(chan context.Context, 1)
 	done := make(chan error, 1)
 	go func() {
-		_, err := retryOp[int](f, fuseCtx, "Op", classIdempotentRead, f.meta,
+		_, err := retryOp[int](f, fuseCtx, "Op", classRepeatable, f.meta,
 			func(ctx context.Context) (int, error) {
 				entered <- ctx
 				<-ctx.Done() // block until the attempt ctx is cancelled
@@ -251,7 +251,7 @@ func (s *RetryOpSuite) TestPathMutationBailsAfterAmbiguousAttemptOnSessionChange
 func (s *RetryOpSuite) TestReadContinuesOnSessionChange() {
 	f := &fakeRetryClient{id: "A", life: context.Background(), window: 2 * time.Second, meta: 20 * time.Millisecond}
 	calls := 0
-	_, err := retryOp[int](f, context.Background(), "GetAttr", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+	_, err := retryOp[int](f, context.Background(), "GetAttr", classRepeatable, f.meta, func(ctx context.Context) (int, error) {
 		calls++
 		f.setID("B")
 		if calls < 2 {
@@ -274,7 +274,7 @@ func (s *RetryOpSuite) TestEachAttemptObservesFreshDeadline() {
 	f := &fakeRetryClient{id: "A", life: context.Background(), window: 10 * time.Second, meta: perAttempt}
 	var remaining []time.Duration
 	calls := 0
-	_, err := retryOp[int](f, context.Background(), "Op", classIdempotentRead, perAttempt,
+	_, err := retryOp[int](f, context.Background(), "Op", classRepeatable, perAttempt,
 		func(ctx context.Context) (int, error) {
 			calls++
 			dl, ok := ctx.Deadline()
@@ -299,7 +299,7 @@ func (s *RetryOpSuite) TestLifetimeCancelAborts() {
 	f := &fakeRetryClient{id: "A", life: ctx, window: 10 * time.Second, meta: 20 * time.Millisecond}
 	go func() { time.Sleep(40 * time.Millisecond); cancel() }()
 	start := time.Now()
-	_, err := retryOp[int](f, context.Background(), "Op", classIdempotentRead, f.meta, func(c context.Context) (int, error) {
+	_, err := retryOp[int](f, context.Background(), "Op", classRepeatable, f.meta, func(c context.Context) (int, error) {
 		return 0, status.Error(codes.Unavailable, "down")
 	})
 	s.Require().Error(err)
@@ -316,7 +316,7 @@ func (s *RetryOpSuite) TestInterruptEndsStuckOp() {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the signal arrives at once; it counts from interruptAfter on
 	start := time.Now()
-	_, err := retryOp[int](f, ctx, "GetAttr", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+	_, err := retryOp[int](f, ctx, "GetAttr", classRepeatable, f.meta, func(ctx context.Context) (int, error) {
 		<-ctx.Done() // a server that swallows packets
 		return 0, status.FromContextError(ctx.Err()).Err()
 	})
@@ -329,7 +329,7 @@ func (s *RetryOpSuite) TestEarlyInterruptIsIgnored() {
 	f := &fakeRetryClient{id: "A", life: context.Background(), window: time.Minute, meta: time.Minute}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got, err := retryOp[int](f, ctx, "GetAttr", classIdempotentRead, f.meta, func(ctx context.Context) (int, error) {
+	got, err := retryOp[int](f, ctx, "GetAttr", classRepeatable, f.meta, func(ctx context.Context) (int, error) {
 		time.Sleep(20 * time.Millisecond)
 		return 7, ctx.Err()
 	})
@@ -343,7 +343,7 @@ func (s *RetryOpSuite) TestInterruptNeverDropsData() {
 	for _, op := range []string{"Write", "WriteAndFlush", "Fsync", "Release", "FSetAttr", "Allocate", "CopyFileRange", "SetLk"} {
 		s.False(isInteractive(op, classFdOp), op)
 	}
-	s.False(isInteractive("FsyncPath", classIdempotentRead))
+	s.False(isInteractive("FsyncPath", classRepeatable))
 	s.True(isInteractive("Read", classFdOp))
 	s.True(isInteractive("Mkdir", classPathMutation))
 }
@@ -360,7 +360,7 @@ func (s *RetryOpSuite) TestStepsShareAShortWindow() {
 		}{fakeRetryClient: c}
 		start := time.Now()
 		for _, op := range []string{"GetAttrIfChanged", "GetAttr", "Read"} {
-			_, err := retryOp[int](&oc, context.Background(), op, classIdempotentRead, 10*time.Second,
+			_, err := retryOp[int](&oc, context.Background(), op, classRepeatable, 10*time.Second,
 				func(ctx context.Context) (int, error) {
 					<-ctx.Done() // swallows the request
 					return 0, status.FromContextError(ctx.Err()).Err()

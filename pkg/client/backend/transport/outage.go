@@ -112,8 +112,8 @@ func withStart(ctx context.Context, t time.Time) context.Context {
 
 type interruptibleKey struct{}
 
-// withInterruptible marks a write that a quit signal may end, like an
-// interactive op.
+// withInterruptible marks a write or lock change that a quit signal may end,
+// like an interactive op.
 func withInterruptible(ctx context.Context) context.Context {
 	return context.WithValue(ctx, interruptibleKey{}, true)
 }

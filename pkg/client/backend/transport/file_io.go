@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"io"
+	"time"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/common/fsconv"
@@ -393,7 +394,7 @@ func (b *BackendClient) Release(ctx context.Context, fh backend.FileHandle) prot
 	if h == nil {
 		return proto.FsError_FS_EBADF
 	}
-	defer b.releases.begin(h.path.Get())()
+	released := b.releases.begin(h.path.Get())
 	// Stop new prefetch spawns before waiting; see spawnPrefetch for the
 	// Add/Wait discipline.
 	h.prefetchMu.Lock()
@@ -415,23 +416,54 @@ func (b *BackendClient) Release(ctx context.Context, fh backend.FileHandle) prot
 	// classFdOp: a duplicate Release of an already-closed fd is benign, so
 	// transient errors retry within the session; a session change makes the fd
 	// (and its server-side resources) gone already, so retryOp stops.
-	_, err := retryOp(h.client, ctx, "Release", classFdOp, h.ioTimeout,
-		func(ctx context.Context) (*proto.ReleaseReply, error) {
-			snap := h.state.Load()
-			if snap.sessionID != h.client.SessionID() {
-				return &proto.ReleaseReply{}, nil // the fd went with its session
-			}
-			return h.fileClient.Release(ctx, &proto.ReleaseRequest{
-				Volume:    h.volume,
-				Fd:        snap.fd,
-				SessionId: snap.sessionID,
-			}, grpc.WaitForReady(true))
-		})
-	if err != nil {
-		log.Log.Error("error in call: Release", zap.String("path", h.path.Get()), zap.Error(err))
+	_, err := retryOp(h.client, ctx, "Release", classFdOp, h.ioTimeout, h.release)
+	if err == nil {
+		released()
+		return proto.FsError_FS_OK
+	}
+	log.Log.Error("error in call: Release", zap.String("path", h.path.Get()), zap.Error(err))
+	if !isRetryableGrpcError(err) {
+		released()
 		return fdOpStatus(err)
 	}
-	return proto.FsError_FS_OK
+	// Nobody closes a file twice, so giving up would leave it open on the server,
+	// with its locks, for as long as this client stays connected.
+	go func() {
+		defer released()
+		h.releaseWhenBack()
+	}()
+	return fdOpStatus(err)
+}
+
+// release gives the server fd back, if it is still there.
+func (h *grpcFileHandle) release(ctx context.Context) (*proto.ReleaseReply, error) {
+	snap := h.state.Load()
+	if snap.sessionID != h.client.SessionID() {
+		return &proto.ReleaseReply{}, nil // the fd went with its session
+	}
+	return h.fileClient.Release(ctx, &proto.ReleaseRequest{
+		Volume:    h.volume,
+		Fd:        snap.fd,
+		SessionId: snap.sessionID,
+	}, grpc.WaitForReady(true))
+}
+
+// releaseWhenBack repeats release until the server answers or the client closes.
+func (h *grpcFileHandle) releaseWhenBack() {
+	life := h.client.Lifetime()
+	for {
+		select {
+		case <-life.Done():
+			return
+		case <-time.After(retryMaxDelay):
+		}
+		ctx, cancel := context.WithTimeout(life, h.ioTimeout)
+		_, err := h.release(ctx)
+		cancel()
+		if err == nil || !isRetryableGrpcError(err) {
+			return
+		}
+	}
 }
 
 // Flush drains the coalescer in memory and fuses the pending write with

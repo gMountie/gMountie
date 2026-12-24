@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
@@ -456,7 +457,15 @@ func firstNonEmpty(a, b string) string {
 // the volume lives elsewhere), mounts the volume, records the mount state and
 // blocks until a signal arrives or the FUSE filesystem is detached
 // out-of-band.
+// mountGCPercent keeps a mount's memory near the size of its cache. Go's default
+// of 100 lets garbage grow as large as everything in use, so the cache would
+// cost twice its limit.
+const mountGCPercent = 50
+
 func runMount(t *mountTarget) error {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(mountGCPercent)
+	}
 	startPprofIfEnabled()
 	startClientMetricsIfEnabled()
 

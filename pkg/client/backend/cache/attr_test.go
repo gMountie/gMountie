@@ -167,3 +167,14 @@ func (s *AttrCacheTestSuite) TestPutPositiveNilIsNoOp() {
 func TestAttrCacheTestSuite(t *testing.T) {
 	suite.Run(t, new(AttrCacheTestSuite))
 }
+
+// TestWriteDropsAttrWithSetuid: the server takes the bits off, so the mode has
+// to come from there.
+func (s *AttrCacheTestSuite) TestWriteDropsAttrWithSetuid() {
+	for _, bit := range []uint32{syscall.S_ISUID, syscall.S_ISGID} {
+		s.c.putPositive("prog", &backend.Attr{Mode: syscall.S_IFREG | bit | 0o755, Size: 1})
+		s.False(s.c.bumpSize("prog", backend.FileID{}, 5, 5, 0))
+		_, hit, _ := s.c.get("prog")
+		s.False(hit)
+	}
+}

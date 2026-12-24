@@ -76,12 +76,14 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 		return errFromStatus(proto.FsError_FS_ESTALE) // became a reap under the lock; fail clean
 	}
 	reply, err := h.client.File().Open(ctx, &proto.OpenRequest{
-		Volume:    h.volume,
-		Caller:    h.reopenCaller,
-		Path:      h.path.Get(),
-		Flags:     h.reopenFlags,
-		SessionId: live,
-		RequestId: uuid.NewString(),
+		Volume:     h.volume,
+		Caller:     h.reopenCaller,
+		Path:       h.path.Get(),
+		Flags:      h.reopenFlags,
+		SessionId:  live,
+		RequestId:  uuid.NewString(),
+		Ino:        cur.id.Ino,
+		Generation: cur.id.Gen,
 	}, grpc.WaitForReady(true))
 	if err != nil {
 		if isUnanswered(err) {
