@@ -64,7 +64,7 @@ func (b *BackendClient) SetLk(ctx context.Context, fh backend.FileHandle, owner 
 	ctx = withInterruptible(ctx)
 	// The lock is given up or changed: what was written under it must be on the
 	// server before the next holder reads the file.
-	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+	if st := b.drainFileWriters(ctx, h); st != proto.FsError_FS_OK {
 		return st
 	}
 	// close() does not wait for the server, so a holder that gave its lock up by
@@ -114,7 +114,7 @@ func (b *BackendClient) SetLkw(ctx context.Context, fh backend.FileHandle, owner
 		return proto.FsError_FS_EBADF
 	}
 	// See SetLk. An unlock arrives here too (F_SETLKW with F_UNLCK).
-	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+	if st := b.drainFileWriters(ctx, h); st != proto.FsError_FS_OK {
 		return st
 	}
 	var failingSince time.Time

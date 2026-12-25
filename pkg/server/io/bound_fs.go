@@ -471,6 +471,15 @@ func (r *resolverBoundFS) Symlink(ctx context.Context, value string, linkName st
 	return st
 }
 
+func (r *resolverBoundFS) Find(ctx context.Context, id vfs.FileID, hint string, caller *fuse.Caller) (string, syscall.Errno) {
+	var name string
+	var st syscall.Errno
+	if rs := r.runAs(func(*Identity) { name, st = r.inner.Find(ctx, id, hint, caller) }); rs != fuse.OK {
+		return "", rs
+	}
+	return name, st
+}
+
 func (r *resolverBoundFS) Readlink(ctx context.Context, name string, caller *fuse.Caller) (string, syscall.Errno) {
 	var (
 		target string

@@ -13,6 +13,7 @@ import (
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
 	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/stretchr/testify/mock"
@@ -73,10 +74,8 @@ func (s *WriteSuite) TearDownTest() {
 // registerWriter pre-loads the session with a recording write sink and
 // returns the (fd, writer) pair.
 func (s *WriteSuite) registerWriter() (uint64, *recordingWriter) {
-	mockFs := new(vfsmock.MockFileSystem)
 	mockFile := new(vfsmock.MockFile)
-	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Maybe()
-	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(&fuse.Attr{}, fuse.OK).Maybe()
+	mockFile.EXPECT().GetAttr(mock.Anything).Return(fuse.OK).Maybe()
 	writer := &recordingWriter{status: fuse.OK}
 	mockFile.EXPECT().
 		Write(mock.Anything, mock.AnythingOfType("int64")).
@@ -158,11 +157,9 @@ func (s *WriteSuite) TestWrite_UnknownFdRefused() {
 }
 
 // TestWrite_NoSubscribers_SkipsVersionStatAndEmit: with nobody subscribed to
-// the volume, a successful Write must skip versionAfterPath entirely — no
-// GetVolumeFileSystem lookup, no GetAttr (each Write otherwise pays an
-// openat2+fstatat+close on the path) — and emit nothing. The fd is registered
-// by hand instead of via registerWriter so the GetVolumeFileSystem/GetAttr
-// stubs are ABSENT: the strict mocks fail on any unexpected call.
+// the volume, a successful Write must not stat the file and emit nothing. The fd
+// is registered by hand instead of via registerWriter so the GetAttr stub is
+// ABSENT: the strict mock fails on any unexpected call.
 func (s *WriteSuite) TestWrite_NoSubscribers_SkipsVersionStatAndEmit() {
 	spy := &spyBus{EventBus: s.bus}
 	server := NewRpcFileServer(s.fsService, s.sessionMgr, metrics.NewMetrics(), 1<<20, spy, nil)
@@ -190,21 +187,18 @@ func (s *WriteSuite) TestWrite_NoSubscribers_SkipsVersionStatAndEmit() {
 	s.Assert().Equal(proto.FsError_FS_OK, reply.Status)
 	s.Require().Len(writer.writes, 1, "the write itself must still land")
 	s.EqualValues(0, spy.emits.Load(), "no subscribers → no emit")
-	s.fsService.AssertNotCalled(s.T(), "GetVolumeFileSystem", mock.Anything)
 }
 
 // TestWrite_WithSubscriber_EmitsVersionFromStat pins the subscribed path: the
-// post-write versionAfterPath stat happens exactly once and the event carries
+// post-write stat happens exactly once and the event carries
 // the non-zero version it produced.
 func (s *WriteSuite) TestWrite_WithSubscriber_EmitsVersionFromStat() {
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
 	defer cancel()
 
-	mockFs := new(vfsmock.MockFileSystem)
 	mockFile := new(vfsmock.MockFile)
-	attr := &fuse.Attr{Ino: 9, Size: 7, Mtime: 1700000000}
-	s.fsService.On("GetVolumeFileSystem", "testVolume").Return(mockFs, nil).Once()
-	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(attr, fuse.OK).Once()
+	attr := fuse.Attr{Ino: 9, Flags: 3, Size: 7, Mtime: 1700000000}
+	mockFile.EXPECT().GetAttr(mock.Anything).RunAndReturn(statsAs(attr)).Once()
 	writer := &recordingWriter{status: fuse.OK}
 	mockFile.EXPECT().
 		Write(mock.Anything, mock.AnythingOfType("int64")).
@@ -231,11 +225,12 @@ func (s *WriteSuite) TestWrite_WithSubscriber_EmitsVersionFromStat() {
 		s.Equal(serverio.KindMutated, ev.Kind)
 		s.Equal("/test/path", ev.Path)
 		s.NotZero(ev.NewVersion, "subscribed path must seed the event from a fresh stat")
-		s.Equal(serverio.VersionFromAttr(attr), ev.NewVersion)
+		s.Equal(serverio.VersionFromAttr(&attr), ev.NewVersion)
+		s.Equal(vfs.FileID{Ino: 9, Generation: 3}, ev.File, "clients may know the file by another name")
 	case <-time.After(time.Second):
 		s.FailNow("Write with a subscriber did not emit a KindMutated event within 1s")
 	}
-	mockFs.AssertExpectations(s.T()) // GetAttr .Once(): the stat still happens when someone listens
+	mockFile.AssertExpectations(s.T()) // GetAttr .Once(): the stat still happens when someone listens
 }
 
 func TestWriteSuite(t *testing.T) {

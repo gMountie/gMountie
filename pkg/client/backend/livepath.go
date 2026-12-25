@@ -16,6 +16,7 @@ import (
 type LivePath struct {
 	p        atomic.Pointer[string]
 	detached atomic.Bool
+	file     FileID // the open file, zero if unknown; set before the path is shared
 }
 
 // NewLivePath returns a LivePath at p.
@@ -25,12 +26,19 @@ func NewLivePath(p string) *LivePath {
 	return l
 }
 
-// Get returns the current path.
+// Of notes which file is open. Call it before anyone else sees l.
+func (l *LivePath) Of(file FileID) *LivePath {
+	l.file = file
+	return l
+}
+
+// Get returns the current path. That of a detached LivePath is a guess.
 func (l *LivePath) Get() string { return *l.p.Load() }
 
-// Detached reports whether the handle's file was unlinked or replaced (a
-// rename onto it) while open: its path now names nothing, or a DIFFERENT
-// file, so nothing may be reopened or recorded by it.
+// Detached reports whether the path can no longer be relied on: the file was
+// unlinked or replaced (a rename onto it) while open, so that its path names
+// nothing or a DIFFERENT file, or another client moved it. Nothing may be
+// recorded under the path then. The handle's own server fd still is the file.
 func (l *LivePath) Detached() bool { return l.detached.Load() }
 
 // Detached reports whether the file that fh is open on was unlinked or replaced
@@ -51,10 +59,10 @@ func Detached(fh FileHandle) bool {
 
 // rebase moves the path to newPath when it is oldPath, or to the same
 // relative place under newPath when it is beneath oldPath. Reports whether it
-// moved.
+// moved. A detached path moves too: it stays a guess, but a better one.
 func (l *LivePath) rebase(oldPath, newPath string) bool {
-	if oldPath == "" || l.Detached() {
-		return false // the root never moves; a detached path follows nothing
+	if oldPath == "" {
+		return false // the root never moves
 	}
 	cur := l.Get()
 	var next string
@@ -147,6 +155,44 @@ func (o *OpenPaths) Exchange(a, b string) int {
 		p.rebase(b, a)
 	}
 	return len(fromA) + len(fromB)
+}
+
+// RelocateDetached notes that the detached l's file was found at path.
+func (l *LivePath) RelocateDetached(path string) {
+	l.detached.Store(true)
+	l.p.Store(&path)
+}
+
+// Remote applies another client's change to the open files it concerns, and
+// returns how many. It never moves a path that is relied on: the news can be
+// older than what this client has done to the name since. The handle is
+// detached instead, and its path is only the place to look for the file.
+func (o *OpenPaths) Remote(c RemoteChange) int {
+	if c.Path == "" || c.Kind == RemoteMutated {
+		return 0
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for p := range o.set {
+		cur := p.Get()
+		// Not the file at a changed name: it got there, or left, meanwhile.
+		known := c.File != (FileID{}) && p.file != (FileID{})
+		same, other := known && p.file == c.File, known && p.file != c.File
+		switch {
+		case cur == c.Path && !other && c.Kind == RemoteRenamed:
+			p.RelocateDetached(c.NewPath)
+		case strings.HasPrefix(cur, c.Path+"/") && c.Kind == RemoteRenamed:
+			p.RelocateDetached(c.NewPath + cur[len(c.Path):])
+		case cur == c.Path && !other, // deleted
+			cur == c.NewPath && c.Kind == RemoteRenamed && !same: // replaced
+			p.detached.Store(true)
+		default:
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // Unlink records a successful unlink of path: handles open on it are

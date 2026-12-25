@@ -31,6 +31,10 @@ func (DefaultFileSystem) Mkdir(context.Context, string, uint32, *fuse.Caller) sy
 func (DefaultFileSystem) Symlink(context.Context, string, string, *fuse.Caller) syscall.Errno {
 	return syscall.ENOSYS
 }
+func (DefaultFileSystem) Find(context.Context, FileID, string, *fuse.Caller) (string, syscall.Errno) {
+	return "", syscall.ESTALE
+}
+
 func (DefaultFileSystem) Readlink(context.Context, string, *fuse.Caller) (string, syscall.Errno) {
 	return "", syscall.ENOSYS
 }

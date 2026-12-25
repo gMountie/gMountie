@@ -25,8 +25,9 @@ type subscribeBackendOps interface {
 	invalidateDir(path string)
 	invalidateXAttr(path string)
 	invalidateSubtree(path string)
-	// notifyRemote forwards an applied change to the registered listener
-	// (the FUSE adapter's kernel-cache invalidation). No-op without one.
+	// notifyRemote tells the open handles, the layers below and the registered
+	// listener (the FUSE adapter's kernel-cache invalidation) about an applied
+	// change.
 	notifyRemote(change backend.RemoteChange)
 }
 
@@ -148,11 +149,12 @@ func (c *subscribeConsumer) invalidatePathAndParent(p string) {
 }
 
 func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
+	file := backend.FileID{Ino: ev.Ino, Gen: ev.Generation}
 	switch ev.Kind {
 	case proto.SubscribeEvent_MUTATED:
 		c.rec.SubscribeEventReceivedInc("mutated")
 		c.invalidatePathAndParent(ev.Path)
-		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteMutated, Path: ev.Path})
+		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteMutated, Path: ev.Path, File: file})
 	case proto.SubscribeEvent_DELETED:
 		c.rec.SubscribeEventReceivedInc("deleted")
 		c.invalidatePathAndParent(ev.Path)
@@ -165,7 +167,7 @@ func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
 		// can arrive after this client recreated the path (its own create is
 		// never echoed back), and a negative entry then hid the newer file
 		// for the negative TTL. The next lookup asks the server instead.
-		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteDeleted, Path: ev.Path})
+		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteDeleted, Path: ev.Path, File: file})
 	case proto.SubscribeEvent_RENAMED:
 		c.rec.SubscribeEventReceivedInc("renamed")
 		for _, p := range []string{ev.Path, ev.NewPath} {
@@ -173,7 +175,7 @@ func (c *subscribeConsumer) handle(ev *proto.SubscribeEvent) {
 			c.cache.invalidateSubtree(p) // a renamed directory moves its whole subtree (issue #159)
 		}
 		// No negative entry for the old name, for the same reason as DELETED.
-		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteRenamed, Path: ev.Path, NewPath: ev.NewPath})
+		c.cache.notifyRemote(backend.RemoteChange{Kind: backend.RemoteRenamed, Path: ev.Path, NewPath: ev.NewPath, File: file})
 	case proto.SubscribeEvent_HEARTBEAT:
 		c.rec.SubscribeEventReceivedInc("heartbeat")
 		// verified-state flip is handled by runOnce after the first heartbeat

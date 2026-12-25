@@ -307,6 +307,36 @@ func (s *ReclaimStaleSuite) TestUnlinkedHandleIsNotReopened() {
 	fileClient.AssertNotCalled(s.T(), "Open", mock.Anything, mock.Anything, mock.Anything)
 }
 
+// TestMovedHandleIsSearchedOnce: another client took the name away, so only the
+// server can tell where the file is. What it says is where to look next time,
+// and "gone" is final.
+func (s *ReclaimStaleSuite) TestMovedHandleIsSearchedOnce() {
+	client, fileClient := s.restartedClient()
+	id := backend.FileID{Ino: 5, Gen: 6}
+	moved := func() *grpcFileHandle {
+		h := s.newStaleHandle(client, fileClient, "f", 7, uint32(syscall.O_RDWR), "A")
+		st := *h.state.Load()
+		st.id = id
+		h.state.Store(&st)
+		h.path.RelocateDetached("g")
+		return h
+	}
+	fileClient.EXPECT().Open(mock.Anything, mock.MatchedBy(func(req *proto.OpenRequest) bool {
+		return req.Path == "g" && req.Ino == 5 && req.Generation == 6
+	}), mock.Anything).Return(&proto.OpenReply{Fd: 9, Ino: 5, Generation: 6, Path: "d/h"}, nil).Once()
+	h := moved()
+	s.Require().NoError(h.reclaimIfStale(context.Background()))
+	s.Equal("d/h", h.path.Get())
+	s.True(h.path.Detached(), "found once, but still not a name to rely on")
+
+	fileClient.EXPECT().Open(mock.Anything, mock.Anything, mock.Anything).
+		Return(&proto.OpenReply{Status: proto.FsError_FS_ESTALE}, nil).Once()
+	h = moved()
+	for range 2 {
+		s.Equal(proto.FsError_FS_ESTALE, reclaimStatus(h.reclaimIfStale(context.Background())))
+	}
+}
+
 // reclaimStatus is the status an op reports for a reclaim's result.
 func reclaimStatus(err error) proto.FsError {
 	if err == nil {

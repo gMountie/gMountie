@@ -46,36 +46,60 @@ import (
 // (docs/design/caching-and-consistency.md §4.2).
 
 // mutateEmit runs op and, when it returns fuse.OK, emits the KindMutated
-// event for (volume, path) seeded with a fresh version from versionAfter.
+// event for (volume, path) with the attributes from attrAfter.
 func (r *RpcServerImpl) mutateEmit(ctx context.Context, fs vfs.FileSystem, volume, path string, caller *proto.Caller, op func() syscall.Errno) syscall.Errno {
 	s := op()
 	if s == fuse.OK && r.bus.HasSubscribers(volume) {
-		r.bus.Emit(volume, path, versionAfter(ctx, fs, path, caller), serverio.KindMutated, sessionIDFromContext(ctx))
+		r.bus.Emit(volume, mutated(ctx, path, attrAfter(ctx, fs, path, caller)))
 	}
 	return s
 }
 
 // deleteEmit runs op and, when it returns fuse.OK, emits the KindDeleted
-// event for (volume, path). Deletions carry version 0 — there is nothing
-// left to stat.
-func (r *RpcServerImpl) deleteEmit(ctx context.Context, volume, path string, op func() syscall.Errno) syscall.Errno {
+// event for (volume, path). Deletions carry version 0. The file is stat'ed
+// before op for its identity: clients that have it open, or know it by another
+// name, tell from it that theirs is the one that lost this name.
+func (r *RpcServerImpl) deleteEmit(ctx context.Context, fs vfs.FileSystem, volume, path string, caller *proto.Caller, op func() syscall.Errno) syscall.Errno {
+	if !r.bus.HasSubscribers(volume) {
+		return op()
+	}
+	id := vfs.IDOf(attrAfter(ctx, fs, path, caller))
 	s := op()
-	if s == fuse.OK && r.bus.HasSubscribers(volume) {
-		r.bus.Emit(volume, path, 0, serverio.KindDeleted, sessionIDFromContext(ctx))
+	if s == fuse.OK {
+		r.bus.Emit(volume, serverio.Event{
+			Path: path, Kind: serverio.KindDeleted, File: id, OriginSession: sessionIDFromContext(ctx),
+		})
 	}
 	return s
 }
 
+// mutated is the event of a change to the file at path. attr holds its
+// attributes after the change; nil when they are not known, for which clients
+// revalidate.
+func mutated(ctx context.Context, path string, attr *fuse.Attr) serverio.Event {
+	return serverio.Event{
+		Path: path, NewVersion: serverio.VersionFromAttr(attr), Kind: serverio.KindMutated,
+		File: vfs.IDOf(attr), OriginSession: sessionIDFromContext(ctx),
+	}
+}
+
+// renamed is the event of a rename; attr is mutated's, of the file at newPath.
+func renamed(ctx context.Context, oldPath, newPath string, attr *fuse.Attr) serverio.Event {
+	ev := mutated(ctx, oldPath, attr)
+	ev.Kind, ev.NewPath = serverio.KindRenamed, newPath
+	return ev
+}
+
 // emitMutatedAttr emits the KindMutated event for (volume, path) seeded from
 // an attr the handler already holds — SetAttr stats the path for its reply
-// attrs anyway, so re-statting via versionAfter would waste a syscall. A nil
+// attrs anyway, so re-statting via attrAfter would waste a syscall. A nil
 // attr yields version 0; clients fall back to GetAttrIfChanged. Mirrors
 // RpcFileServerImpl.emitMutatedAttr in file.go.
 func (r *RpcServerImpl) emitMutatedAttr(ctx context.Context, volume, path string, attr *fuse.Attr) {
 	if !r.bus.HasSubscribers(volume) {
 		return
 	}
-	r.bus.Emit(volume, path, serverio.VersionFromAttr(attr), serverio.KindMutated, sessionIDFromContext(ctx))
+	r.bus.Emit(volume, mutated(ctx, path, attr))
 }
 
 // statAttrsAndEmit performs the ONE trailing stat shared by create-style
@@ -160,9 +184,8 @@ func (r *RpcServerImpl) renameFlagsEmit(ctx context.Context, fs vfs.FileSystem, 
 		r.sessions.RenameOpenFiles(volume, exchangeSentinel, op.NewName)
 	}
 	if r.bus.HasSubscribers(volume) {
-		sid := sessionIDFromContext(ctx)
-		r.bus.EmitRename(volume, op.OldName, op.NewName, versionAfter(ctx, fs, op.NewName, op.Caller), sid)
-		r.bus.EmitRename(volume, op.NewName, op.OldName, versionAfter(ctx, fs, op.OldName, op.Caller), sid)
+		r.bus.Emit(volume, renamed(ctx, op.OldName, op.NewName, attrAfter(ctx, fs, op.NewName, op.Caller)))
+		r.bus.Emit(volume, renamed(ctx, op.NewName, op.OldName, attrAfter(ctx, fs, op.OldName, op.Caller)))
 	}
 	return fuse.OK
 }
@@ -173,7 +196,7 @@ func (r *RpcServerImpl) renameEmit(ctx context.Context, fs vfs.FileSystem, volum
 		r.sessions.RenameOpenFiles(volume, oldName, newName)
 	}
 	if s == fuse.OK && r.bus.HasSubscribers(volume) {
-		r.bus.EmitRename(volume, oldName, newName, versionAfter(ctx, fs, newName, caller), sessionIDFromContext(ctx))
+		r.bus.Emit(volume, renamed(ctx, oldName, newName, attrAfter(ctx, fs, newName, caller)))
 	}
 	return s
 }

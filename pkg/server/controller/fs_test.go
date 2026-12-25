@@ -343,6 +343,7 @@ func (s *RpcServerTestSuite) TestUnlinkEmitsDeletedEvent() {
 
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
+	mockFs.EXPECT().GetAttr(mock.Anything, "/test/path", mock.Anything).Return(&fuse.Attr{Ino: 7, Flags: 8}, fuse.OK).Once()
 	mockFs.EXPECT().Unlink(mock.Anything, "/test/path", mock.Anything).Return(fuse.OK)
 
 	// Act.
@@ -363,6 +364,7 @@ func (s *RpcServerTestSuite) TestUnlinkEmitsDeletedEvent() {
 		s.Assert().Equal(serverio.KindDeleted, ev.Kind)
 		s.Assert().Equal("/test/path", ev.Path)
 		s.Assert().Equal(uint64(0), ev.NewVersion)
+		s.Assert().Equal(vfs.FileID{Ino: 7, Generation: 8}, ev.File, "other clients know the file by this, not by its name")
 	case <-time.After(time.Second):
 		s.FailNow("Unlink did not emit a KindDeleted event within 1s")
 	}
@@ -700,7 +702,7 @@ func (s *RpcServerTestSuite) TestSetAttr_EmitsMutatedSeededFromReplyStat() {
 	attr := &fuse.Attr{Ino: 11, Size: 5, Mtime: 1700000000}
 	mockFs.EXPECT().SetAttr(mock.Anything, "/f", setAttrIn(vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: 0o640}), mock.Anything).Return(true, fuse.OK).Once()
 	// ONE stat total: the reply-attrs GetAttr also seeds the event version —
-	// the handler must not re-stat via versionAfter.
+	// the handler must not re-stat via attrAfter.
 	mockFs.EXPECT().GetAttr(mock.Anything, "/f", mock.Anything).Return(attr, fuse.OK).Once()
 
 	reply, err := s.server.SetAttr(testAuthedCtx("test-user"), &proto.SetAttrRequest{
@@ -760,7 +762,7 @@ func (s *RpcServerTestSuite) TestSymlink() {
 // TestMkdir_ReplyAttrsFromSingleTrailingStat pins the create-style contract:
 // ONE GetAttr serves both reply.Attributes and the MUTATED event seed. The
 // .Once() on GetAttr is the no-double-stat proof — the old mutateEmit path
-// would stat a second time via versionAfter and fail the strict mock.
+// would stat a second time via attrAfter and fail the strict mock.
 func (s *RpcServerTestSuite) TestMkdir_ReplyAttrsFromSingleTrailingStat() {
 	events, _, cancel := s.bus.Subscribe("testVolume", "")
 	defer cancel()
@@ -1018,19 +1020,14 @@ type spyBus struct {
 	emits atomic.Int64
 }
 
-func (b *spyBus) Emit(volume, path string, newVersion uint64, kind serverio.EventKind, originSession string) {
+func (b *spyBus) Emit(volume string, ev serverio.Event) {
 	b.emits.Add(1)
-	b.EventBus.Emit(volume, path, newVersion, kind, originSession)
-}
-
-func (b *spyBus) EmitRename(volume, oldPath, newPath string, newVersion uint64, originSession string) {
-	b.emits.Add(1)
-	b.EventBus.EmitRename(volume, oldPath, newPath, newVersion, originSession)
+	b.EventBus.Emit(volume, ev)
 }
 
 // TestSetXAttr_NoSubscribers_SkipsStatAndEmit: with nobody subscribed to the
 // volume, a successful SetXAttr must perform NO GetAttr at all (the strict
-// mock has no GetAttr expectation — versionAfter calling it would fail) and
+// mock has no GetAttr expectation — attrAfter calling it would fail) and
 // must not emit on the bus.
 func (s *RpcServerTestSuite) TestSetXAttr_NoSubscribers_SkipsStatAndEmit() {
 	spy := &spyBus{EventBus: s.bus}
@@ -1039,7 +1036,7 @@ func (s *RpcServerTestSuite) TestSetXAttr_NoSubscribers_SkipsStatAndEmit() {
 	mockFs := new(vfsmock.MockFileSystem)
 	s.fsService.On("BindIdentity", mock.Anything, "testVolume", mock.Anything).Return(mockFs, service.Identity{}, nil)
 	// Deliberately NO GetAttr expectation: the mock is strict, so a
-	// versionAfter stat would fail the test.
+	// attrAfter stat would fail the test.
 	mockFs.EXPECT().SetXAttr(mock.Anything, "/f", "user.k", []byte("v"), 0, mock.Anything).Return(fuse.OK).Once()
 
 	reply, err := server.SetXAttr(testAuthedCtx("test-user"), &proto.SetXAttrRequest{
@@ -1054,7 +1051,7 @@ func (s *RpcServerTestSuite) TestSetXAttr_NoSubscribers_SkipsStatAndEmit() {
 }
 
 // TestSetXAttr_WithSubscriber_StatSeedsEventVersion pins the existing
-// behavior on the subscribed path: the versionAfter stat happens exactly once
+// behavior on the subscribed path: the attrAfter stat happens exactly once
 // and the event carries the non-zero version derived from it.
 func (s *RpcServerTestSuite) TestSetXAttr_WithSubscriber_StatSeedsEventVersion() {
 	events, _, cancel := s.bus.Subscribe("testVolume", "")

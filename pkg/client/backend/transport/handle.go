@@ -51,6 +51,8 @@ type grpcFileHandle struct {
 	reopenCaller *proto.Caller
 	// locked: a lock was granted through this handle.
 	locked atomic.Bool
+	// gone: the server lost the fd and could not find the file again.
+	gone atomic.Bool
 	// reopenMu serializes reclaimIfStale so concurrent fd-ops on this handle
 	// reopen the server fd exactly once. It guards the state pointer swap.
 	reopenMu  sync.Mutex
@@ -163,6 +165,7 @@ func (b *BackendClient) newFileHandle(
 ) backend.FileHandle {
 	leaf := newGrpcFileHandle(client, volume, path, fd, flags, caller, ioTimeout, sessionID, epoch, cfg)
 	leaf.state.Load().id = id // not shared yet
+	leaf.path.Of(id)
 	wh := newWalHandle(b, leaf, cfg.WriteCoalesceBytes, b.writeDrain)
 	b.open.Add(leaf.path)
 	b.registerWriter(wh)

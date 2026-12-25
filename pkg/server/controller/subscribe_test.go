@@ -118,7 +118,7 @@ func (s *SubscribeStreamSuite) TestEmittedEventsReachStream() {
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
 
 	waitRegistered() // deterministic: the subscriber IS registered before Emit
-	bus.Emit("vol-test", "p1", 42, serverio.KindMutated, "")
+	bus.Emit("vol-test", serverio.Event{Path: "p1", NewVersion: 42, Kind: serverio.KindMutated})
 
 	s.Require().Eventually(func() bool {
 		for _, ev := range snapshotSent(stream) {
@@ -194,8 +194,8 @@ func (s *SubscribeStreamSuite) TestDeniedPathIsFiltered() {
 	// /secret first, /public second: per-subscriber channel ordering means
 	// that once /public is observed, /secret has definitely been processed
 	// (and filtered) — no fixed drain needed.
-	bus.Emit("vol-test", "/secret/x", 1, serverio.KindMutated, "")
-	bus.Emit("vol-test", "/public/x", 2, serverio.KindMutated, "")
+	bus.Emit("vol-test", serverio.Event{Path: "/secret/x", NewVersion: 1, Kind: serverio.KindMutated})
+	bus.Emit("vol-test", serverio.Event{Path: "/public/x", NewVersion: 2, Kind: serverio.KindMutated})
 
 	s.Require().Eventually(func() bool {
 		for _, ev := range snapshotSent(stream) {
@@ -224,7 +224,7 @@ func (s *SubscribeStreamSuite) TestHeartbeatBypassesFilter() {
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
 	waitRegistered()
 
-	bus.Emit("vol-test", "", 0, serverio.KindHeartbeat, "")
+	bus.Emit("vol-test", serverio.Event{Kind: serverio.KindHeartbeat})
 
 	s.Require().Eventually(func() bool {
 		for _, ev := range snapshotSent(stream) {
@@ -256,8 +256,8 @@ func (s *SubscribeStreamSuite) TestRenameRequiresBothPathsAccessible() {
 	// heartbeat is a sentinel — heartbeats always pass the filter and the
 	// per-subscriber channel preserves order, so once it arrives the rename
 	// has definitely been processed (and filtered).
-	bus.EmitRename("vol-test", "/hidden/a", "/visible/b", 1, "")
-	bus.Emit("vol-test", "", 0, serverio.KindHeartbeat, "")
+	bus.Emit("vol-test", serverio.Event{Path: "/hidden/a", NewPath: "/visible/b", NewVersion: 1, Kind: serverio.KindRenamed})
+	bus.Emit("vol-test", serverio.Event{Kind: serverio.KindHeartbeat})
 
 	s.Require().Eventually(func() bool {
 		for _, ev := range snapshotSent(stream) {
@@ -292,8 +292,8 @@ func (s *SubscribeStreamSuite) TestDeleteAndRenameOfVanishedPathsReachSubscriber
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
 	waitRegistered()
 
-	bus.Emit("vol-test", "/dir/gone", 0, serverio.KindDeleted, "")
-	bus.EmitRename("vol-test", "/dir/old", "/dir/new", 1, "")
+	bus.Emit("vol-test", serverio.Event{Path: "/dir/gone", Kind: serverio.KindDeleted})
+	bus.Emit("vol-test", serverio.Event{Path: "/dir/old", NewPath: "/dir/new", NewVersion: 1, Kind: serverio.KindRenamed})
 
 	s.Require().Eventually(func() bool {
 		var del, ren bool
@@ -319,8 +319,8 @@ func (s *SubscribeStreamSuite) TestDeleteInHiddenDirIsFiltered() {
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
 	waitRegistered()
 
-	bus.Emit("vol-test", "/private/gone", 0, serverio.KindDeleted, "")
-	bus.Emit("vol-test", "", 0, serverio.KindHeartbeat, "") // ordering sentinel
+	bus.Emit("vol-test", serverio.Event{Path: "/private/gone", Kind: serverio.KindDeleted})
+	bus.Emit("vol-test", serverio.Event{Kind: serverio.KindHeartbeat}) // ordering sentinel
 
 	s.Require().Eventually(func() bool {
 		for _, ev := range snapshotSent(stream) {
@@ -353,7 +353,7 @@ func (s *SubscribeStreamSuite) TestDanglingSymlinkEventReachesSubscriber() {
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "vol-test"}, stream) }()
 	waitRegistered()
 
-	bus.Emit("vol-test", "/dir/link", 1, serverio.KindMutated, "")
+	bus.Emit("vol-test", serverio.Event{Path: "/dir/link", NewVersion: 1, Kind: serverio.KindMutated})
 	s.Require().Eventually(func() bool {
 		for _, ev := range snapshotSent(stream) {
 			if ev.Path == "/dir/link" {
@@ -411,7 +411,7 @@ func (s *SubscribeStreamSuite) TestStreamEndsWithVolumeAccess() {
 	go func() { done <- srv.Subscribe(&proto.SubscribeRequest{Volume: "v"}, stream) }()
 	waitRegistered()
 
-	bus.Emit("v", "secret", 1, serverio.KindMutated, "")
+	bus.Emit("v", serverio.Event{Path: "secret", NewVersion: 1, Kind: serverio.KindMutated})
 	select {
 	case err := <-done:
 		s.Equal(codes.PermissionDenied, status.Code(err))

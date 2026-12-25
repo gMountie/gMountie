@@ -248,6 +248,84 @@ func (_c *MockFileSystem_Create_Call) RunAndReturn(run func(ctx context.Context,
 	return _c
 }
 
+// Find provides a mock function for the type MockFileSystem
+func (_mock *MockFileSystem) Find(ctx context.Context, id vfs.FileID, hint string, caller *fuse.Caller) (string, syscall.Errno) {
+	ret := _mock.Called(ctx, id, hint, caller)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Find")
+	}
+
+	var r0 string
+	var r1 syscall.Errno
+	if returnFunc, ok := ret.Get(0).(func(context.Context, vfs.FileID, string, *fuse.Caller) (string, syscall.Errno)); ok {
+		return returnFunc(ctx, id, hint, caller)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, vfs.FileID, string, *fuse.Caller) string); ok {
+		r0 = returnFunc(ctx, id, hint, caller)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, vfs.FileID, string, *fuse.Caller) syscall.Errno); ok {
+		r1 = returnFunc(ctx, id, hint, caller)
+	} else {
+		r1 = ret.Get(1).(syscall.Errno)
+	}
+	return r0, r1
+}
+
+// MockFileSystem_Find_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Find'
+type MockFileSystem_Find_Call struct {
+	*mock.Call
+}
+
+// Find is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id vfs.FileID
+//   - hint string
+//   - caller *fuse.Caller
+func (_e *MockFileSystem_Expecter) Find(ctx any, id any, hint any, caller any) *MockFileSystem_Find_Call {
+	return &MockFileSystem_Find_Call{Call: _e.mock.On("Find", ctx, id, hint, caller)}
+}
+
+func (_c *MockFileSystem_Find_Call) Run(run func(ctx context.Context, id vfs.FileID, hint string, caller *fuse.Caller)) *MockFileSystem_Find_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 vfs.FileID
+		if args[1] != nil {
+			arg1 = args[1].(vfs.FileID)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 *fuse.Caller
+		if args[3] != nil {
+			arg3 = args[3].(*fuse.Caller)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileSystem_Find_Call) Return(name string, errno syscall.Errno) *MockFileSystem_Find_Call {
+	_c.Call.Return(name, errno)
+	return _c
+}
+
+func (_c *MockFileSystem_Find_Call) RunAndReturn(run func(ctx context.Context, id vfs.FileID, hint string, caller *fuse.Caller) (string, syscall.Errno)) *MockFileSystem_Find_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // FsyncPath provides a mock function for the type MockFileSystem
 func (_mock *MockFileSystem) FsyncPath(ctx context.Context, name string, datasync bool, caller *fuse.Caller) syscall.Errno {
 	ret := _mock.Called(ctx, name, datasync, caller)

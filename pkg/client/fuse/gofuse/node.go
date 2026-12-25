@@ -14,9 +14,11 @@ package gofuse
 
 import (
 	"context"
+	"maps"
 	"math"
 	"path"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -60,6 +62,8 @@ type gMountieNode struct {
 	// it (fchmod/futimes arrive without a handle) run through one of these.
 	openMu    sync.Mutex
 	openFiles map[*gMountieFile]struct{}
+	// opened are the inodes of this mount with open handles (shared by all).
+	opened *openNodes
 
 	// stale holds, on a directory, the opens of children that were answered with
 	// ESTALE because the file had been replaced, and when (see otherFile).
@@ -75,7 +79,7 @@ type gMountieNode struct {
 // false, SQLite -shm sidecars still open direct-IO (see wantDirectIO).
 // Mount code passes the returned value to fs.Mount.
 func NewMountieRoot(backend backend.FileSystemBackend, directIOAlways bool) fs.InodeEmbedder {
-	return &gMountieNode{backend: backend, directIOAlways: directIOAlways}
+	return &gMountieNode{backend: backend, directIOAlways: directIOAlways, opened: &openNodes{}}
 }
 
 // livePath returns the inode's path relative to the mount root, with no
@@ -146,13 +150,64 @@ func (n *gMountieNode) trackOpen(f *gMountieFile) {
 		n.openFiles = make(map[*gMountieFile]struct{})
 	}
 	n.openFiles[f] = struct{}{}
+	first := len(n.openFiles) == 1
 	n.openMu.Unlock()
+	if first {
+		n.opened.add(n)
+	}
 }
 
 func (n *gMountieNode) untrackOpen(f *gMountieFile) {
 	n.openMu.Lock()
 	delete(n.openFiles, f)
+	last := len(n.openFiles) == 0
 	n.openMu.Unlock()
+	if last {
+		n.opened.remove(n)
+	}
+}
+
+// openNodes are the inodes with open handles, by the file they stand for. The
+// kernel keeps the pages of an open file whatever happens to its name, so a
+// change to the file can't be told to it by name alone.
+type openNodes struct {
+	mu     sync.Mutex
+	byFile map[backend.FileID]map[*gMountieNode]struct{}
+}
+
+func (o *openNodes) add(n *gMountieNode) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	id := n.fileID()
+	if o.byFile == nil {
+		o.byFile = make(map[backend.FileID]map[*gMountieNode]struct{})
+	}
+	if o.byFile[id] == nil {
+		o.byFile[id] = make(map[*gMountieNode]struct{})
+	}
+	o.byFile[id][n] = struct{}{}
+}
+
+// remove takes n out, unless it was opened again since.
+func (o *openNodes) remove(n *gMountieNode) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n.openMu.Lock()
+	defer n.openMu.Unlock()
+	if len(n.openFiles) > 0 {
+		return
+	}
+	id := n.fileID()
+	if delete(o.byFile[id], n); len(o.byFile[id]) == 0 {
+		delete(o.byFile, id)
+	}
+}
+
+// of returns the open inodes that stand for the file id.
+func (o *openNodes) of(id backend.FileID) []*gMountieNode {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Collect(maps.Keys(o.byFile[id]))
 }
 
 // orphanHandle picks the handle an orphaned inode's metadata op runs through:
@@ -175,6 +230,7 @@ func (n *gMountieNode) newChild(ctx context.Context, a *backend.Attr) *fs.Inode 
 	return n.NewInode(ctx, &gMountieNode{
 		backend:        n.backend,
 		directIOAlways: n.directIOAlways,
+		opened:         n.opened,
 	}, fs.StableAttr{
 		Mode: a.Mode,
 		Ino:  a.Ino,
@@ -335,11 +391,18 @@ const retriesStale = runtime.GOOS == "linux"
 // file instead of failing ENOENT, stat reports the fresh state. Found by the
 // torture harness (a peer unlink, then a local create of the same name).
 // Linux only: other kernels do not retry ESTALE, so ENOENT is kept there.
+//
+// ENOTDIR says the same: a folder on the way there is a file now.
 func goneIsStale(st proto.FsError) syscall.Errno {
-	if st == proto.FsError_FS_ENOENT && retriesStale {
+	if nameGone(st) && retriesStale {
 		return syscall.ESTALE
 	}
 	return fserr.ToErrno(st)
+}
+
+// nameGone: the path led nowhere.
+func nameGone(st proto.FsError) bool {
+	return st == proto.FsError_FS_ENOENT || st == proto.FsError_FS_ENOTDIR
 }
 
 // --- Getattr ---
@@ -367,7 +430,7 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		}
 	}
 	a, st := n.backend.Stat(ctx, p)
-	if st == proto.FsError_FS_ENOENT {
+	if nameGone(st) {
 		// Deleted by another client while open here: fstat still works.
 		if f := n.orphanHandle(fh); f != nil {
 			if own, fst := n.backend.FGetAttr(ctx, f.fh); fst == proto.FsError_FS_OK {
@@ -462,7 +525,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 				setAttrFromBackend(&out.Attr, a)
 				return 0
 			}
-			live = st != proto.FsError_FS_ENOENT && st != proto.FsError_FS_ESTALE
+			live = !nameGone(st) && st != proto.FsError_FS_ESTALE
 			if live && st != proto.FsError_FS_OK {
 				return errno(st)
 			}
@@ -502,6 +565,10 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 		}
 		setAttrFromBackend(&out.Attr, a)
 		return 0
+	}
+	if want := n.fileID(); req.Valid&backend.FATTR_SIZE != 0 && want.Ino < backend.SyntheticInoBase && n.orphanHandle(nil) != nil {
+		// Open here, maybe under another name with writes still to be sent.
+		req.File = want
 	}
 	a, st := n.backend.SetAttr(ctx, p, req)
 	if st != proto.FsError_FS_OK {
@@ -640,7 +707,7 @@ func (n *gMountieNode) byHandle(ctx context.Context, p string) *gMountieFile {
 		return nil
 	}
 	a, st := n.backend.Stat(ctx, p)
-	if st == proto.FsError_FS_ENOENT || st == proto.FsError_FS_OK && a.ID() != want {
+	if nameGone(st) || st == proto.FsError_FS_OK && a.ID() != want {
 		return f
 	}
 	return nil

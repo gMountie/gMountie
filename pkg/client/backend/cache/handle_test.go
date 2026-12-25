@@ -15,6 +15,7 @@ type CachedHandleTestSuite struct {
 func (s *CachedHandleTestSuite) TestPathAndUnwrap() {
 	inner := iomocks.NewMockFileHandle(s.T())
 	inner.EXPECT().Path().Return("ignored-inner").Maybe()
+	inner.EXPECT().Unwrap().Return(inner).Maybe()
 	h := newCachedHandle(inner, "/wrapped/path")
 	s.Assert().Equal("/wrapped/path", h.Path())
 	s.Assert().Same(inner, h.Unwrap())

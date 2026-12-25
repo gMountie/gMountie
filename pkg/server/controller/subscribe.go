@@ -128,6 +128,8 @@ func toPBEvent(ev serverio.Event) *proto.SubscribeEvent {
 		Path:       ev.Path,
 		NewPath:    ev.NewPath,
 		NewVersion: ev.NewVersion,
+		Ino:        ev.File.Ino,
+		Generation: ev.File.Generation,
 	}
 	switch ev.Kind {
 	case serverio.KindMutated:

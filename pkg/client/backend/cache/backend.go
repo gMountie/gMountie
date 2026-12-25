@@ -187,6 +187,8 @@ func (a *subscribeBackendAdapter) invalidateXAttr(p string) {
 	a.b.getxattr.invalidate(p)
 }
 func (a *subscribeBackendAdapter) notifyRemote(c backend.RemoteChange) {
+	a.b.open.Remote(c)
+	backend.NotifyRemoteChange(a.b.Inner, c)
 	if l := a.b.onRemote.Load(); l != nil {
 		(*l)(c)
 	}
@@ -915,6 +917,7 @@ func (b *cachedBackend) Write(ctx context.Context, fh backend.FileHandle, off in
 		b.attr.wrote(ch)
 	}
 	n, st := b.Inner.Write(ctx, unwrapHandle(fh), off, data)
+	b.changedDetached(fh)
 	if st != proto.FsError_FS_OK {
 		b.writeBackFailed(fh, st) // part of it may be on the server
 		return n, st
@@ -964,6 +967,16 @@ func (b *cachedBackend) Fsync(ctx context.Context, fh backend.FileHandle, flags 
 	return st
 }
 
+// changedDetached drops what is cached for the name a detached handle's file is
+// believed to have, after a change through that handle: nothing is kept up to
+// date there, and the server does not tell this client about its own changes.
+func (b *cachedBackend) changedDetached(fh backend.FileHandle) {
+	if ch, ok := fh.(*cachedHandle); ok && ch.path.Detached() {
+		b.data.invalidatePath(ch.path.Get())
+		b.attr.invalidate(ch.path.Get())
+	}
+}
+
 func (b *cachedBackend) writeBackFailed(fh backend.FileHandle, st proto.FsError) {
 	if ch, ok := fh.(*cachedHandle); ok && st != proto.FsError_FS_OK && !ch.path.Detached() {
 		b.data.invalidatePath(ch.path.Get())
@@ -973,6 +986,7 @@ func (b *cachedBackend) writeBackFailed(fh backend.FileHandle, st proto.FsError)
 
 func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off, size uint64, mode uint32) proto.FsError {
 	st := b.Inner.Allocate(ctx, unwrapHandle(fh), off, size, mode)
+	b.changedDetached(fh)
 	if st != proto.FsError_FS_OK {
 		return st
 	}
@@ -1034,6 +1048,7 @@ func (b *cachedBackend) revalidateLocked(fh backend.FileHandle, lk *backend.File
 // the attr entry (size/mtime moved). Source is untouched (atime only).
 func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHandle, offIn uint64, fhOut backend.FileHandle, offOut uint64, length, flags uint64) (uint64, proto.FsError) {
 	n, st := b.Inner.CopyFileRange(ctx, unwrapHandle(fhIn), offIn, unwrapHandle(fhOut), offOut, length, flags)
+	b.changedDetached(fhOut)
 	if st != proto.FsError_FS_OK {
 		return n, st
 	}
@@ -1055,6 +1070,7 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 // default for any future caller.
 func (b *cachedBackend) FSetAttr(ctx context.Context, fh backend.FileHandle, in backend.SetAttrIn) (*backend.Attr, proto.FsError) {
 	a, st := b.Inner.FSetAttr(ctx, unwrapHandle(fh), in)
+	b.changedDetached(fh)
 	if ch, ok := fh.(*cachedHandle); ok && !ch.path.Detached() {
 		p := ch.path.Get()
 		b.data.invalidatePath(p)

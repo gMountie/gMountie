@@ -56,6 +56,13 @@ type FileSystem interface {
 	// listing.
 	ReadDir(ctx context.Context, name string, opts ReadDirOptions, caller *fuse.Caller, emit func([]DirEntryPlus) error) (syscall.Errno, error)
 
+	// Find returns a name of the regular file id, for a client whose open file
+	// was lost together with the server process and is no longer at hint, the
+	// name it knows. It looks next to hint first, then through the whole
+	// volume, in the directories the caller can read. ESTALE means the file
+	// was not found before ctx was done.
+	Find(ctx context.Context, id FileID, hint string, caller *fuse.Caller) (name string, errno syscall.Errno)
+
 	// RunAs runs op with the file system's identity: an identity-bound file
 	// system switches to the principal's credentials, others run it as is.
 	// fd-based ops that check permissions at call time (fchmod, fchown,
@@ -64,6 +71,25 @@ type FileSystem interface {
 	// CheckRoot reports whether the volume root is still the directory the
 	// file system was opened on (readiness).
 	CheckRoot() error
+}
+
+// FileID tells a file from every other one of its volume, whatever it is named:
+// an inode number is given out again once its file is gone, so the generation
+// (see Attr.generation in the protocol) goes with it. A zero field is unknown.
+type FileID struct {
+	Ino        uint64
+	Generation uint32
+}
+
+// Known reports whether id identifies a file.
+func (id FileID) Known() bool { return id.Ino != 0 && id.Generation != 0 }
+
+// IDOf is the identity a's file has; the zero FileID for a nil a.
+func IDOf(a *fuse.Attr) FileID {
+	if a == nil {
+		return FileID{}
+	}
+	return FileID{Ino: a.Ino, Generation: a.Flags} // the file system carries the generation in Flags
 }
 
 // ReadDirOptions selects what ReadDir returns with each entry.

@@ -22,6 +22,7 @@ package transport
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -594,7 +595,7 @@ func (wh *walHandle) release() {
 // always wraps), so a handle without one has nothing buffered.
 func (b *BackendClient) coalescerDrainFor(ctx context.Context, fh backend.FileHandle) proto.FsError {
 	if h := resolveHandle(fh); h != nil {
-		if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+		if st := b.drainFileWriters(ctx, h); st != proto.FsError_FS_OK {
 			return st
 		}
 	}
@@ -626,11 +627,24 @@ func (b *BackendClient) registerWriter(wh *walHandle) {
 		b.writers[wh.leaf.path.Get()] = set
 	}
 	set[wh] = struct{}{}
+	if id := wh.leaf.FileID(); id.Ino != 0 {
+		if b.writersOf == nil {
+			b.writersOf = make(map[backend.FileID]map[*walHandle]struct{})
+		}
+		if b.writersOf[id] == nil {
+			b.writersOf[id] = make(map[*walHandle]struct{})
+		}
+		b.writersOf[id][wh] = struct{}{}
+	}
 }
 
 func (b *BackendClient) unregisterWriter(wh *walHandle) {
 	b.writersMu.Lock()
 	defer b.writersMu.Unlock()
+	id := wh.leaf.FileID()
+	if delete(b.writersOf[id], wh); len(b.writersOf[id]) == 0 {
+		delete(b.writersOf, id)
+	}
 	key := wh.leaf.path.Get()
 	if _, ok := b.writers[key][wh]; !ok {
 		// A rename moved the path but the registry is not re-keyed yet:
@@ -684,13 +698,33 @@ func (b *BackendClient) rekeyWriters() {
 // stopped waiting for them), so the caller's own op must fail too: its answer
 // would be missing them.
 func (b *BackendClient) drainPathWriters(ctx context.Context, path string) proto.FsError {
-	st, _ := b.drainWriters(ctx, b.pathWriters(path, nil))
+	st, _ := b.drainWriters(ctx, b.writersTo(path, backend.FileID{}, nil))
 	return st
 }
 
-// pathWriters returns the open handles of path that may buffer writes, but not
-// except.
-func (b *BackendClient) pathWriters(path string, except *walHandle) []*walHandle {
+// drainFileWriters is drainPathWriters for the file h is open on, under any name.
+func (b *BackendClient) drainFileWriters(ctx context.Context, h *grpcFileHandle) proto.FsError {
+	st, _ := b.drainWriters(ctx, b.writersTo(h.path.Get(), h.FileID(), nil))
+	return st
+}
+
+// drainLinked sends what is buffered for a file that was just stat'ed as a,
+// under other names than the one stat'ed: the names are only known to be one
+// file now. It reports whether there was anything, so that a is out of date.
+func (b *BackendClient) drainLinked(ctx context.Context, a *backend.Attr) (stale bool, st proto.FsError) {
+	if a == nil || a.Nlink <= 1 {
+		return false, proto.FsError_FS_OK
+	}
+	handles := slices.DeleteFunc(b.writersTo("", a.ID(), nil), func(wh *walHandle) bool {
+		return !wh.coalescer.HasPending()
+	})
+	st, _ = b.drainWriters(ctx, handles)
+	return len(handles) > 0, st
+}
+
+// writersTo returns the open handles that may buffer writes to path or to the
+// file id (zero = unknown), but not except.
+func (b *BackendClient) writersTo(path string, id backend.FileID, except *walHandle) []*walHandle {
 	b.writersMu.Lock()
 	defer b.writersMu.Unlock()
 	var handles []*walHandle
@@ -699,12 +733,17 @@ func (b *BackendClient) pathWriters(path string, except *walHandle) []*walHandle
 			handles = append(handles, wh)
 		}
 	}
+	for wh := range b.writersOf[id] {
+		if _, dup := b.writers[path][wh]; !dup && wh != except && wh.coalescer != nil {
+			handles = append(handles, wh)
+		}
+	}
 	return handles
 }
 
-// drainOtherWriters is drainPathWriters for the other handles of self's file.
+// drainOtherWriters is drainFileWriters for the other handles of self's file.
 func (b *BackendClient) drainOtherWriters(ctx context.Context, self *walHandle) proto.FsError {
-	st, _ := b.drainWriters(ctx, b.pathWriters(self.leaf.path.Get(), self))
+	st, _ := b.drainWriters(ctx, b.writersTo(self.leaf.path.Get(), self.leaf.FileID(), self))
 	return st
 }
 
@@ -714,18 +753,21 @@ func (b *BackendClient) resetReadahead(h *grpcFileHandle) {
 	if h.readahead != nil {
 		h.readahead.Reset()
 	}
-	b.resetReadaheadAt(h.path.Get())
+	b.resetReadaheadAt(h.path.Get(), h.FileID())
 }
 
-func (b *BackendClient) resetReadaheadAt(path string) {
+// resetReadaheadAt is resetReadahead for the handles of path or the file id.
+func (b *BackendClient) resetReadaheadAt(path string, id backend.FileID) {
 	if b.noReadahead {
 		return
 	}
 	b.writersMu.Lock()
 	defer b.writersMu.Unlock()
-	for wh := range b.writers[path] {
-		if wh.leaf.readahead != nil {
-			wh.leaf.readahead.Reset()
+	for _, set := range []map[*walHandle]struct{}{b.writers[path], b.writersOf[id]} {
+		for wh := range set {
+			if wh.leaf.readahead != nil {
+				wh.leaf.readahead.Reset()
+			}
 		}
 	}
 }

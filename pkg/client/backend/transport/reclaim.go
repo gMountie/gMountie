@@ -56,14 +56,15 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 			return errFromStatus(proto.FsError_FS_ESTALE)
 		}
 	}
-	// The file was unlinked or replaced (renamed onto) while open: its path
-	// names nothing, or a different file — reopening it would silently swap
-	// another file into this fd.
-	if h.path.Detached() {
+	// The path of a detached handle may name nothing or a different file:
+	// reopening it could silently swap another file into this fd, unless the
+	// server can tell which file is meant.
+	if h.gone.Load() || h.path.Detached() && (cur.id.Ino == 0 || cur.id.Gen == 0) {
 		return errFromStatus(proto.FsError_FS_ESTALE)
 	}
 	// Boot epoch changed → the server process restarted. While it was down no
-	// client could write, so reopening by path is as safe as the original open.
+	// client could write, so reopening is as safe as the original open. The path
+	// is where the server looks first.
 	h.reopenMu.Lock()
 	defer h.reopenMu.Unlock()
 	cur = h.state.Load()
@@ -92,6 +93,9 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 		return errFromStatus(statusFromRPCError(err))
 	}
 	if reply.Status != proto.FsError_FS_OK {
+		if reply.Status == proto.FsError_FS_ESTALE {
+			h.gone.Store(true) // the server looked for it; don't make it search again
+		}
 		return errFromStatus(reply.Status)
 	}
 	id := openedID(reply)
@@ -100,6 +104,9 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 		// reap, may have).
 		h.releaseFd(reply.Fd, live)
 		return errFromStatus(proto.FsError_FS_ESTALE)
+	}
+	if reply.Path != "" && reply.Path != h.path.Get() {
+		h.path.RelocateDetached(reply.Path)
 	}
 	log.Log.Info("reopened file handle in a new session",
 		zap.String("path", h.path.Get()),
