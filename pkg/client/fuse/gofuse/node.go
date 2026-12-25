@@ -471,6 +471,11 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		return 0
 	}
 	if f := n.otherHandle(); f != nil {
+		if own := n.ownHandle(); own != nil {
+			// Its reads go through the page cache, which is cut at this size.
+			// The other one's do not.
+			f = own
+		}
 		if a, st := n.backend.FGetAttr(ctx, f.fh); st == proto.FsError_FS_OK {
 			n.tell(&out.Attr, a)
 			return 0
@@ -491,13 +496,16 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		}
 		return goneIsStale(st)
 	}
-	// Another file has the name by now, and this one is still open.
-	if want := n.fileID(); a.ID() != want && want.Ino < backend.SyntheticInoBase {
+	// Another file has the name by now.
+	if want := n.fileID(); a.ID() != want && want.Ino < backend.SyntheticInoBase && !n.IsRoot() {
+		// The other file's size must not become this one's, even if this one is
+		// not open: another program may be opening it right now.
 		if f := n.orphanHandle(fh); f != nil {
-			// If that fails, the other file's size must not take its place.
 			if a, st = n.backend.FGetAttr(ctx, f.fh); st != proto.FsError_FS_OK {
 				return fserr.ToErrno(st)
 			}
+		} else if retriesStale {
+			return syscall.ESTALE // look the name up again
 		}
 	}
 	n.tell(&out.Attr, a)
@@ -678,9 +686,9 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 	}
 	f := &gMountieFile{backend: n.backend, fh: h, other: other}
 	n.trackOpen(f)
-	if other || n.outdated(backend.OpenedAttr(h)) {
-		// The kernel still has the size of the file it looked up, or of this one
-		// before another client changed it, and would cut reads there. Attributes
+	if other || n.otherHandle() != nil || n.outdated(backend.OpenedAttr(h)) {
+		// The kernel still has the size of the file it looked up, of the one that is
+		// open here as well, or of this one before another client changed it, and would cut reads there. Attributes
 		// only (off < 0): that takes no lock the open could be holding.
 		_ = n.NotifyContent(-1, 0)
 	}
@@ -762,9 +770,23 @@ func (n *gMountieNode) byHandle(ctx context.Context, p string) *gMountieFile {
 	return nil
 }
 
+// ownHandle returns a handle that is open on the file this inode stands for, or
+// nil.
+func (n *gMountieNode) ownHandle() *gMountieFile {
+	n.openMu.Lock()
+	defer n.openMu.Unlock()
+	for f := range n.openFiles {
+		if !f.other {
+			return f
+		}
+	}
+	return nil
+}
+
 // otherHandle returns a handle that is open on this inode but on another file
-// (see otherFile), or nil. While there is one, it stands for the inode: the
-// kernel's fstat names no handle, and the path leads to a third file by now.
+// (see otherFile), or nil. While there is one and no ownHandle, it stands for
+// the inode: the kernel's fstat names no handle, and the path leads to a third
+// file by now.
 func (n *gMountieNode) otherHandle() *gMountieFile {
 	n.openMu.Lock()
 	defer n.openMu.Unlock()
