@@ -405,6 +405,13 @@ func nameGone(st proto.FsError) bool {
 	return st == proto.FsError_FS_ENOENT || st == proto.FsError_FS_ENOTDIR
 }
 
+// nameFails: the path leads nowhere, or not to a file that is open here. It may
+// also run through a directory that is closed to the user by now, or that was
+// replaced with a symlink. An open file needs no name.
+func nameFails(st proto.FsError) bool {
+	return nameGone(st) || st == proto.FsError_FS_EACCES || st == proto.FsError_FS_ELOOP
+}
+
 // --- Getattr ---
 
 func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -430,7 +437,7 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		}
 	}
 	a, st := n.backend.Stat(ctx, p)
-	if nameGone(st) {
+	if nameFails(st) {
 		// Deleted by another client while open here: fstat still works.
 		if f := n.orphanHandle(fh); f != nil {
 			if own, fst := n.backend.FGetAttr(ctx, f.fh); fst == proto.FsError_FS_OK {
@@ -525,7 +532,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 				setAttrFromBackend(&out.Attr, a)
 				return 0
 			}
-			live = !nameGone(st) && st != proto.FsError_FS_ESTALE
+			live = !nameFails(st) && st != proto.FsError_FS_ESTALE
 			if live && st != proto.FsError_FS_OK {
 				return errno(st)
 			}
@@ -707,7 +714,7 @@ func (n *gMountieNode) byHandle(ctx context.Context, p string) *gMountieFile {
 		return nil
 	}
 	a, st := n.backend.Stat(ctx, p)
-	if nameGone(st) || st == proto.FsError_FS_OK && a.ID() != want {
+	if nameFails(st) || st == proto.FsError_FS_OK && a.ID() != want {
 		return f
 	}
 	return nil

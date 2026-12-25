@@ -187,6 +187,7 @@ func (a *subscribeBackendAdapter) invalidateXAttr(p string) {
 	a.b.getxattr.invalidate(p)
 }
 func (a *subscribeBackendAdapter) notifyRemote(c backend.RemoteChange) {
+	a.b.attr.files.changed(c.File)
 	a.b.open.Remote(c)
 	backend.NotifyRemoteChange(a.b.Inner, c)
 	if l := a.b.onRemote.Load(); l != nil {
@@ -766,8 +767,8 @@ func (b *cachedBackend) Link(ctx context.Context, oldPath, newPath string) (*bac
 		b.attr.invalidate(p)
 		b.access.invalidate(p)
 	}
-	b.attr.putReply(newPath, a, epoch, untouched)
-	b.attr.putReply(oldPath, a, epoch, oldUntouched)
+	b.attr.putReply(newPath, a, epoch, tok, untouched)
+	b.attr.putReply(oldPath, a, epoch, oldTok, oldUntouched)
 	return a, proto.FsError_FS_OK
 }
 
@@ -786,7 +787,7 @@ func (b *cachedBackend) Symlink(ctx context.Context, target, linkPath string) (*
 	b.attr.bumpParentEntry(parent) // #158: symlink create doesn't change parent nlink (see Create)
 	b.attr.invalidate(linkPath)
 	b.access.invalidate(linkPath)
-	b.attr.putReply(linkPath, a, epoch, untouched)
+	b.attr.putReply(linkPath, a, epoch, tok, untouched)
 	return a, proto.FsError_FS_OK
 }
 
@@ -908,7 +909,7 @@ func (b *cachedBackend) Create(ctx context.Context, parent, name string, flags, 
 	// local cache hit instead of one RPC per written file. A later SetXAttr on
 	// this path invalidates the getxattr cache, so this can't go stale.
 	b.getxattr.put(full, securityCapabilityXAttr, nil, proto.FsError_FS_ENO_XATTR)
-	b.attr.putReply(full, a, epoch, untouched)
+	b.attr.putReply(full, a, epoch, tok, untouched)
 	return b.track(newCachedHandle(h, full)), a, proto.FsError_FS_OK
 }
 
@@ -967,20 +968,26 @@ func (b *cachedBackend) Fsync(ctx context.Context, fh backend.FileHandle, flags 
 	return st
 }
 
-// changedDetached drops what is cached for the name a detached handle's file is
-// believed to have, after a change through that handle: nothing is kept up to
-// date there, and the server does not tell this client about its own changes.
+// changedDetached is dropFile after a change through a handle that is detached:
+// no name is kept up to date there, and the server does not tell this client
+// about its own changes.
 func (b *cachedBackend) changedDetached(fh backend.FileHandle) {
 	if ch, ok := fh.(*cachedHandle); ok && ch.path.Detached() {
 		b.data.invalidatePath(ch.path.Get())
-		b.attr.invalidate(ch.path.Get())
+		b.dropFile(ch)
 	}
 }
 
+// dropFile drops the attrs of the file ch is open on, under any name.
+func (b *cachedBackend) dropFile(ch *cachedHandle) {
+	b.attr.files.changed(backend.HandleID(ch.inner))
+	b.attr.invalidate(ch.path.Get())
+}
+
 func (b *cachedBackend) writeBackFailed(fh backend.FileHandle, st proto.FsError) {
-	if ch, ok := fh.(*cachedHandle); ok && st != proto.FsError_FS_OK && !ch.path.Detached() {
+	if ch, ok := fh.(*cachedHandle); ok && st != proto.FsError_FS_OK {
 		b.data.invalidatePath(ch.path.Get())
-		b.attr.invalidate(ch.path.Get())
+		b.dropFile(ch)
 	}
 }
 
@@ -996,13 +1003,13 @@ func (b *cachedBackend) Allocate(ctx context.Context, fh backend.FileHandle, off
 			// Collapse/insert SHIFT every byte after off: no cached chunk
 			// past off is valid any more, and the size moved both ways.
 			b.data.invalidatePath(ch.path.Get())
-			b.attr.invalidate(ch.path.Get())
+			b.dropFile(ch)
 		case mode&fallocKeepSize != 0:
 			// Punch-hole / keep-size allocation: the range's bytes (zeros for
 			// a hole) changed but the size did not — bumping it would invent
 			// a size the file does not have.
 			b.data.invalidateRange(ch.path.Get(), int64(off), int64(size))
-			b.attr.invalidate(ch.path.Get())
+			b.dropFile(ch)
 		default:
 			b.data.invalidateRange(ch.path.Get(), int64(off), int64(size))
 			// Same optimistic-update rationale as Write: allocation can grow
@@ -1038,8 +1045,8 @@ func (b *cachedBackend) SetLkw(ctx context.Context, fh backend.FileHandle, owner
 }
 
 func (b *cachedBackend) revalidateLocked(fh backend.FileHandle, lk *backend.FileLock, st proto.FsError) {
-	if ch, ok := fh.(*cachedHandle); ok && st == proto.FsError_FS_OK && lk.Typ != syscall.F_UNLCK && !ch.path.Detached() {
-		b.attr.invalidate(ch.path.Get())
+	if ch, ok := fh.(*cachedHandle); ok && st == proto.FsError_FS_OK && lk.Typ != syscall.F_UNLCK {
+		b.dropFile(ch)
 	}
 }
 
@@ -1054,7 +1061,7 @@ func (b *cachedBackend) CopyFileRange(ctx context.Context, fhIn backend.FileHand
 	}
 	if ch, ok := fhOut.(*cachedHandle); ok && n > 0 && !ch.path.Detached() {
 		b.data.invalidateRange(ch.path.Get(), int64(offOut), int64(n))
-		b.attr.invalidate(ch.path.Get())
+		b.dropFile(ch)
 	}
 	return n, proto.FsError_FS_OK
 }
@@ -1074,7 +1081,7 @@ func (b *cachedBackend) FSetAttr(ctx context.Context, fh backend.FileHandle, in 
 	if ch, ok := fh.(*cachedHandle); ok && !ch.path.Detached() {
 		p := ch.path.Get()
 		b.data.invalidatePath(p)
-		b.attr.invalidate(p)
+		b.dropFile(ch)
 		b.access.invalidate(p)
 	}
 	return a, st
@@ -1109,7 +1116,7 @@ func (b *cachedBackend) Mkdir(ctx context.Context, p string, mode uint32) (*back
 	b.attr.invalidate(parent)
 	b.attr.invalidate(p) // drop any negative-cached entry for the just-created path
 	b.access.invalidate(p)
-	b.attr.putReply(p, a, epoch, untouched)
+	b.attr.putReply(p, a, epoch, tok, untouched)
 	return a, proto.FsError_FS_OK
 }
 
@@ -1245,6 +1252,7 @@ func (b *cachedBackend) SetAttr(ctx context.Context, p string, in backend.SetAtt
 		b.data.invalidatePath(p)
 	}
 	if st != proto.FsError_FS_OK {
+		b.attr.files.changed(in.File)
 		b.attr.invalidate(p)
 		return nil, st
 	}
@@ -1258,14 +1266,12 @@ func (b *cachedBackend) SetAttr(ctx context.Context, p string, in backend.SetAtt
 		b.attr.invalidatePrefix(p)
 		b.access.invalidatePrefix(p)
 	}
-	if a != nil && untouched {
-		b.attr.putReply(p, a, epoch, true)
-	} else {
-		// Server omitted the final attrs, or a peer's change of p landed
-		// during the call (the reply may predate it): drop the stale entry
-		// so the next Stat refetches.
+	if a == nil {
+		// The server omitted the final attrs: the next Stat refetches.
+		b.attr.files.changed(in.File)
 		b.attr.invalidate(p)
 	}
+	b.attr.putReply(p, a, epoch, tok, untouched)
 	return a, proto.FsError_FS_OK
 }
 

@@ -650,8 +650,9 @@ an fd opened before a rename used to keep recording under the moved-away path
 (a later flush ENOENTed it: ordered-halt loss). Each layer that keys work by
 path (transport, cache, WAL) now holds an open handle's *current* path
 (`backend.LivePath`, moved by every successful rename in that layer); a handle
-whose file was unlinked or replaced while open is *detached* — it is never
-reopened by path after a server restart, bypasses the cache, and (for an
+whose file was unlinked or replaced while open, or renamed by another client, is
+*detached* — its path is only a hint where the server may find the file after a
+restart; it bypasses the cache and the log, and (for an
 overlay-created file) fails further I/O with `ESTALE` instead of writing into
 whatever now has the name. Related ordering rule: a handle that streams bytes
 straight to the server (a big write, a coalescer overflow) first applies the

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"syscall"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 
 	vfsmock "go.gmountie.dev/gmountie/internal/mocks/pkg/server/vfs"
 
@@ -420,5 +422,41 @@ func (s *SubscribeStreamSuite) TestStreamEndsWithVolumeAccess() {
 	}
 	for _, ev := range snapshotSent(stream) {
 		s.Empty(ev.Path)
+	}
+}
+
+// TestEventsFromAVanishedDirectory: the file is somewhere else by now, and the
+// client may have it cached there.
+func (s *SubscribeStreamSuite) TestEventsFromAVanishedDirectory() {
+	fs := new(vfsmock.MockFileSystem)
+	for dir, st := range map[string]syscall.Errno{
+		"here": fuse.OK, "gone": syscall.ENOENT, "file": syscall.ENOTDIR, "hidden": syscall.EACCES,
+	} {
+		fs.EXPECT().Access(mock.Anything, dir, mock.Anything, mock.Anything).Return(st).Maybe()
+	}
+	const mutated, deleted, renamed = serverio.KindMutated, serverio.KindDeleted, serverio.KindRenamed
+	id := vfs.FileID{Ino: 7, Generation: 8}
+	anon := &serverio.Event{Kind: mutated, File: id}
+	for _, t := range []struct {
+		ev   serverio.Event
+		want *serverio.Event
+	}{
+		{serverio.Event{Kind: mutated, Path: "here/f", File: id}, &serverio.Event{Kind: mutated, Path: "here/f", File: id}},
+		{serverio.Event{Kind: mutated, Path: "gone/f", File: id}, anon},
+		{serverio.Event{Kind: mutated, Path: "file/f", File: id}, anon},
+		{serverio.Event{Kind: deleted, Path: "gone/f", File: id}, anon},
+		{serverio.Event{Kind: mutated, Path: "gone/f"}, nil},
+		{serverio.Event{Kind: mutated, Path: "hidden/f", File: id}, nil},
+		{serverio.Event{Kind: renamed, Path: "gone/f", NewPath: "here/f", File: id}, &serverio.Event{Kind: mutated, Path: "here/f", File: id}},
+		{serverio.Event{Kind: renamed, Path: "here/f", NewPath: "gone/f", File: id}, &serverio.Event{Kind: deleted, Path: "here/f", File: id}},
+		{serverio.Event{Kind: renamed, Path: "gone/f", NewPath: "file/f", File: id}, anon},
+		{serverio.Event{Kind: renamed, Path: "gone/f", NewPath: "hidden/f", File: id}, nil},
+		{serverio.Event{Kind: renamed, Path: "hidden/f", NewPath: "here/f", File: id}, nil},
+	} {
+		got, ok := visibleToPrincipal(context.Background(), fs, t.ev, nil)
+		s.Equal(t.want != nil, ok, "%+v", t.ev)
+		if t.want != nil {
+			s.Equal(*t.want, got, "%+v", t.ev)
+		}
 	}
 }

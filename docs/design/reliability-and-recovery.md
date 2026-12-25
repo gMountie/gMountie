@@ -35,8 +35,8 @@ and restore them in the new process. This does not work for the hard part:
   `(path, flags)` plus a kernel `*os.File` — bound to the process.
 - **A file descriptor cannot outlive its process.** When the server exits,
   the kernel reclaims every fd it holds. "Restore open files from a
-  database" therefore means *reopen by path in the new process*. The
-  `(path, flags)` to do that reopen is information the **client** already
+  database" therefore means *reopen in the new process*. The
+  `(path, file identity, flags)` to do that reopen is information the **client** already
   holds, because the client issued the original `Open`.
 
 A database would store what the client already has, while adding a hot-path
@@ -62,8 +62,8 @@ does **not** by itself say *why*, and the two causes need opposite handling:
 
 - **Server restart.** The process died and came back with an empty session
   table. While it was down, no client could write, so the backing file is
-  exactly as the last writer left it — reopening by path is as safe as the
-  original `Open`. **Reclaim.**
+  exactly as the last writer left it — reopening the same file is as safe as
+  the original `Open`. **Reclaim.**
 - **Same-process reap.** The server stayed up and reaped this client's idle
   session after it was disconnected past `server.session.grace_period`. Other
   clients may have mutated the file in the meantime, so silently reopening
@@ -163,16 +163,25 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) proto.FsError
    resolved into a reap); either re-check returns `fuse.OK` and skips the
    redundant `Open`.
 
-4. **Reopen.** Call `client.File().Open(path, reopenFlags)` under the original
+4. **Reopen.** Call `client.File().Open(path, file, reopenFlags)` under the original
    `reopenCaller`, against the live session, with `grpc.WaitForReady(true)` so
    the call transparently waits for the new server to finish starting up.
+
+   The server opens the path if it still is that file (inode number and
+   generation). Otherwise it looks for the file (`vfs.FileSystem.Find`): beside the
+   old name first, then through the volume, from the root down. Directory entries
+   hold inode numbers, so only a match costs a `stat`. Searches run one at a time and
+   for at most 5 seconds each, with the user's own permissions. The reply tells where
+   the file was found; the handle is detached then, and the path is the first place to
+   look next time.
 
 5. **Atomic swap.** On success, store a new
    `&fdState{fd: newFd, sessionID: live, epoch: liveEpoch}` via `h.state.Store`.
    All subsequent lock-free reads on this handle see the fresh triple.
 
-6. **Surface failure.** If the path no longer resolves (unlinked-but-open;
-   see §6), reclaim fails and the error surfaces to the application.
+6. **Surface failure.** If the file is gone (unlinked-but-open; see §7) or was not
+   found, reclaim fails with `ESTALE`, the error surfaces to the application, and the
+   server is not asked again.
 
 ### 4.4 Wiring into every fd-op
 
@@ -235,11 +244,10 @@ config, not code.
 
 ## 6. Deployment requirements
 
-Reclaim works by reopening files at their original paths in the new server
-process. This requires:
+Reclaim works by reopening the same files in the new server process. This requires:
 
 1. **Same underlying storage on restart.** The new process must serve the
-   same volume data directory the original process served, so the paths
+   same volume data directory the original process served, so the files
    the client tries to reopen exist and have their previous content.
 
 2. **Exclusive serialized handoff.** The supervisor must ensure the old
@@ -258,7 +266,7 @@ deployment satisfies them is an operational task for that deployment.
 
 ## 7. Limitations (Design B — deferred)
 
-Two cases cannot be recovered by reopen-by-path:
+Two cases cannot be recovered by reopening:
 
 - **Byte-range locks are not re-asserted.** A reopened fd holds no
   `fcntl`/`flock` locks. While a single client holding a volume has no
@@ -270,8 +278,8 @@ Two cases cannot be recovered by reopen-by-path:
   is a real workload.
 
 - **Unlinked-but-open files cannot be recovered.** If a file was `unlink`'d
-  while still held open by the client, the path is gone on disk and
-  reopen-by-path fails. The reclaim error surfaces to the application.
+  while still held open by the client, the file is gone on disk and
+  reopening fails. The reclaim error surfaces to the application.
   NFS handles this with a silly-rename (`.nfsXXXX`); that is out of scope
   here.
 
@@ -290,7 +298,7 @@ SessionHandshake: Resume(A) → Resumed=false → Create → sessionID=B, epoch=
 client retryOp: WaitForReady reconnects; next attempt:
   reclaimIfStale: state.sessionID(A) ≠ client.SessionID(B)   [stale]
                   client.BootEpoch(E2) ≠ state.epoch(E1)     [restart, not reap]
-    → Open(path, reopenFlags, reopenCaller) → new fd=3
+    → Open(path, file, reopenFlags, reopenCaller) → new fd=3
     → state.Store(&fdState{fd=3, sessionID=B, epoch=E2})
   retry Write(fd=3, sid=B) ─────────────────────────▶ OK
 

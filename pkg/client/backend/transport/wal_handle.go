@@ -712,7 +712,7 @@ func (b *BackendClient) drainFileWriters(ctx context.Context, h *grpcFileHandle)
 // under other names than the one stat'ed: the names are only known to be one
 // file now. It reports whether there was anything, so that a is out of date.
 func (b *BackendClient) drainLinked(ctx context.Context, a *backend.Attr) (stale bool, st proto.FsError) {
-	if a == nil || a.Nlink <= 1 {
+	if a == nil {
 		return false, proto.FsError_FS_OK
 	}
 	handles := slices.DeleteFunc(b.writersTo("", a.ID(), nil), func(wh *walHandle) bool {
@@ -777,11 +777,12 @@ func (b *BackendClient) drainDirWriters(ctx context.Context, dir string) proto.F
 	b.writersMu.Lock()
 	var handles []*walHandle
 	for p, set := range b.writers {
-		if p == "" || backend.ParentPath(p) != dir {
+		if p == "" {
 			continue
 		}
 		for wh := range set {
-			if wh.coalescer != nil {
+			// A detached handle's file may be in any directory.
+			if wh.coalescer != nil && (backend.ParentPath(p) == dir || wh.leaf.path.Detached()) {
 				handles = append(handles, wh)
 			}
 		}

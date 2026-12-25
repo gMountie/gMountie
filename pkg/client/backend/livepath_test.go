@@ -69,6 +69,7 @@ func (s *LivePathSuite) TestRemoteChanges() {
 		"arrived here":        {RemoteChange{Kind: RemoteRenamed, Path: "x", NewPath: "d/f", File: mine}, "d/f", false},
 		"deleted":             {RemoteChange{Kind: RemoteDeleted, Path: "d/f", File: mine}, "d/f", true},
 		"another one deleted": {RemoteChange{Kind: RemoteDeleted, Path: "d/f", File: theirs}, "d/f", false},
+		"directory deleted":   {RemoteChange{Kind: RemoteDeleted, Path: "d", File: theirs}, "d/f", true},
 		"written":             {RemoteChange{Kind: RemoteMutated, Path: "d/f", File: mine}, "d/f", false},
 		"similar name":        {RemoteChange{Kind: RemoteDeleted, Path: "d/fo", File: mine}, "d/f", false},
 	} {

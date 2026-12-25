@@ -12,7 +12,7 @@ on:
         type: string
         default: '20'
       strict:
-        description: 'Include the known gaps (fails until they are closed)'
+        description: 'Include the known gap (fails until it is closed)'
         type: boolean
         default: false
 

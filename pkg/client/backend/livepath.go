@@ -185,6 +185,7 @@ func (o *OpenPaths) Remote(c RemoteChange) int {
 		case strings.HasPrefix(cur, c.Path+"/") && c.Kind == RemoteRenamed:
 			p.RelocateDetached(c.NewPath + cur[len(c.Path):])
 		case cur == c.Path && !other, // deleted
+			strings.HasPrefix(cur, c.Path+"/"),                   // its directory is
 			cur == c.NewPath && c.Kind == RemoteRenamed && !same: // replaced
 			p.detached.Store(true)
 		default:

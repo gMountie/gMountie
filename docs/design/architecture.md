@@ -170,8 +170,8 @@ The client treats the keepalive stream as its disconnect detector. If
 2. If `Resume` returns `resumed: false`, the server has already reaped
    the session. The client falls back to a fresh `Create`, stores the
    new session id, and reopens the keepalive stream. **Previously open
-   fds are now invalid**: after a server *restart* the client reopens them
-   by path (session reclaim); after a same-process *reap* the next
+   fds are now invalid**: after a server *restart* the client reopens them,
+   by the file's identity if its name moved (session reclaim); after a same-process *reap* the next
    write against one fails `ESTALE` and the app can reopen the file. One that
    only reads is reopened if its name still leads to the same file.
    A request that still carries the old session id is refused with
