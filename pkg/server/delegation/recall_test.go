@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,6 +36,32 @@ func (s *RecallSuite) TestRecallTimesOutWithoutAck() {
 	release := reg.Register("sessA", func(m *proto.RecallMsg) error { return nil })
 	defer release()
 	s.Error(reg.Recall("sessA", "x"))
+}
+
+// TestStreamEndsDuringTheRecall: nobody will answer any more, so the recall
+// ends at once, like one that found no stream. A new stream does not change that.
+func (s *RecallSuite) TestStreamEndsDuringTheRecall() {
+	reg := NewRecallRegistry(30 * time.Second)
+	sent := make(chan struct{}, 1)
+	release := reg.Register("sessA", func(*proto.RecallMsg) error { sent <- struct{}{}; return nil })
+	done := make(chan error, 1)
+	go func() { done <- reg.Recall("sessA", "proj") }()
+	<-sent
+	defer reg.Register("sessA", func(*proto.RecallMsg) error { return nil })()
+	release()
+	select {
+	case err := <-done:
+		s.Require().ErrorIs(err, ErrNoStream)
+	case <-time.After(5 * time.Second):
+		s.Fail("the recall waits for a stream that is gone")
+	}
+}
+
+// TestSendOnABrokenStream: the holder did not refuse, it could not be asked.
+func (s *RecallSuite) TestSendOnABrokenStream() {
+	reg := NewRecallRegistry(time.Second)
+	defer reg.Register("sessA", func(*proto.RecallMsg) error { return io.EOF })()
+	s.ErrorIs(reg.Recall("sessA", "proj"), ErrNoStream)
 }
 
 func (s *RecallSuite) TestRecallNoStreamIsError() {

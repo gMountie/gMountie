@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	"go.gmountie.dev/gmountie/pkg/common"
+	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/principal"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
@@ -71,10 +73,26 @@ func checkClientID(name, id string) error {
 	return nil
 }
 
+// refusal carries a reply that must not be saved (see withIdempotency).
+type refusal struct{ reply any }
+
+func (refusal) Error() string { return "refused on contention" }
+
+// isRefusal: the operation was not done because another client holds the path
+// and could not be asked to give it up in time.
+func isRefusal(reply any) bool {
+	r, ok := reply.(interface{ GetStatus() proto.FsError })
+	return ok && r.GetStatus() == proto.FsError_FS_EAGAIN
+}
+
 // withIdempotency wraps do with the session's request_id dedup cache. An
 // empty requestID is rejected with InvalidArgument — every mutating RPC
 // must carry one. The generic parameter T is the concrete reply type so
 // callers get a typed value back instead of any.
+//
+// A refusal is not saved: nothing was done, and the request may only have been
+// refused because its connection broke while it waited. Sent again after the
+// reconnect, it has to be tried again.
 func withIdempotency[T any](sess service.Session, requestID string, do func() (T, error)) (T, error) {
 	var zero T
 	if requestID == "" {
@@ -83,19 +101,33 @@ func withIdempotency[T any](sess service.Session, requestID string, do func() (T
 	if err := checkClientID("request_id", requestID); err != nil {
 		return zero, err
 	}
-	raw, err := sess.DoOnce(requestID, func() (any, error) {
-		v, err := do()
-		if err != nil {
-			return nil, err
+	for {
+		tried := false
+		raw, err := sess.DoOnce(requestID, func() (any, error) {
+			tried = true
+			v, err := do()
+			if err != nil {
+				return nil, err
+			}
+			if isRefusal(v) {
+				return nil, refusal{v}
+			}
+			return v, nil
+		})
+		var refused refusal
+		if errors.As(err, &refused) {
+			if !tried {
+				continue // the refused one was an earlier attempt that was just ending
+			}
+			raw, err = refused.reply, nil
 		}
-		return v, nil
-	})
-	if err != nil {
-		return zero, err
+		if err != nil {
+			return zero, err
+		}
+		typed, ok := raw.(T)
+		if !ok {
+			return zero, status.Error(codes.Internal, "idempotency cache: unexpected reply type")
+		}
+		return typed, nil
 	}
-	typed, ok := raw.(T)
-	if !ok {
-		return zero, status.Error(codes.Internal, "idempotency cache: unexpected reply type")
-	}
-	return typed, nil
 }

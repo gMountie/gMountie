@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 
 	"github.com/pkg/errors"
@@ -50,6 +52,33 @@ func (s *ResolveSessionOwnershipSuite) TestLongRequestIDRefused() {
 	_, err = withIdempotency(sess, strings.Repeat("x", maxClientID), do)
 	s.Require().NoError(err)
 	s.True(ran)
+}
+
+// TestRetryDoesNotTakeOverARefusal: the retry arrives while the refused attempt
+// is still ending. It has to try for itself.
+func (s *ResolveSessionOwnershipSuite) TestRetryDoesNotTakeOverARefusal() {
+	id, err := s.mgr.Create("alice", "")
+	s.Require().NoError(err)
+	sess, err := s.mgr.Get(id)
+	s.Require().NoError(err)
+	started, end := make(chan struct{}), make(chan struct{})
+	first := make(chan proto.FsError, 1)
+	go func() {
+		r, _ := withIdempotency(sess, "req-1", func() (*proto.WriteReply, error) {
+			close(started)
+			<-end
+			return &proto.WriteReply{Status: proto.FsError_FS_EAGAIN}, nil
+		})
+		first <- r.GetStatus()
+	}()
+	<-started
+	time.AfterFunc(50*time.Millisecond, func() { close(end) })
+	r, err := withIdempotency(sess, "req-1", func() (*proto.WriteReply, error) {
+		return &proto.WriteReply{Status: proto.FsError_FS_OK}, nil
+	})
+	s.Require().NoError(err)
+	s.Equal(proto.FsError_FS_OK, r.GetStatus())
+	s.Equal(proto.FsError_FS_EAGAIN, <-first)
 }
 
 func (s *ResolveSessionOwnershipSuite) TestCrossUser_Denied() {
