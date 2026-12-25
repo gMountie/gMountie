@@ -451,10 +451,10 @@ func (m *SingleVolumeMounterImpl) runRecallLoop(ctx context.Context, mgr *delega
 					// The server's answer to our hello: drop any grant it fenced
 					// while we were away (else our cache trusts it and new ops are
 					// deferred under a dead gen until a flush fails).
-					mgr.Confirm(rs.asked, msg.GetHeldGens())
+					mgr.Confirm(rs.asked, msg.GetHeldGens(), msg.GetDeadGens())
 					continue
 				}
-				if err := mgr.OnRecall(ctx, msg.GetRoot()); err != nil {
+				if err := mgr.OnRecall(ctx, msg.GetRoot(), msg.GetDeadGens()...); err != nil {
 					// WAL flush failed: the handoff is aborted fail-closed. Send an
 					// explicit abort ack so the server fails the handoff NOW instead
 					// of burning the recall timeout while the contender blocks. The

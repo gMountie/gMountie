@@ -250,7 +250,11 @@ client's WAL identity `(principal, volume, wal_epoch)`, not to a session:
   grant for the old session, and an unannounced request would be a stranger's. The server **answers the hello**
   (`RecallMsg{hello_reply, held_gens}`): any grant the client holds whose gen
   is missing was fenced while it was away and is dropped at once
-  (`Manager.Confirm`) — not at its next, failing flush. An untagged client (no
+  (`Manager.Confirm`) — not at its next, failing flush. The answer and every
+  recall also name the grants that ended (`dead_gens`): a reply that was held up,
+  or sent again after the reconnect, may still bring one, and the client then
+  ignores it. During a recall the server grants nothing that overlaps the recalled
+  root. An untagged client (no
   `wal_epoch`) never reclaims; its grants are fenced as soon as its session is
   reaped.
 - **Contention with a dormant holder** does not recall (nobody would answer):

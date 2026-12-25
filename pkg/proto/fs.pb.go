@@ -397,11 +397,14 @@ func (x *ReleaseDelegationsReply) GetReleased() uint32 {
 // (and stop trusting cached data under it) instead of learning only from its
 // next failed flush.
 type RecallMsg struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Root          string                 `protobuf:"bytes,1,opt,name=root" json:"root,omitempty"`
-	RecallId      uint64                 `protobuf:"varint,2,opt,name=recall_id,json=recallId" json:"recall_id,omitempty"`
-	HelloReply    bool                   `protobuf:"varint,3,opt,name=hello_reply,json=helloReply" json:"hello_reply,omitempty"`
-	HeldGens      []uint64               `protobuf:"varint,4,rep,packed,name=held_gens,json=heldGens" json:"held_gens,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Root       string                 `protobuf:"bytes,1,opt,name=root" json:"root,omitempty"`
+	RecallId   uint64                 `protobuf:"varint,2,opt,name=recall_id,json=recallId" json:"recall_id,omitempty"`
+	HelloReply bool                   `protobuf:"varint,3,opt,name=hello_reply,json=helloReply" json:"hello_reply,omitempty"`
+	HeldGens   []uint64               `protobuf:"varint,4,rep,packed,name=held_gens,json=heldGens" json:"held_gens,omitempty"`
+	// The grants that end with this recall; in a hello reply, those that this
+	// client lost before. A reply that brings one of them is late: ignore it.
+	DeadGens      []uint64 `protobuf:"varint,5,rep,packed,name=dead_gens,json=deadGens" json:"dead_gens,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -460,6 +463,13 @@ func (x *RecallMsg) GetHelloReply() bool {
 func (x *RecallMsg) GetHeldGens() []uint64 {
 	if x != nil {
 		return x.HeldGens
+	}
+	return nil
+}
+
+func (x *RecallMsg) GetDeadGens() []uint64 {
+	if x != nil {
+		return x.DeadGens
 	}
 	return nil
 }
@@ -4153,13 +4163,14 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\"5\n" +
 	"\x17ReleaseDelegationsReply\x12\x1a\n" +
-	"\breleased\x18\x01 \x01(\rR\breleased\"z\n" +
+	"\breleased\x18\x01 \x01(\rR\breleased\"\x97\x01\n" +
 	"\tRecallMsg\x12\x12\n" +
 	"\x04root\x18\x01 \x01(\tR\x04root\x12\x1b\n" +
 	"\trecall_id\x18\x02 \x01(\x04R\brecallId\x12\x1f\n" +
 	"\vhello_reply\x18\x03 \x01(\bR\n" +
 	"helloReply\x12\x1b\n" +
-	"\theld_gens\x18\x04 \x03(\x04R\bheldGens\"\x9a\x01\n" +
+	"\theld_gens\x18\x04 \x03(\x04R\bheldGens\x12\x1b\n" +
+	"\tdead_gens\x18\x05 \x03(\x04R\bdeadGens\"\x9a\x01\n" +
 	"\tRecallAck\x12\x1b\n" +
 	"\trecall_id\x18\x01 \x01(\x04R\brecallId\x12\x12\n" +
 	"\x04done\x18\x02 \x01(\bR\x04done\x12'\n" +

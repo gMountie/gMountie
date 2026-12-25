@@ -287,6 +287,21 @@ func (a *Arbiter) HeldGens(principal, volume, epoch string) []uint64 {
 	return out
 }
 
+// maxLostGens bounds the hello reply: only a reply that is still on its way can
+// bring a dead grant, so the latest ones are enough.
+const maxLostGens = 256
+
+// LostGens returns the gens that were revoked for the WAL identity lately. A
+// reply that a returning client gets late, or again, may still carry one.
+func (a *Arbiter) LostGens(principal, volume, epoch string) []uint64 {
+	rec, err := a.store.Get(watermark.Key{Identity: principal, Volume: volume, Epoch: epoch})
+	if err != nil {
+		log.Log.Error("delegation: cannot read the revoked gens of a returning client", zap.Error(err))
+		return nil
+	}
+	return rec.RevokedGens[max(0, len(rec.RevokedGens)-maxLostGens):]
+}
+
 // ReleaseIdentity drops every grant of the WAL identity (principal, volume,
 // epoch): its holder is leaving cleanly with nothing left to flush (unmount),
 // so nobody should wait reclaim_wait for it. The gens are revoked anyway, so
@@ -422,6 +437,10 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 	a.mu.Lock()
 	a.sweepExpiredLocked(a.now())
 	a.table.rebind(principal, volume, epoch, owner)
+	if a.recallingLocked(volume, root) {
+		a.mu.Unlock()
+		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
+	}
 	if e, ok := a.table.entryFor(volume, root); ok && e.owner == owner {
 		excluded := a.table.foreignWithin(volume, e.root, owner)
 		a.mu.Unlock()
@@ -461,7 +480,7 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 	defer a.mu.Unlock()
 	now := a.now()
 	a.cooldown.sweep(now)
-	if a.cooldown.cooling(volume, root, now) {
+	if a.cooldown.cooling(volume, root, now) || a.recallingLocked(volume, root) {
 		return &proto.DelegationGrant{RetryAfterMs: uint64(a.cfgRetryMs())}
 	}
 	// Pessimistic floor: publish "a grant may exist" BEFORE the table insert.
@@ -516,6 +535,18 @@ func (a *Arbiter) Request(owner, root, principal, volume, epoch string) *proto.D
 // WireVolumeRoot names the whole volume as a delegation root on the wire
 // (DelegationRequest.root / DelegationGrant.granted_root / RecallMsg.root).
 const WireVolumeRoot = "."
+
+// recallingLocked reports whether a grant that overlaps root is being recalled:
+// giving it (or a wider one) to its holder again now would hand out a grant that
+// ends with the recall. Caller holds a.mu.
+func (a *Arbiter) recallingLocked(volume, root string) bool {
+	for rk := range a.regions {
+		if rk.volume == volume && (contains(rk.root, root) || contains(root, rk.root)) {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *Arbiter) cfgRetryMs() int64 { return a.cooldown.cfg.Base.Milliseconds() }
 
@@ -625,7 +656,7 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 	if wireRoot == "" {
 		wireRoot = WireVolumeRoot
 	}
-	err := a.recaller.Recall(owner, wireRoot)
+	err := a.recaller.Recall(owner, wireRoot, revokedEntry.gens()...)
 
 	// A no-stream recall means the holder's recall channel is gone (it
 	// disconnected / never opened one). It cannot honour the recall, so we treat
@@ -651,8 +682,11 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 	// it does neither. An untagged holder cannot reclaim: fence at once.
 	if errors.Is(err, ErrNoStream) && hasEntry && revokedEntry.epoch != "" {
 		a.mu.Lock()
-		a.table.markDormant(volume, root, revokedEntry.gen, a.now())
-		a.mDormant()
+		// Unless it came back just now: it was told that it still has the grant.
+		if cur, ok := a.table.entryForRoot(volume, root); ok && cur.claims == revokedEntry.claims {
+			a.table.markDormant(volume, root, revokedEntry.gen, a.now())
+			a.mDormant()
+		}
 		delete(a.regions, rk)
 		close(rs.done)
 		a.mu.Unlock()

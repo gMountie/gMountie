@@ -63,4 +63,3 @@ A failed run prints its seed. `GMOUNTIE_TORTURE_SEED=<seed>` repeats the same op
 gMountie does not keep all of this yet:
 
 - **F3 on some volumes:** after a server crash, a file that another client renamed meanwhile has to be searched for. It is not found if the volume has so many files that reading all its directories takes the server more than 5 seconds, or if its file system records no birth times (ext4, XFS, Btrfs and ZFS do). The program then gets `ESTALE`.
-- **F1 with the write cache:** rarely, a client that was cut off for a moment does not notice that the server gave its right to cache writes to another client. It then shows old names for a while, and its unsent changes are set aside instead of applied (`gmountie wal status` lists them).

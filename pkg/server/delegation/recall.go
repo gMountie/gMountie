@@ -23,7 +23,8 @@ var ErrNoStream = errors.New("recall: no recall stream for session")
 
 // Recaller is the arbiter's view of the recall transport.
 type Recaller interface {
-	Recall(ownerSession, root string) error
+	// Recall ends when the holder has given up root, and with it the grants gens.
+	Recall(ownerSession, root string, gens ...uint64) error
 }
 
 type pending struct {
@@ -114,7 +115,7 @@ func (r *RecallRegistry) Ack(sessionID string, recallID uint64, done bool, fserr
 // Recall pushes a RecallMsg to ownerSession and blocks until the matching Ack
 // or the timeout. Never holds any caller lock — the arbiter calls this AFTER
 // releasing its table mutex.
-func (r *RecallRegistry) Recall(ownerSession, root string) error {
+func (r *RecallRegistry) Recall(ownerSession, root string, gens ...uint64) error {
 	id := r.nextID.Add(1)
 	p := &pending{owner: ownerSession, ackCh: make(chan struct{})}
 
@@ -134,7 +135,7 @@ func (r *RecallRegistry) Recall(ownerSession, root string) error {
 	deadline := time.NewTimer(r.timeout)
 	defer deadline.Stop()
 	sent := make(chan error, 1)
-	go func() { sent <- slot.send(&proto.RecallMsg{Root: root, RecallId: id}) }()
+	go func() { sent <- slot.send(&proto.RecallMsg{Root: root, RecallId: id, DeadGens: gens}) }()
 	select {
 	case err := <-sent:
 		if err != nil {

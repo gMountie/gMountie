@@ -2,6 +2,7 @@ package delegation
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 
@@ -64,6 +65,9 @@ type Manager struct {
 	// LAST in-flight recall for the root finishes, regardless of the order in
 	// which concurrent recalls for the same root complete.
 	draining map[string]*drainEntry
+	// dead are the gens of grants that ended. A reply can bring one late: held
+	// up on the way, or sent again after a reconnect. It must not count.
+	dead map[uint64]bool
 }
 
 // drainEntry tracks the in-flight recalls draining one root. n counts them;
@@ -100,6 +104,7 @@ func NewManager(inv CacheInvalidator) *Manager {
 		ws:       newWriteSet(64),
 		grants:   make(map[string]grantState),
 		draining: make(map[string]*drainEntry),
+		dead:     make(map[uint64]bool),
 	}
 }
 
@@ -306,6 +311,9 @@ func (m *Manager) Apply(grant *proto.DelegationGrant) {
 	root := fromWireRoot(grant.GetGrantedRoot())
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.dead[grant.GetGen()] {
+		return // taken away before this reply got here
+	}
 	m.grants[root] = grantState{
 		grantedRoot:   root,
 		excludedPaths: grant.ExcludedPaths,
@@ -372,7 +380,10 @@ func (m *Manager) Record(path string) {
 //
 // nil flusher or no pending WAL ops: the flush is skipped; the grant is
 // dropped and the cache invalidated.
-func (m *Manager) OnRecall(ctx context.Context, root string) error {
+//
+// gens are the grants that end with the recall. This client may not have heard
+// of one yet (see dead).
+func (m *Manager) OnRecall(ctx context.Context, root string, gens ...uint64) error {
 	root = fromWireRoot(root)
 	// Step 1: flush the entire pending WAL prefix (a correct superset of root).
 	// The full-pending-prefix approach is correct because every deferred write
@@ -416,6 +427,9 @@ func (m *Manager) OnRecall(ctx context.Context, root string) error {
 
 	// Step 2: drop grants (only after flush succeeds).
 	m.mu.Lock()
+	for _, g := range gens {
+		m.dead[g] = true
+	}
 	for key, g := range m.grants {
 		if contains(root, g.grantedRoot) || contains(g.grantedRoot, root) {
 			delete(m.grants, key)
@@ -439,7 +453,7 @@ func (m *Manager) Fenced(gen uint64) {
 	if gen == 0 {
 		return
 	}
-	m.dropGrants(func(g grantState) bool { return g.gen == gen })
+	m.bury([]uint64{gen})
 }
 
 // HeldGens returns the gens of the grants held now. The Recall stream takes
@@ -467,34 +481,33 @@ func (m *Manager) HeldGens() []uint64 {
 // piggybacks a request) is legitimately absent from it. Dropping it threw
 // away a live grant, and the client stopped serving its own deferred writes
 // (a file just written read back empty).
-func (m *Manager) Confirm(asked, held []uint64) {
-	judged := make(map[uint64]bool, len(asked))
-	for _, g := range asked {
-		judged[g] = true
-	}
-	for _, g := range held {
-		delete(judged, g)
-	}
-	m.dropGrants(func(g grantState) bool { return judged[g.gen] })
+//
+// lost are the grants that ended lately. One of them may come (or have come)
+// after the hello, with the reply to a request from before the disconnect.
+func (m *Manager) Confirm(asked, held, lost []uint64) {
+	dead := slices.DeleteFunc(slices.Clone(asked), func(g uint64) bool { return slices.Contains(held, g) })
+	m.bury(append(dead, lost...))
 }
 
-// dropGrants removes the grants matching pred and invalidates their subtrees.
-func (m *Manager) dropGrants(pred func(grantState) bool) {
-	var roots []string
-	var gens []uint64
+// bury marks gens as dead, drops the grants that carry one, and invalidates
+// their subtrees.
+func (m *Manager) bury(gens []uint64) {
+	var dropped []grantState
 	m.mu.Lock()
+	for _, g := range gens {
+		m.dead[g] = true
+	}
 	for key, g := range m.grants {
-		if pred(g) {
-			roots = append(roots, g.grantedRoot)
-			gens = append(gens, g.gen)
+		if m.dead[g.gen] {
+			dropped = append(dropped, g)
 			delete(m.grants, key)
 		}
 	}
 	m.mu.Unlock()
-	for i, r := range roots {
+	for _, g := range dropped {
 		log.Log.Warn("delegation: grant fenced by the server (another client took over); dropped",
-			zap.String("root", r), zap.Uint64("gen", gens[i]))
-		m.inv.InvalidateSubtree(r)
+			zap.String("root", g.grantedRoot), zap.Uint64("gen", g.gen))
+		m.inv.InvalidateSubtree(g.grantedRoot)
 	}
 }
 
