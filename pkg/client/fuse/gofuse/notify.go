@@ -25,7 +25,15 @@ import (
 // Only inodes the kernel already knows are touched (GetChild never creates
 // one), so a change to an unvisited path costs nothing.
 func KernelNotifier(root fs.InodeEmbedder) backend.RemoteChangeListener {
+	node, _ := root.EmbeddedInode().Operations().(*gMountieNode)
 	return func(c backend.RemoteChange) {
+		if node != nil && c.File.Ino != 0 {
+			for _, n := range node.opened.of(c.File) { // whatever name it was opened by
+				if errno := n.NotifyContent(0, 0); errno != 0 {
+					log.Log.Debug("kernel content invalidation failed", zap.String("path", c.Path), zap.Error(errno))
+				}
+			}
+		}
 		switch c.Kind {
 		case backend.RemoteMutated:
 			invalidate(root, c.Path, true)

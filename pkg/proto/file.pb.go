@@ -98,7 +98,8 @@ type OpenRequest struct {
 	SessionId string                 `protobuf:"bytes,5,opt,name=session_id,json=sessionId" json:"session_id,omitempty"`
 	RequestId string                 `protobuf:"bytes,6,opt,name=request_id,json=requestId" json:"request_id,omitempty"`
 	// Set to open a file again after the server lost it: the file that was open.
-	// Its owner gets it back even if they have made it read-only since.
+	// The server looks for it if it is not at path any more. Its owner gets it
+	// back even if they have made it read-only since.
 	Ino           uint64 `protobuf:"varint,7,opt,name=ino" json:"ino,omitempty"`
 	Generation    uint32 `protobuf:"varint,8,opt,name=generation" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -197,6 +198,7 @@ type OpenReply struct {
 	Status        FsError                `protobuf:"varint,2,opt,name=status,enum=gmountie.FsError" json:"status,omitempty"`
 	Ino           uint64                 `protobuf:"varint,3,opt,name=ino" json:"ino,omitempty"`               // the opened file, 0 if unknown: ino and generation tell it from a later file of the same name
 	Generation    uint32                 `protobuf:"varint,4,opt,name=generation" json:"generation,omitempty"` // see Attr.generation
+	Path          string                 `protobuf:"bytes,5,opt,name=path" json:"path,omitempty"`              // the name the file was opened by: not the request's if it was found elsewhere
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -257,6 +259,13 @@ func (x *OpenReply) GetGeneration() uint32 {
 		return x.Generation
 	}
 	return 0
+}
+
+func (x *OpenReply) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
 }
 
 type CreateReply struct {
@@ -2276,14 +2285,15 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\x03ino\x18\a \x01(\x04R\x03ino\x12\x1e\n" +
 	"\n" +
 	"generation\x18\b \x01(\rR\n" +
-	"generation\"x\n" +
+	"generation\"\x8c\x01\n" +
 	"\tOpenReply\x12\x0e\n" +
 	"\x02fd\x18\x01 \x01(\x04R\x02fd\x12)\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12\x10\n" +
 	"\x03ino\x18\x03 \x01(\x04R\x03ino\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x04 \x01(\rR\n" +
-	"generation\"\xa9\x01\n" +
+	"generation\x12\x12\n" +
+	"\x04path\x18\x05 \x01(\tR\x04path\"\xa9\x01\n" +
 	"\vCreateReply\x12\x0e\n" +
 	"\x02fd\x18\x01 \x01(\x04R\x02fd\x12)\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12.\n" +

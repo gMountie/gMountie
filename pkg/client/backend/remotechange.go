@@ -18,6 +18,24 @@ type RemoteChange struct {
 	Kind    RemoteChangeKind
 	Path    string
 	NewPath string
+	// File is the file that changed (for a rename: the one now at NewPath). Zero
+	// if unknown. It may be open, or cached by the kernel, under another name.
+	File FileID
+}
+
+// RemoteChangeObserver is implemented by layers below the cache that keep state
+// about open files. The cache, which receives the changes, tells them before
+// the RemoteChangeListener. A layer that implements it forwards the call to the
+// layer below.
+type RemoteChangeObserver interface {
+	ObserveRemoteChange(RemoteChange)
+}
+
+// NotifyRemoteChange tells b (if it listens) about c.
+func NotifyRemoteChange(b FileSystemBackend, c RemoteChange) {
+	if o, ok := b.(RemoteChangeObserver); ok {
+		o.ObserveRemoteChange(c)
+	}
 }
 
 // RemoteChangeListener is notified of remote changes. The FUSE adapter uses it

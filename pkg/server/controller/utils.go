@@ -47,15 +47,14 @@ func toProtoAttr(a *fuse.Attr, id *service.Identity) *proto.Attr {
 	}
 }
 
-// versionAfter re-Stats path on fs and returns the freshness token for use in
-// an Emit call. Returns 0 if GetAttr fails — the event still fires; the client
-// falls back to GetAttrIfChanged.
-func versionAfter(ctx context.Context, fs vfs.FileSystem, path string, caller *proto.Caller) uint64 {
+// attrAfter stats path on fs for an event. It returns nil if that fails — the
+// event still fires; the client falls back to GetAttrIfChanged.
+func attrAfter(ctx context.Context, fs vfs.FileSystem, path string, caller *proto.Caller) *fuse.Attr {
 	attr, st := fs.GetAttr(ctx, path, createCaller(caller))
-	if st != fuse.OK || attr == nil {
-		return 0
+	if st != fuse.OK {
+		return nil
 	}
-	return serverio.VersionFromAttr(attr)
+	return attr
 }
 
 // CallerFromProto translates a wire *proto.Caller into the domain

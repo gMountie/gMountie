@@ -81,6 +81,14 @@ without it, `ls -l` of 300 hard-linked files took 300 round trips. Such
 entries are never edited in place, nor taken from a mutation's reply. The WAL layer writes these files through
 for the same reason (`multiLinked`).
 
+**A change drops a file under every name.** The news of a change can come under
+a name that the file no longer has here: written through a descriptor that was
+opened before a rename, on this client or another. So events carry the file's
+identity (`SubscribeEvent.ino`, `generation`; see below), and an entry also
+records when it was asked for. Every change of a file, pushed or local, moves
+the file's generation on (`fileGen`, `cache/filegen.go`), and an entry from before
+that is a miss, in memory and on disk. No index from files to names is needed.
+
 The FUSE adapter keeps one go-fuse inode for every name of a hard-linked
 file, and a node addresses the server by a path. When the inode has several
 names, it checks them against the inode number before use (`resolvedPath`),
@@ -110,8 +118,25 @@ records none. Inode number and generation together are the `backend.FileID`:
   descriptor. While the inode is open here, `SetAttr` names the file it is meant
   for (`ino`, `generation`), the server refuses with `ESTALE` if the path leads to
   another one, and the change is made through the open handle.
-- *Reconnect:* a handle is reopened by path; if that finds another file, the
-  handle becomes stale instead of moving to it.
+- *Open files:* see §2.1.1.
+- *Reconnect:* a handle is reopened as the same file or not at all; see
+  [Reliability](./reliability-and-recovery.md), step 4 of the reclaim.
+
+#### 2.1.1 Open files whose name another client changes
+
+Events carry no order relative to this client's own operations, so a peer's
+rename must not *move* the path of an open handle: the event may be older than
+what this client did to the name since, and work recorded under the path (the
+write log is path-addressed) would land in another file. Instead the handle is
+**detached** (`OpenPaths.Remote`): reads and writes go straight to the open file on
+the server, nothing is cached or logged under a name, and the path only stays as a
+hint of where the file is. An event about another file than the open one changes
+nothing.
+
+What used to be found by path is found by identity too: the writes that other
+descriptors of the file still buffer (`BackendClient.writersTo`), readahead, and the
+open kernel inodes whose pages an event outdates (`openNodes` in the FUSE adapter).
+A `stat` or `chmod` whose name leads nowhere is answered by the open handle.
 
 ### 2.2 Directory cache
 
@@ -415,9 +440,14 @@ and keeps it open in a background goroutine (`subscribeConsumer`).
 | Kind | Triggered by | Cache effect |
 |---|---|---|
 | `MUTATED` | Write, SetAttr, SetXAttr, Allocate, Create, Mkdir | Invalidate attr + all data chunks for `path`; invalidate dir + attr for `parent(path)` |
-| `DELETED` | Unlink, Rmdir | Invalidate attr + all data chunks for `path`; invalidate dir + attr for `parent(path)`; add negative attr for `path` |
-| `RENAMED` | Rename | Invalidate attr + data for both old and new paths; invalidate dirs + attrs for both parents; add negative attr for `old` |
+| `DELETED` | Unlink, Rmdir | Invalidate attr + all data chunks for `path`; invalidate dir + attr for `parent(path)` |
+| `RENAMED` | Rename | Invalidate attr + data for both old and new paths; invalidate dirs + attrs for both parents |
 | `HEARTBEAT` | Sent once immediately on subscribe, then by a per-volume ticker (server-side, every 10 s by default) | No path; no cache change. The first HEARTBEAT on a new stream starts a new trust epoch (§4.2) |
+
+All but the heartbeat name the file as well as its path, and drop its attrs under
+every name (§2.1). A subscriber gets an event only if it may search the directory
+of the path. If that directory is gone by now, the event is sent without that name:
+a file that is written through a descriptor opened there still has another one.
 
 The HEARTBEAT has two roles: connection keepalive and "you have seen all
 mutations up to this point." The client only treats the stream as live after

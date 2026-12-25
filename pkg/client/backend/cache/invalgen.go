@@ -33,6 +33,7 @@ type genToken struct {
 	stripe uint64
 	prefix uint64
 	total  uint64 // only for hard-linked files, see attrCache.linkedCurrent
+	seq    uint64 // see fileGen
 }
 
 func (g *invalGen) stripeOf(path string) *atomic.Uint64 {
@@ -77,6 +78,7 @@ type genSnapshot struct {
 	stripes [invalGenStripes]uint64
 	prefix  uint64
 	total   uint64
+	seq     uint64
 }
 
 // snapshot captures every stripe (call BEFORE the RPC). The prefix is read
@@ -92,5 +94,5 @@ func (g *invalGen) snapshot() *genSnapshot {
 // tokenAt returns path's token as of snap; with put*If it rejects the insert if
 // path was invalidated at any point since the snapshot.
 func (s *genSnapshot) tokenAt(path string) genToken {
-	return genToken{stripe: s.stripes[xxh3.HashString(path)%invalGenStripes], prefix: s.prefix, total: s.total}
+	return genToken{stripe: s.stripes[xxh3.HashString(path)%invalGenStripes], prefix: s.prefix, total: s.total, seq: s.seq}
 }

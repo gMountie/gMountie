@@ -65,6 +65,9 @@ type BackendClient struct {
 	// (drainPathWriters), and a change drops what others have read ahead.
 	writersMu sync.Mutex
 	writers   map[string]map[*walHandle]struct{}
+	// writersOf is writers by file, where known: a file can be open under
+	// several names, or under one it does not have any more.
+	writersOf map[backend.FileID]map[*walHandle]struct{}
 	releases  releaseLog
 	// open tracks every open handle's path so Rename/Unlink move or detach it.
 	open backend.OpenPaths

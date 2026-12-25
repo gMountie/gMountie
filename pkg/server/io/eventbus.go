@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.gmountie.dev/gmountie/pkg/server/metrics"
+	"go.gmountie.dev/gmountie/pkg/server/vfs"
 )
 
 // EventKind classifies what changed.
@@ -23,6 +24,10 @@ type Event struct {
 	NewPath    string // KindRenamed only
 	NewVersion uint64 // 0 for KindDeleted / KindHeartbeat
 	Kind       EventKind
+	// File is the file the change was made to: clients may know it under
+	// another name (a hard link, or a file they opened before it was renamed).
+	// Unknown when it could not be stat'ed.
+	File vfs.FileID
 	// OriginSession is the session_id of the client whose mutation produced
 	// this event. fanout skips the subscriber bound to the same session: that
 	// client already updated its own cache optimistically when it made the
@@ -38,8 +43,7 @@ type Event struct {
 // Subscribe. The interface lets us swap in inotify-driven sources
 // later (roadmap future-work).
 type EventBus interface {
-	Emit(volume, path string, newVersion uint64, kind EventKind, originSession string)
-	EmitRename(volume, oldPath, newPath string, newVersion uint64, originSession string)
+	Emit(volume string, ev Event)
 	// HasSubscribers reports whether volume currently has at least one
 	// subscriber. Mutating handlers consult it to skip the version-seeding
 	// stat and the emit entirely when nobody is listening — see the PERF
@@ -149,13 +153,7 @@ func NewLocalEventBus(opts EventBusOptions) EventBus {
 	return b
 }
 
-func (b *localEventBus) Emit(volume, path string, newVersion uint64, kind EventKind, originSession string) {
-	b.fanout(volume, Event{Path: path, NewVersion: newVersion, Kind: kind, OriginSession: originSession})
-}
-
-func (b *localEventBus) EmitRename(volume, oldPath, newPath string, newVersion uint64, originSession string) {
-	b.fanout(volume, Event{Path: oldPath, NewPath: newPath, NewVersion: newVersion, Kind: KindRenamed, OriginSession: originSession})
-}
+func (b *localEventBus) Emit(volume string, ev Event) { b.fanout(volume, ev) }
 
 func (b *localEventBus) HasSubscribers(volume string) bool {
 	b.mu.RLock()

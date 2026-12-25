@@ -110,7 +110,7 @@ func (b *BackendClient) Read(ctx context.Context, fh backend.FileHandle, off int
 	}
 	// Read-your-writes across fds: buffered small writes on this path were
 	// already acked to the kernel, so they must reach the server first.
-	if st := b.drainPathWriters(ctx, h.path.Get()); st != proto.FsError_FS_OK {
+	if st := b.drainFileWriters(ctx, h); st != proto.FsError_FS_OK {
 		return 0, st
 	}
 	if h.readahead != nil {
@@ -545,7 +545,7 @@ func (b *BackendClient) fsync(ctx context.Context, fh backend.FileHandle, flags 
 		return proto.FsError_FS_EBADF
 	}
 	// fsync covers the file, not just what was written through this fd.
-	st, lost := b.drainWriters(ctx, b.pathWriters(h.path.Get(), nil))
+	st, lost := b.drainWriters(ctx, b.writersTo(h.path.Get(), h.FileID(), nil))
 	if st != proto.FsError_FS_OK {
 		return st
 	}

@@ -93,7 +93,7 @@ func (s *AttrCacheTestSuite) TestHardLinkedAttrIsShortLived() {
 	put()
 	s.True(hit(), "all flushed")
 
-	s.c.putReply("a", linked, 0, true)
+	s.c.putReply("a", linked, 0, s.c.token("a"), true)
 	s.False(hit(), "a mutation's reply does not cover the other names")
 }
 

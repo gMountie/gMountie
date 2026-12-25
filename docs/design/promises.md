@@ -60,8 +60,8 @@ A failed run prints its seed. `GMOUNTIE_TORTURE_SEED=<seed>` repeats the same op
 
 ## Known gaps
 
-gMountie does not keep all of this yet. The random test skips the first two. `GMOUNTIE_TORTURE_STRICT=1` turns them on, or only some of them, as in `GMOUNTIE_TORTURE_STRICT=moved,size`:
+gMountie does not keep all of this yet. The random test skips the first one; `GMOUNTIE_TORTURE_STRICT=1` turns it on:
 
-- **O1, F3, W5: a file that is open while its name changes** (`moved`, and `linked` for files with several hard links). The client knows an open file by its name. When *another* client renames or deletes that name, or when the file has a second hard link, the open file can show old contents or an old size. After a server crash it can be lost: the program gets an error (`ESTALE`, `ENOENT` or an I/O error), and what it wrote since the last `fsync` is gone. `close` reports that.
 - **C2: new data at an old size** (`size`). While another client changes a file, a reader can see the new contents cut off at the old length. Size and contents come from separate requests, so this happens without the client cache too, and then more often.
+- **F3 on some volumes:** after a server crash, a file that another client renamed meanwhile has to be searched for. It is not found if the volume has so many files that reading all its directories takes the server more than 5 seconds, or if its file system records no birth times (ext4, XFS, Btrfs and ZFS do). The program then gets `ESTALE`.
 - **F1 with the write cache:** rarely, a client that was cut off for a moment does not notice that the server gave its right to cache writes to another client. It then shows old names for a while, and its unsent changes are set aside instead of applied (`gmountie wal status` lists them).

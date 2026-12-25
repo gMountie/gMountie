@@ -26,6 +26,8 @@ type attrEntry struct {
 	// linkTotal is set for a file with several hard links: the entry holds
 	// only while invalGen.total still has this value (see linkedAttrTTL).
 	linkTotal uint64
+	// seq is when the attr was asked for (see fileGen).
+	seq atomic.Uint64
 }
 
 // linkedAttrTTL is the lifetime of a cached attr of a file with several hard
@@ -62,9 +64,10 @@ func (c *attrCache) flushing(fh backend.FileHandle, op func() proto.FsError) pro
 	return st
 }
 
-func newAttrEntry(attr *backend.Attr, negative bool, expiresAt time.Time, epoch uint64) *attrEntry {
+func newAttrEntry(attr *backend.Attr, negative bool, expiresAt time.Time, epoch, seq uint64) *attrEntry {
 	ae := &attrEntry{attr: attr, negative: negative, expiresAt: expiresAt}
 	ae.epoch.Store(epoch)
+	ae.seq.Store(seq)
 	return ae
 }
 
@@ -78,6 +81,8 @@ type attrCache struct {
 	// gen guards against stale re-inserts by fetches that raced an
 	// invalidation (see invalGen).
 	gen invalGen
+	// files does the same for changes of a file that came under another name.
+	files fileGen
 	// unflushed counts the open handles with writes the server may not have
 	// yet. Until they are flushed, a stat of ANOTHER name of the same file
 	// returns the old size, so no hard-linked attr is cached or served.
@@ -137,7 +142,7 @@ func (c *attrCache) lookup(path string) (*backend.Attr, bool, bool, uint64) {
 	}
 	linked := !attrCacheable(ae.attr)
 	if (linked || c.attrTTL > 0) && c.now().After(ae.expiresAt) ||
-		linked && !c.linkedCurrent(ae.linkTotal) {
+		linked && !c.linkedCurrent(ae.linkTotal) || !c.files.current(ae.attr.ID(), ae.seq.Load()) {
 		c.st.remove(path)
 		return nil, false, false, 0
 	}
@@ -168,17 +173,27 @@ func (c *attrCache) putPositiveAt(path string, attr *backend.Attr, epoch uint64)
 		c.invalidate(path)
 		return
 	}
-	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch)
+	ae := newAttrEntry(attr, false, c.now().Add(c.attrTTL), epoch, c.files.now())
 	c.st.put(path, ae, attrEntrySize(path, ae))
 }
 
 // token captures path's invalidation generation; call BEFORE the fetch RPC
 // whose result will be passed to putPositiveIf/putNegativeIf.
-func (c *attrCache) token(path string) genToken { return c.gen.token(path) }
+func (c *attrCache) token(path string) genToken {
+	seq := c.files.now()
+	tok := c.gen.token(path)
+	tok.seq = seq
+	return tok
+}
 
 // snapshot captures every path's invalidation generation; call BEFORE an RPC
 // whose result carries attrs for paths not known in advance (ListDir).
-func (c *attrCache) snapshot() *genSnapshot { return c.gen.snapshot() }
+func (c *attrCache) snapshot() *genSnapshot {
+	seq := c.files.now()
+	snap := c.gen.snapshot()
+	snap.seq = seq
+	return snap
+}
 
 // current reports whether path was not invalidated since tok.
 func (c *attrCache) current(path string, tok genToken) bool { return c.gen.current(path, tok) }
@@ -187,17 +202,25 @@ func (c *attrCache) current(path string, tok genToken) bool { return c.gen.curre
 // BEFORE the RPC; untouched reports whether no invalidation of path ran
 // between then and the caller's own post-RPC invalidations (checked with
 // current() right after the RPC). A peer's push event for path landing during
-// the call means the reply may predate the peer's change: drop it.
-func (c *attrCache) putReply(path string, attr *backend.Attr, epoch uint64, untouched bool) {
-	if !untouched {
+// the call means the reply may predate the peer's change: drop it. The same goes
+// for a change of the file under another name.
+func (c *attrCache) putReply(path string, attr *backend.Attr, epoch uint64, tok genToken, untouched bool) {
+	if attr == nil {
 		return
 	}
-	if attr != nil && !attrCacheable(attr) {
+	seq, before := c.files.changed(attr.ID()) // by the mutation itself
+	if !untouched || before > tok.seq {
+		c.invalidate(path)
+		return
+	}
+	if !attrCacheable(attr) {
 		// No token from before the RPC covers the file's other names.
 		c.invalidate(path)
 		return
 	}
-	c.putPositiveIf(path, attr, epoch, c.gen.token(path))
+	after := c.gen.token(path)
+	after.seq = seq
+	c.putPositiveIf(path, attr, epoch, after)
 }
 
 // putNegativeReply caches ENOENT for a path the caller's own RPC just removed,
@@ -216,6 +239,10 @@ func (c *attrCache) putPositiveIf(path string, attr *backend.Attr, epoch uint64,
 	if attr == nil {
 		return
 	}
+	if !c.files.current(attr.ID(), tok.seq) {
+		c.st.remove(path)
+		return
+	}
 	ttl, linked := c.attrTTL, !attrCacheable(attr)
 	if linked {
 		if !c.linkedCurrent(tok.total) {
@@ -224,7 +251,7 @@ func (c *attrCache) putPositiveIf(path string, attr *backend.Attr, epoch uint64,
 		}
 		ttl = linkedAttrTTL
 	}
-	ae := newAttrEntry(attr, false, c.now().Add(ttl), epoch)
+	ae := newAttrEntry(attr, false, c.now().Add(ttl), epoch, tok.seq)
 	if linked {
 		ae.linkTotal = tok.total
 	}
@@ -233,7 +260,7 @@ func (c *attrCache) putPositiveIf(path string, attr *backend.Attr, epoch uint64,
 
 // putNegativeIf caches a fetched ENOENT unless path was invalidated since tok.
 func (c *attrCache) putNegativeIf(path string, epoch uint64, tok genToken) {
-	ae := newAttrEntry(nil, true, c.now().Add(c.negativeTTL), epoch)
+	ae := newAttrEntry(nil, true, c.now().Add(c.negativeTTL), epoch, 0)
 	c.st.putChecked(path, ae, attrEntrySize(path, ae), func() bool { return c.gen.current(path, tok) })
 }
 
@@ -244,7 +271,7 @@ func (c *attrCache) putNegative(path string) {
 
 // putNegativeAt caches an ENOENT result stamped with trust epoch.
 func (c *attrCache) putNegativeAt(path string, epoch uint64) {
-	ae := newAttrEntry(nil, true, c.now().Add(c.negativeTTL), epoch)
+	ae := newAttrEntry(nil, true, c.now().Add(c.negativeTTL), epoch, 0)
 	c.st.put(path, ae, attrEntrySize(path, ae))
 }
 
@@ -267,6 +294,7 @@ func (c *attrCache) restamp(path string, epoch uint64, tok genToken) {
 		return
 	}
 	if ae, _ := e.value.(*attrEntry); ae != nil {
+		ae.seq.Store(tok.seq)
 		ae.epoch.Store(epoch)
 		c.st.persistChecked(e, current)
 	}
@@ -321,7 +349,7 @@ func (c *attrCache) bumpParentEntry(path string) {
 	updated.Ctimensec = uint32(now.Nanosecond())
 	// Keep the prior trust stamp: a local create only proves the parent's
 	// times moved, not that the rest of the cached entry is current.
-	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), ae.epoch.Load())
+	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), ae.epoch.Load(), ae.seq.Load())
 	if !c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) }) {
 		c.invalidate(path) // see bumpSize
 	}
@@ -344,6 +372,7 @@ func (c *attrCache) bumpSize(path string, id backend.FileID, writtenEnd, written
 	// not insert its older size afterwards (with or without an entry to bump).
 	c.gen.bump(path)
 	tok := c.gen.token(path) // read-modify-write: an invalidation in between wins
+	seq, before := c.files.changed(id)
 	e := c.st.get(path)
 	if e == nil {
 		return false
@@ -358,7 +387,13 @@ func (c *attrCache) bumpSize(path string, id backend.FileID, writtenEnd, written
 		c.st.remove(path)
 		return false
 	}
-	if id.Ino != 0 && ae.attr.ID() != id {
+	if id.Ino == 0 {
+		seq, before = c.files.changed(ae.attr.ID())
+	} else if ae.attr.ID() != id {
+		return false
+	}
+	if before > ae.seq.Load() { // changed under another name since
+		c.st.remove(path)
 		return false
 	}
 	updated := *ae.attr // copy; never mutate the pointer get() shares with readers
@@ -376,7 +411,7 @@ func (c *attrCache) bumpSize(path string, id backend.FileID, writtenEnd, written
 	now := c.now()
 	updated.Mtime = uint64(now.Unix())
 	updated.Mtimensec = uint32(now.Nanosecond())
-	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), epoch)
+	ne := newAttrEntry(&updated, false, now.Add(c.attrTTL), epoch, seq)
 	if !c.st.putChecked(path, ne, attrEntrySize(path, ne), func() bool { return c.gen.current(path, tok) }) {
 		// Refused, maybe for a change elsewhere that shares the generation: the
 		// entry still there has the size from before this write. Served, it made
@@ -410,6 +445,7 @@ type persistedAttr struct {
 	ExpiresAt int64 // unix nanos
 	Version   uint64
 	Epoch     uint64 // trust epoch (validityTracker); 0 in pre-epoch caches
+	Seq       uint64 // see fileGen; means something only while Epoch is trusted
 }
 
 // newAttrCacheWithPersist constructs an attrCache that fronts the
@@ -444,13 +480,13 @@ func newAttrCacheWithPersist(acct *accountant, attrTTL, negativeTTL time.Duratio
 		if !pa.Negative && pa.Attr != nil && !attrCacheable(pa.Attr) {
 			return nil, 0, false // written before multiply-linked files went uncached
 		}
-		ae := newAttrEntry(pa.Attr, pa.Negative, time.Unix(0, pa.ExpiresAt), pa.Epoch)
+		ae := newAttrEntry(pa.Attr, pa.Negative, time.Unix(0, pa.ExpiresAt), pa.Epoch, pa.Seq)
 		return ae, attrEntrySize(key, ae), true
 	}
 	putter := func(key string, value any, _ int) {
 		ae, _ := value.(*attrEntry) // store only holds *attrEntry
 
-		pa := persistedAttr{Attr: ae.attr, Negative: ae.negative, ExpiresAt: ae.expiresAt.UnixNano(), Epoch: ae.epoch.Load()}
+		pa := persistedAttr{Attr: ae.attr, Negative: ae.negative, ExpiresAt: ae.expiresAt.UnixNano(), Epoch: ae.epoch.Load(), Seq: ae.seq.Load()}
 		var buf bytes.Buffer
 		if err := gob.NewEncoder(&buf).Encode(pa); err != nil {
 			return

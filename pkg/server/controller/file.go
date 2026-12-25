@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"syscall"
+	"time"
 
 	"go.gmountie.dev/gmountie/pkg/common/fsconv"
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
@@ -45,7 +46,8 @@ type RpcFileServerImpl struct {
 	streamer  *service.ReadStreamer
 	bus       serverio.EventBus
 	arbiter   *delegation.Arbiter
-	reopenMu  sync.Mutex // see reopen
+	reopenMu  sync.Mutex    // see reopenOwn
+	finding   chan struct{} // see find
 	proto.UnimplementedRpcFileServer
 }
 
@@ -67,6 +69,7 @@ func NewRpcFileServer(fsService service.VolumeService, sessions service.SessionM
 		streamer:  service.NewReadStreamer(frameSize),
 		bus:       bus,
 		arbiter:   arbiter,
+		finding:   make(chan struct{}, 1),
 	}
 }
 
@@ -74,37 +77,27 @@ func (r *RpcFileServerImpl) Register(server *grpc.Server) {
 	proto.RegisterRpcFileServer(server, r)
 }
 
-// versionAfterPath re-Stats path on the named volume to seed an event with the
-// fresh version token. Returns 0 if the volume or Stat fails — the event still
-// fires; the client falls back to GetAttrIfChanged.
-//
-// Trust level: this uses the RAW GetVolumeFileSystem seam (no ACL check, no
-// identity binding — the stat runs with the server's own credentials). That is
-// only safe because the result feeds the event bus version token, never the
-// caller's reply, and because every caller has already proven it owns an fd on
-// the volume via sessionFile. Do NOT reuse this seam for data that flows back
-// to the client; use VolumeService.BindIdentity for that (see MAINT-4 note on
-// the handler seams below).
-func (r *RpcFileServerImpl) versionAfterPath(ctx context.Context, volume, path string, caller *proto.Caller) uint64 {
-	fs, err := r.fsService.GetVolumeFileSystem(volume)
-	if err != nil {
-		return 0
-	}
-	return versionAfter(ctx, fs, path, caller)
-}
-
 // emitMutatedFd emits the cache-invalidation event for a successful fd-based
-// mutation (Write/Allocate/CopyFileRange), seeding the version with a fresh
-// stat via versionAfterPath. Part of the controller-wide policy documented in
-// emit.go: mutating handlers never call bus.Emit by hand. No subscribers →
-// skip the stat and the emit entirely (see the PERF note in emit.go for the
-// race semantics — this is the hottest gated site: every Write RPC lands
-// here).
-func (r *RpcFileServerImpl) emitMutatedFd(ctx context.Context, volume, path string, caller *proto.Caller) {
+// mutation (Write/Allocate/CopyFileRange), with the attributes of the open file
+// itself: its path may name another file by now. Part of the controller-wide
+// policy documented in emit.go: mutating handlers never call bus.Emit by hand.
+// No subscribers → skip the stat and the emit entirely (see the PERF note in
+// emit.go for the race semantics — this is the hottest gated site: every Write
+// RPC lands here).
+func (r *RpcFileServerImpl) emitMutatedFd(ctx context.Context, volume, path string, file vfs.File) {
 	if !r.bus.HasSubscribers(volume) {
 		return
 	}
-	r.bus.Emit(volume, path, r.versionAfterPath(ctx, volume, path, caller), serverio.KindMutated, sessionIDFromContext(ctx))
+	r.bus.Emit(volume, mutated(ctx, path, fileAttr(file)))
+}
+
+// fileAttr is an open file's attributes, nil if they can't be read.
+func fileAttr(file vfs.File) *fuse.Attr {
+	var attr fuse.Attr
+	if file.GetAttr(&attr) != fuse.OK {
+		return nil
+	}
+	return &attr
 }
 
 // emitMutatedAttr is emitMutatedFd for handlers that already hold a fresh
@@ -115,7 +108,7 @@ func (r *RpcFileServerImpl) emitMutatedAttr(ctx context.Context, volume, path st
 	if !r.bus.HasSubscribers(volume) {
 		return
 	}
-	r.bus.Emit(volume, path, serverio.VersionFromAttr(attr), serverio.KindMutated, sessionIDFromContext(ctx))
+	r.bus.Emit(volume, mutated(ctx, path, attr))
 }
 
 // sessionFile looks up fd in sess and enforces the fd↔volume binding recorded
@@ -150,13 +143,20 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, request.Path); st != proto.FsError_FS_OK {
 			return &proto.OpenReply{Status: st}, nil
 		}
-		file, s := fs.Open(ctx, request.Path, request.Flags, createCaller(request.Caller))
-		if s == syscall.EACCES && request.Ino != 0 {
-			file, s = r.reopen(ctx, fs, request)
+		var file vfs.File
+		var s syscall.Errno
+		reply := &proto.OpenReply{Path: request.Path}
+		if want := (vfs.FileID{Ino: request.Ino, Generation: request.Generation}); want.Ino == 0 {
+			file, s = fs.Open(ctx, request.Path, request.Flags, createCaller(request.Caller))
+		} else {
+			var st proto.FsError
+			if file, reply.Path, st = r.openAgain(ctx, fs, request, want); st != proto.FsError_FS_OK {
+				return &proto.OpenReply{Status: st}, nil
+			}
 		}
-		reply := &proto.OpenReply{Status: fserr.FromErrno(s)}
+		reply.Status = fserr.FromErrno(s)
 		if s == fuse.OK {
-			reply.Fd = sess.RegisterFile(request.Volume, request.Path, file)
+			reply.Fd = sess.RegisterFile(request.Volume, reply.Path, file)
 			if reply.Fd == 0 {
 				reply.Status = proto.FsError_FS_EMFILE // per-session fd cap (or session reaped)
 				return reply, nil
@@ -173,40 +173,103 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 	})
 }
 
-// reopen opens a file for a client that had it open before the server restarted
-// and may not open it any more. A program can take away its own permission while
-// it still uses the file (git does, for every object it writes), and only the
-// owner of a file can give it back. So the permission is given back for the
-// moment of the open, with the rights of the caller, whom the kernel stops if
-// the file is not theirs.
-func (r *RpcFileServerImpl) reopen(ctx context.Context, fs vfs.FileSystem, request *proto.OpenRequest) (vfs.File, syscall.Errno) {
+// openAgain opens the file want for a client that had it open before the server
+// restarted: at the path the client knows if it is still there, else wherever
+// it is now — another client may have renamed it, or put another file in its
+// place, without this one having heard of it. It returns the name it was
+// opened by. ESTALE means that the file is gone.
+func (r *RpcFileServerImpl) openAgain(ctx context.Context, fs vfs.FileSystem, request *proto.OpenRequest, want vfs.FileID) (vfs.File, string, proto.FsError) {
+	caller := createCaller(request.Caller)
+	file, s := r.openSame(ctx, fs, request.Path, request.Flags, want, caller)
+	if s == fuse.OK {
+		return file, request.Path, proto.FsError_FS_OK
+	}
+	// Whatever the name gives now (a directory, a symlink, nothing), the error
+	// is the file's own only if the name still leads to it.
+	if attr, st := fs.GetAttr(ctx, request.Path, caller); st == fuse.OK && vfs.IDOf(attr) == want {
+		return nil, "", fserr.FromErrno(s)
+	}
+	if !want.Known() {
+		return nil, "", proto.FsError_FS_ESTALE // the number alone may be a later file's
+	}
+	name, s := r.find(ctx, fs, want, request.Path, caller)
+	if s != fuse.OK {
+		return nil, "", fserr.FromErrno(s)
+	}
+	if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, name); st != proto.FsError_FS_OK {
+		return nil, "", st
+	}
+	file, s = r.openSame(ctx, fs, name, request.Flags, want, caller)
+	return file, name, fserr.FromErrno(s)
+}
+
+// findTimeout bounds the search for one file. A volume whose directories the
+// server has in memory is read at some hundred thousand names a second; one it
+// has to read from a disk may not make it.
+const findTimeout = 5 * time.Second
+
+// find is fs.Find, one at a time: a search reads the volume's directories, and
+// a restart can make many clients look for a file at once.
+func (r *RpcFileServerImpl) find(ctx context.Context, fs vfs.FileSystem, want vfs.FileID, hint string, caller *fuse.Caller) (string, syscall.Errno) {
+	select {
+	case r.finding <- struct{}{}:
+	case <-ctx.Done():
+		return "", syscall.EINTR
+	}
+	defer func() { <-r.finding }()
+	ctx, cancel := context.WithTimeout(ctx, findTimeout)
+	defer cancel()
+	return fs.Find(ctx, want, hint, caller)
+}
+
+// openSame opens name if it is the file want, and returns ESTALE if it is
+// another one.
+func (r *RpcFileServerImpl) openSame(ctx context.Context, fs vfs.FileSystem, name string, flags uint32, want vfs.FileID, caller *fuse.Caller) (vfs.File, syscall.Errno) {
+	file, s := fs.Open(ctx, name, flags, caller)
+	if s == syscall.EACCES {
+		file, s = r.reopenOwn(ctx, fs, name, flags, want, caller)
+	}
+	if s != fuse.OK {
+		return nil, s
+	}
+	if attr := fileAttr(file); attr == nil || vfs.IDOf(attr) != want {
+		file.Release()
+		return nil, syscall.ESTALE
+	}
+	return file, fuse.OK
+}
+
+// reopenOwn opens a file the caller had open and may not open any more. A
+// program can take away its own permission while it still uses the file (git
+// does, for every object it writes), and only the owner of a file can give it
+// back. So the permission is given back for the moment of the open, with the
+// rights of the caller, whom the kernel stops if the file is not theirs.
+func (r *RpcFileServerImpl) reopenOwn(ctx context.Context, fs vfs.FileSystem, name string, flags uint32, want vfs.FileID, caller *fuse.Caller) (vfs.File, syscall.Errno) {
 	r.reopenMu.Lock() // another reopen of the file must not take the open mode for the real one
 	defer r.reopenMu.Unlock()
-	caller := createCaller(request.Caller)
-	a, st := fs.GetAttr(ctx, request.Path, caller)
+	a, st := fs.GetAttr(ctx, name, caller)
 	if st != fuse.OK {
 		return nil, syscall.EACCES
 	}
-	if a.Ino != request.Ino || a.Flags != request.Generation {
+	if vfs.IDOf(a) != want {
 		return nil, syscall.ESTALE
 	}
 	mode, needed := a.Mode&0o7777, uint32(syscall.S_IRUSR)
-	switch request.Flags & syscall.O_ACCMODE {
+	switch flags & syscall.O_ACCMODE {
 	case syscall.O_WRONLY:
 		needed = syscall.S_IWUSR
 	case syscall.O_RDWR:
 		needed = syscall.S_IRUSR | syscall.S_IWUSR
 	}
 	if mode&needed == needed {
-		return fs.Open(ctx, request.Path, request.Flags, caller) // not a matter of the owner's bits
+		return fs.Open(ctx, name, flags, caller) // not a matter of the owner's bits
 	}
-	if _, st := fs.SetAttr(ctx, request.Path, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: mode | needed}, caller); st != fuse.OK {
+	if _, st := fs.SetAttr(ctx, name, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: mode | needed}, caller); st != fuse.OK {
 		return nil, syscall.EACCES
 	}
-	file, st := fs.Open(ctx, request.Path, request.Flags, caller)
-	if _, back := fs.SetAttr(ctx, request.Path, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: mode}, caller); back != fuse.OK {
-		log.Log.Warn("could not restore the mode of a reopened file",
-			zap.String("volume", request.Volume), zap.String("path", request.Path), zap.Error(back))
+	file, st := fs.Open(ctx, name, flags, caller)
+	if _, back := fs.SetAttr(ctx, name, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: mode}, caller); back != fuse.OK {
+		log.Log.Warn("could not restore the mode of a reopened file", zap.String("path", name), zap.Error(back))
 	}
 	return file, st
 }
@@ -342,7 +405,7 @@ func (r *RpcFileServerImpl) Write(ctx context.Context, request *proto.WriteReque
 			return &proto.WriteReply{Status: fserr.FromErrno(st)}, nil
 		}
 		r.metrics.BytesAdd(request.Volume, "in", float64(n))
-		r.emitMutatedFd(ctx, request.Volume, entry.Path(), nil)
+		r.emitMutatedFd(ctx, request.Volume, entry.Path(), entry.File)
 		return &proto.WriteReply{
 			Written: n,
 			Status:  proto.FsError_FS_OK,
@@ -488,13 +551,6 @@ func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteA
 		if st := arbitrateContention(ctx, r.arbiter, req.SessionId, req.Volume, entry.Path()); st != proto.FsError_FS_OK {
 			return &proto.WriteAndFlushReply{Status: st}, nil
 		}
-		// Resolved after the fd↔volume check so a foreign volume can't be probed
-		// with someone else's fd, and only on actual execution — never on
-		// a cache-hit replay.
-		fs, err := r.fsService.GetVolumeFileSystem(req.Volume)
-		if err != nil {
-			return nil, err
-		}
 		reply := &proto.WriteAndFlushReply{}
 		if len(req.Data) > 0 {
 			n, st := entry.File.Write(req.Data, req.Offset)
@@ -507,16 +563,14 @@ func (r *RpcFileServerImpl) WriteAndFlush(ctx context.Context, req *proto.WriteA
 		st := entry.File.Flush()
 		reply.Status = fserr.FromErrno(st)
 		// final_attr is advisory and currently unused by the client (FUSE FLUSH
-		// returns no attrs to the kernel). The stat uses a nil caller — fine while
-		// it only feeds the bus version. A future client that consumes final_attr
-		// for a caller-scoped view would need a Caller field on WriteAndFlushRequest.
-		if attr, gst := fs.GetAttr(ctx, entry.Path(), createCaller(nil)); gst == fuse.OK {
+		// returns no attrs to the kernel). A client that consumes it for a
+		// caller-scoped view would need a Caller field on WriteAndFlushRequest.
+		attr := fileAttr(entry.File)
+		if attr != nil {
 			reply.FinalAttr = toProtoAttr(attr, nil)
-			if st == fuse.OK {
-				r.emitMutatedAttr(ctx, req.Volume, entry.Path(), attr)
-			}
-		} else if st == fuse.OK {
-			r.emitMutatedAttr(ctx, req.Volume, entry.Path(), nil)
+		}
+		if st == fuse.OK {
+			r.emitMutatedAttr(ctx, req.Volume, entry.Path(), attr)
 		}
 		return reply, nil
 	})
@@ -542,7 +596,7 @@ func (r *RpcFileServerImpl) Allocate(ctx context.Context, request *proto.Allocat
 	s := entry.File.Allocate(request.Off, request.Size, request.Mode)
 	reply := &proto.AllocateReply{Status: fserr.FromErrno(s)}
 	if s == fuse.OK {
-		r.emitMutatedFd(ctx, request.Volume, path, request.Caller)
+		r.emitMutatedFd(ctx, request.Volume, path, entry.File)
 		reply.Grant = grantFor(ctx, r.arbiter, request.SessionId, request.Volume, request.Delegation)
 	}
 	return reply, nil
@@ -607,7 +661,7 @@ func (r *RpcFileServerImpl) CopyFileRange(ctx context.Context, request *proto.Co
 			if path == "" {
 				path = request.PathOut
 			}
-			r.emitMutatedFd(ctx, request.Volume, path, request.Caller)
+			r.emitMutatedFd(ctx, request.Volume, path, dstEntry.File)
 		}
 		return &proto.CopyFileRangeReply{BytesCopied: copied, Status: fserr.FromErrno(st)}, nil
 	})
@@ -673,7 +727,7 @@ func (r *RpcFileServerImpl) FSetAttr(ctx context.Context, request *proto.FSetAtt
 		return &proto.FSetAttrReply{Status: fserr.FromErrno(rs)}, nil
 	}
 	if mutated && path != "" { // even if a later field failed
-		r.emitMutatedFd(ctx, request.Volume, path, request.Caller)
+		r.emitMutatedFd(ctx, request.Volume, path, entry.File)
 	}
 	if st != fuse.OK {
 		return &proto.FSetAttrReply{Status: fserr.FromErrno(st)}, nil

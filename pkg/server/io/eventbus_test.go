@@ -38,7 +38,7 @@ func (s *EventBusSuite) TestEmitDeliversToSubscriber() {
 	events, _, cancel := bus.Subscribe("vol1", "")
 	defer cancel()
 
-	bus.Emit("vol1", "foo/bar", 42, io.KindMutated, "")
+	bus.Emit("vol1", io.Event{Path: "foo/bar", NewVersion: 42, Kind: io.KindMutated})
 
 	select {
 	case ev := <-events:
@@ -58,7 +58,7 @@ func (s *EventBusSuite) TestEmitOnlyDeliversToMatchingVolume() {
 	vol2Events, _, cancel2 := bus.Subscribe("vol2", "")
 	defer cancel2()
 
-	bus.Emit("vol1", "p", 1, io.KindMutated, "")
+	bus.Emit("vol1", io.Event{Path: "p", NewVersion: 1, Kind: io.KindMutated})
 
 	select {
 	case <-vol1Events:
@@ -80,7 +80,7 @@ func (s *EventBusSuite) TestMultiSubscriberFanOut() {
 	b, _, cancelB := bus.Subscribe("v", "")
 	defer cancelB()
 
-	bus.Emit("v", "p", 1, io.KindMutated, "")
+	bus.Emit("v", io.Event{Path: "p", NewVersion: 1, Kind: io.KindMutated})
 
 	for _, ch := range []<-chan io.Event{a, b} {
 		select {
@@ -98,9 +98,9 @@ func (s *EventBusSuite) TestFullChannelDropsSubscriber() {
 	defer cancel()
 
 	// Don't drain — overrun the 1-deep buffer so the slow subscriber is dropped.
-	bus.Emit("v", "p1", 1, io.KindMutated, "")
-	bus.Emit("v", "p2", 2, io.KindMutated, "")
-	bus.Emit("v", "p3", 3, io.KindMutated, "")
+	bus.Emit("v", io.Event{Path: "p1", NewVersion: 1, Kind: io.KindMutated})
+	bus.Emit("v", io.Event{Path: "p2", NewVersion: 2, Kind: io.KindMutated})
+	bus.Emit("v", io.Event{Path: "p3", NewVersion: 3, Kind: io.KindMutated})
 
 	// Termination is signalled via done (the event channel is never closed).
 	select {
@@ -127,9 +127,9 @@ func (s *EventBusSuite) TestDroppedSubscriberRemovedFromSlice() {
 	defer cancelSlow()
 
 	// Overrun the slow subscriber (buffer 1, three emits, no drain).
-	bus.Emit("v", "p1", 1, io.KindMutated, "")
-	bus.Emit("v", "p2", 2, io.KindMutated, "")
-	bus.Emit("v", "p3", 3, io.KindMutated, "")
+	bus.Emit("v", io.Event{Path: "p1", NewVersion: 1, Kind: io.KindMutated})
+	bus.Emit("v", io.Event{Path: "p2", NewVersion: 2, Kind: io.KindMutated})
+	bus.Emit("v", io.Event{Path: "p3", NewVersion: 3, Kind: io.KindMutated})
 
 	select {
 	case <-slowDone:
@@ -141,8 +141,8 @@ func (s *EventBusSuite) TestDroppedSubscriberRemovedFromSlice() {
 
 	// Two more emits: the dropped subscriber must be gone from the slice, so no
 	// further drops are recorded for it.
-	bus.Emit("v", "p4", 4, io.KindMutated, "")
-	bus.Emit("v", "p5", 5, io.KindMutated, "")
+	bus.Emit("v", io.Event{Path: "p4", NewVersion: 4, Kind: io.KindMutated})
+	bus.Emit("v", io.Event{Path: "p5", NewVersion: 5, Kind: io.KindMutated})
 	s.Equal(dropsAfterFirst, drops(),
 		"a dropped subscriber must be removed from the slice, not re-counted on later fanouts")
 }
@@ -258,7 +258,7 @@ func (s *EventBusSuite) TestEmitWhileCancelClose_NoPanic() {
 				case <-stop:
 					return
 				default:
-					bus.Emit("v", "p", 1, io.KindMutated, "")
+					bus.Emit("v", io.Event{Path: "p", NewVersion: 1, Kind: io.KindMutated})
 				}
 			}
 		}()
@@ -285,7 +285,7 @@ func (s *EventBusSuite) TestSelfEchoSkippedForOriginSession() {
 	defer cancelB()
 
 	// A's own mutation: must reach B, must NOT reach A.
-	bus.Emit("v", "p", 1, io.KindMutated, "session-A")
+	bus.Emit("v", io.Event{Path: "p", NewVersion: 1, Kind: io.KindMutated, OriginSession: "session-A"})
 
 	select {
 	case ev := <-bEvents:
@@ -301,7 +301,7 @@ func (s *EventBusSuite) TestSelfEchoSkippedForOriginSession() {
 	}
 
 	// Empty OriginSession (e.g. heartbeat) broadcasts to everyone, including A.
-	bus.Emit("v", "", 0, io.KindHeartbeat, "")
+	bus.Emit("v", io.Event{Kind: io.KindHeartbeat})
 	for _, ch := range []<-chan io.Event{aEvents, bEvents} {
 		select {
 		case ev := <-ch:

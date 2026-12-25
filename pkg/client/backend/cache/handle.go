@@ -43,7 +43,7 @@ type cachedHandle struct {
 
 // newCachedHandle wraps an inner handle.
 func newCachedHandle(inner backend.FileHandle, path string) *cachedHandle {
-	return &cachedHandle{inner: inner, path: backend.NewLivePath(path), seqLast: -1}
+	return &cachedHandle{inner: inner, path: backend.NewLivePath(path).Of(backend.HandleID(inner)), seqLast: -1}
 }
 
 // recordRead notes a read at chunkIndex and reports whether access has been

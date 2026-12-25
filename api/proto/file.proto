@@ -26,7 +26,8 @@ message OpenRequest {
   string session_id = 5;
   string request_id = 6;
   // Set to open a file again after the server lost it: the file that was open.
-  // Its owner gets it back even if they have made it read-only since.
+  // The server looks for it if it is not at path any more. Its owner gets it
+  // back even if they have made it read-only since.
   uint64 ino = 7;
   uint32 generation = 8;
 }
@@ -36,6 +37,7 @@ message OpenReply {
   FsError status = 2;
   uint64 ino = 3;        // the opened file, 0 if unknown: ino and generation tell it from a later file of the same name
   uint32 generation = 4; // see Attr.generation
+  string path = 5;       // the name the file was opened by: not the request's if it was found elsewhere
 }
 
 message CreateReply {

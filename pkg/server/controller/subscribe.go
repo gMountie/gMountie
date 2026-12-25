@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"path"
+	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/proto"
 	serverio "go.gmountie.dev/gmountie/pkg/server/io"
@@ -66,7 +67,8 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 			if err := r.fsService.PrincipalCanAccess(ctx, request.Volume); err != nil {
 				return err
 			}
-			if !accessibleToPrincipal(ctx, boundFS, ev, fctx) {
+			ev, ok := visibleToPrincipal(ctx, boundFS, ev, fctx)
+			if !ok {
 				continue
 			}
 			if err := stream.Send(toPBEvent(ev)); err != nil {
@@ -76,11 +78,8 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 	}
 }
 
-// accessibleToPrincipal reports whether the bound principal can see the
-// event's path(s). Heartbeats carry no path and always pass. Rename
-// requires access to BOTH sides — otherwise we'd leak that a rename
-// happened between two paths the subscriber can't see, or expose a
-// partially-visible rename whose semantics they couldn't reconstruct.
+// visibleToPrincipal returns what the bound principal may learn of ev, and
+// whether that is anything. Heartbeats carry no path and always pass.
 //
 // Every path is checked as "could the principal look up names in its parent
 // directory" (X_OK on the parent, which the kernel checks on every component
@@ -89,28 +88,47 @@ func (r *RpcServerImpl) Subscribe(request *proto.SubscribeRequest, stream proto.
 // of a rename (gone), and a dangling symlink (access() follows links) — those
 // events were dropped, so peers kept serving the removed entry, or a stale
 // negative one for a new symlink, until their TTL expired.
-func accessibleToPrincipal(ctx context.Context, boundFS vfs.FileSystem, ev serverio.Event, fctx *fuse.Caller) bool {
-	switch ev.Kind {
-	case serverio.KindHeartbeat:
-		return true
-	case serverio.KindDeleted:
-		return canLookupIn(ctx, boundFS, parentDir(ev.Path), fctx)
-	case serverio.KindRenamed:
-		if !canLookupIn(ctx, boundFS, parentDir(ev.Path), fctx) {
-			return false
-		}
-		if ev.NewPath != "" && !canLookupIn(ctx, boundFS, parentDir(ev.NewPath), fctx) {
-			return false
-		}
-		return true
-	default:
-		return canLookupIn(ctx, boundFS, parentDir(ev.Path), fctx)
+//
+// A directory that is gone by now can't be asked. Its name is left out then,
+// but not the news: a file that is written through a descriptor opened under
+// that name still has another one, where the client may have it cached. A
+// directory that the principal may not search hides the whole event.
+func visibleToPrincipal(ctx context.Context, boundFS vfs.FileSystem, ev serverio.Event, fctx *fuse.Caller) (serverio.Event, bool) {
+	if ev.Kind == serverio.KindHeartbeat {
+		return ev, true
 	}
-}
-
-// canLookupIn reports whether the principal may resolve names inside dir.
-func canLookupIn(ctx context.Context, boundFS vfs.FileSystem, dir string, fctx *fuse.Caller) bool {
-	return boundFS.Access(ctx, dir, unix.X_OK, fctx) == fuse.OK
+	look := func(p string) (named, hidden bool) {
+		switch boundFS.Access(ctx, parentDir(p), unix.X_OK, fctx) {
+		case fuse.OK:
+			return true, false
+		case syscall.ENOENT, syscall.ENOTDIR:
+			return false, false
+		default:
+			return false, true
+		}
+	}
+	named, hidden := look(ev.Path)
+	if hidden {
+		return ev, false
+	}
+	if ev.Kind == serverio.KindRenamed && ev.NewPath != "" {
+		newNamed, hidden := look(ev.NewPath)
+		switch {
+		case hidden:
+			return ev, false
+		case named && !newNamed:
+			ev.Kind, ev.NewPath = serverio.KindDeleted, ""
+		case !named && newNamed:
+			ev.Kind, ev.Path, ev.NewPath, named = serverio.KindMutated, ev.NewPath, "", true
+		}
+	}
+	if !named {
+		if ev.File.Ino == 0 {
+			return ev, false
+		}
+		ev.Kind, ev.Path, ev.NewPath = serverio.KindMutated, "", ""
+	}
+	return ev, true
 }
 
 // parentDir returns the volume-relative parent of p ("" for a top-level
@@ -128,6 +146,8 @@ func toPBEvent(ev serverio.Event) *proto.SubscribeEvent {
 		Path:       ev.Path,
 		NewPath:    ev.NewPath,
 		NewVersion: ev.NewVersion,
+		Ino:        ev.File.Ino,
+		Generation: ev.File.Generation,
 	}
 	switch ev.Kind {
 	case serverio.KindMutated:

@@ -103,6 +103,9 @@ func (l *layer) DeferredRename(oldPath, newPath string) {
 // DeferredUnlink forwards backend.DeferredNamespaceListener to the transport.
 func (l *layer) DeferredUnlink(path string) { backend.NotifyDeferredUnlink(l.inner, path) }
 
+// ObserveRemoteChange forwards backend.RemoteChangeObserver to the transport.
+func (l *layer) ObserveRemoteChange(c backend.RemoteChange) { backend.NotifyRemoteChange(l.inner, c) }
+
 // DrainWrites forwards backend.WriteDrainer to the transport.
 func (l *layer) DrainWrites(ctx context.Context, path string) {
 	backend.DrainWrites(ctx, l.inner, path)

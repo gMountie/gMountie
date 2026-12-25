@@ -188,6 +188,10 @@ message SubscribeEvent {
   string path = 2;
   string new_path = 3;       // RENAMED only
   uint64 new_version = 4;    // 0 for DELETED / HEARTBEAT
+  // The file the change was made to (see Attr), 0 if unknown. A client may know
+  // it by another name: a hard link, or a file it opened before a rename.
+  uint64 ino = 5;
+  uint32 generation = 6;
 }
 
 message UnlinkRequest {

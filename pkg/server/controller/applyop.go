@@ -141,13 +141,13 @@ func (r *RpcServerImpl) applyPathOp(
 		}
 
 	case opRmdir:
-		s := r.deleteEmit(ctx, volume, op.Path, func() syscall.Errno {
+		s := r.deleteEmit(ctx, fs, volume, op.Path, op.Caller, func() syscall.Errno {
 			return fs.Rmdir(ctx, op.Path, fctx)
 		})
 		return PathOpResult{Status: s}
 
 	case opUnlink:
-		s := r.deleteEmit(ctx, volume, op.Path, func() syscall.Errno {
+		s := r.deleteEmit(ctx, fs, volume, op.Path, op.Caller, func() syscall.Errno {
 			return fs.Unlink(ctx, op.Path, fctx)
 		})
 		return PathOpResult{Status: s}

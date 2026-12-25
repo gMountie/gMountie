@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	serverconfig "go.gmountie.dev/gmountie/pkg/server/config"
@@ -38,7 +37,6 @@ type held struct {
 	f      *os.File
 	n      *node  // the file itself, whatever its name is now
 	opened string // the name it was opened under
-	name   string // the name its client knows it by
 	dirty  bool   // written since the last fsync
 	synced []byte // the contents before the first write since then
 	// crashed: the server crashed while the file was open.
@@ -99,14 +97,8 @@ func (s *TortureSuite) newFaultRunner(policy string, crashes bool) (*faultRunner
 	return fr, unmountB
 }
 
-// strict reports whether a known gap is included: GMOUNTIE_TORTURE_STRICT is 1
-// for all, or a list of "moved" (another client took the name of an open file
-// away), "linked" (open files with several names) and "size" (new data cut at
-// an old size).
-func strict(gap string) bool {
-	v := os.Getenv("GMOUNTIE_TORTURE_STRICT")
-	return v == "1" || slices.Contains(strings.Split(v, ","), gap)
-}
+// strict includes the known gap: new data cut at an old size.
+var strict = os.Getenv("GMOUNTIE_TORTURE_STRICT") == "1"
 
 func (fr *faultRunner) note(format string, a ...any) {
 	fr.log = append(fr.log, fmt.Sprintf(format, a...))
@@ -216,42 +208,6 @@ func (fr *faultRunner) pathStep(i int) {
 	for mt := range fr.mounts {
 		fr.converge(mt, o.touched(), before)
 	}
-	fr.dropMoved(mt, o)
-}
-
-// dropMoved closes the files whose name was taken away by another client, or
-// that has or had several names. gMountie knows an open file by its name, so it
-// loses track of these; see "Known gaps" in docs/design/promises.md.
-// Strict mode keeps them open.
-func (fr *faultRunner) dropMoved(mt int, o op) {
-	for _, h := range append([]*held(nil), fr.handles...) {
-		if fr.m.m[h.name] == h.n && !h.n.linked {
-			continue
-		}
-		if h.mt == mt && !h.n.linked {
-			switch {
-			case o.kind == opRenameFile && h.name == o.p:
-				h.name = o.dst
-			case o.kind == opRenameDir && strings.HasPrefix(h.name, o.p+"/"):
-				h.name = o.dst + strings.TrimPrefix(h.name, o.p)
-			}
-			continue
-		}
-		gap := "moved"
-		if h.n.linked {
-			gap = "linked"
-		}
-		if strict(gap) {
-			continue
-		}
-		dirty := h.dirty
-		h.dirty = false
-		err := fr.closeHandle(h)
-		fr.note("    %s closed: known gap (dirty: %v, error: %v)", h, dirty, err)
-		if dirty && err != nil {
-			fr.adoptLostWrite(h, err)
-		}
-	}
 }
 
 // applyCrashed applies a successful operation. An append that ran into a crash
@@ -268,47 +224,6 @@ func (fr *faultRunner) applyCrashed(mt int, o op, crashing bool) {
 		fr.note("    appended twice")
 		n.data = twice
 	}
-}
-
-// adoptLostWrite: closing h reported that its last writes were not stored. That
-// is only allowed after a server crash (a known gap), and the file then holds
-// the bytes from before or from after them.
-func (fr *faultRunner) adoptLostWrite(h *held, cause error) {
-	if !h.crashed {
-		fr.fail("close of %s failed without a server crash: %v", h, cause)
-	}
-	names := fr.m.sorted(func(_ string, n *node) bool { return n == h.n })
-	if len(names) == 0 {
-		return // nobody can look anymore, except through another open file
-	}
-	fr.endFault(true)
-	var why string
-	for end := time.Now().Add(faultConverge); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		got := observe(fr.mounts[0].root, names[:1])
-		if why = diff(got, observe(fr.mounts[1].root, names[:1]), 5); why != "" {
-			continue
-		}
-		if why = diff(got, observe(fr.e.src, names[:1]), 5); why != "" {
-			continue
-		}
-		n := got.m[names[0]]
-		if n == nil {
-			why = "the file is gone"
-			continue
-		}
-		for i, b := range n.data {
-			old := i < len(h.synced) && b == h.synced[i]
-			if !old && (i >= len(h.n.data) || b != h.n.data[i]) {
-				fr.fail("%s after a lost write: byte %d is neither the old nor the new one", names[0], i)
-			}
-		}
-		if len(n.data) < min(len(h.synced), len(h.n.data)) {
-			fr.fail("%s after a lost write: %d bytes, had %d", names[0], len(n.data), len(h.synced))
-		}
-		h.n.data = n.data
-		return
-	}
-	fr.fail("%s after a lost write: no agreement: %s", names[0], why)
 }
 
 // adopt finds out what an operation that failed in a crash did: nothing, all,
@@ -369,7 +284,7 @@ func (fr *faultRunner) converge(mt int, paths []string, before *model) {
 		if d == "" {
 			return
 		}
-		if before != nil && strict("size") { // known gap: new data cut at an old size
+		if before != nil && strict { // known gap: new data cut at an old size
 			for _, p := range paths {
 				g, w, b := got.m[p], want.m[p], before.m[p]
 				if g == nil || g.dir || g.link != "" || bytes.HasPrefix(g.data, []byte("unreadable: ")) || w == nil || w.dir || w.link != "" {
@@ -390,7 +305,7 @@ func (fr *faultRunner) converge(mt int, paths []string, before *model) {
 // handleStep opens, uses or closes a file that stays open.
 func (fr *faultRunner) handleStep(i int) {
 	files := fr.m.sorted(func(_ string, n *node) bool {
-		return !n.dir && n.link == "" && (!n.linked || strict("linked"))
+		return !n.dir && n.link == ""
 	})
 	if len(fr.handles) == 0 || len(fr.handles) < faultMaxHandle && fr.r.IntN(4) == 0 {
 		if len(files) == 0 {
@@ -399,7 +314,7 @@ func (fr *faultRunner) handleStep(i int) {
 		p, mt := files[fr.r.IntN(len(files))], fr.r.IntN(len(fr.mounts))
 		fr.syncNode(fr.m.m[p], nil)
 		fr.nextID++
-		h := &held{id: fr.nextID, mt: mt, n: fr.m.m[p], opened: p, name: p}
+		h := &held{id: fr.nextID, mt: mt, n: fr.m.m[p], opened: p}
 		fr.note("#%d %s: open %s", i, fr.mounts[mt].name, h)
 		crashing := fr.crashing
 		f, err := os.OpenFile(filepath.Join(fr.mounts[mt].root, filepath.FromSlash(p)), os.O_RDWR, 0)
@@ -559,17 +474,16 @@ func (fr *faultRunner) lost(h *held, err error) bool {
 	return true
 }
 
-// closeHandle closes h and reports the error close gave.
-func (fr *faultRunner) closeHandle(h *held) error {
-	fr.handles = slices.DeleteFunc(fr.handles, func(o *held) bool { return o == h })
-	return h.f.Close()
-}
-
 // closeSynced closes h, whose writes are all on the server already.
 func (fr *faultRunner) closeSynced(h *held) {
 	if slices.Contains(fr.handles, h) { // else it was lost
 		fr.lost(h, fr.closeHandle(h))
 	}
+}
+
+func (fr *faultRunner) closeHandle(h *held) error {
+	fr.handles = slices.DeleteFunc(fr.handles, func(o *held) bool { return o == h })
+	return h.f.Close()
 }
 
 func (n *node) resize(size int64) {

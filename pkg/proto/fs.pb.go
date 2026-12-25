@@ -1247,11 +1247,15 @@ func (x *SubscribeRequest) GetCaller() *Caller {
 }
 
 type SubscribeEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          SubscribeEvent_Kind    `protobuf:"varint,1,opt,name=kind,enum=gmountie.SubscribeEvent_Kind" json:"kind,omitempty"`
-	Path          string                 `protobuf:"bytes,2,opt,name=path" json:"path,omitempty"`
-	NewPath       string                 `protobuf:"bytes,3,opt,name=new_path,json=newPath" json:"new_path,omitempty"`           // RENAMED only
-	NewVersion    uint64                 `protobuf:"varint,4,opt,name=new_version,json=newVersion" json:"new_version,omitempty"` // 0 for DELETED / HEARTBEAT
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Kind       SubscribeEvent_Kind    `protobuf:"varint,1,opt,name=kind,enum=gmountie.SubscribeEvent_Kind" json:"kind,omitempty"`
+	Path       string                 `protobuf:"bytes,2,opt,name=path" json:"path,omitempty"`
+	NewPath    string                 `protobuf:"bytes,3,opt,name=new_path,json=newPath" json:"new_path,omitempty"`           // RENAMED only
+	NewVersion uint64                 `protobuf:"varint,4,opt,name=new_version,json=newVersion" json:"new_version,omitempty"` // 0 for DELETED / HEARTBEAT
+	// The file the change was made to (see Attr), 0 if unknown. A client may know
+	// it by another name: a hard link, or a file it opened before a rename.
+	Ino           uint64 `protobuf:"varint,5,opt,name=ino" json:"ino,omitempty"`
+	Generation    uint32 `protobuf:"varint,6,opt,name=generation" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1310,6 +1314,20 @@ func (x *SubscribeEvent) GetNewPath() string {
 func (x *SubscribeEvent) GetNewVersion() uint64 {
 	if x != nil {
 		return x.NewVersion
+	}
+	return 0
+}
+
+func (x *SubscribeEvent) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
+}
+
+func (x *SubscribeEvent) GetGeneration() uint32 {
+	if x != nil {
+		return x.Generation
 	}
 	return 0
 }
@@ -4207,13 +4225,17 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\x05attrs\x18\x02 \x01(\v2\x0e.gmountie.AttrR\x05attrs\"T\n" +
 	"\x10SubscribeRequest\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
-	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\"\xe7\x01\n" +
+	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\"\x99\x02\n" +
 	"\x0eSubscribeEvent\x121\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1d.gmountie.SubscribeEvent.KindR\x04kind\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x19\n" +
 	"\bnew_path\x18\x03 \x01(\tR\anewPath\x12\x1f\n" +
 	"\vnew_version\x18\x04 \x01(\x04R\n" +
-	"newVersion\"R\n" +
+	"newVersion\x12\x10\n" +
+	"\x03ino\x18\x05 \x01(\x04R\x03ino\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x06 \x01(\rR\n" +
+	"generation\"R\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\v\n" +
 	"\aMUTATED\x10\x01\x12\v\n" +

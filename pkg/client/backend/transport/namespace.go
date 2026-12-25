@@ -23,6 +23,16 @@ func (b *BackendClient) Stat(ctx context.Context, path string) (*backend.Attr, p
 	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK {
 		return nil, st
 	}
+	a, st := b.stat(ctx, path)
+	if stale, dst := b.drainLinked(ctx, a); dst != proto.FsError_FS_OK {
+		return nil, dst
+	} else if stale {
+		return b.stat(ctx, path)
+	}
+	return a, st
+}
+
+func (b *BackendClient) stat(ctx context.Context, path string) (*backend.Attr, proto.FsError) {
 	res, err := retryOp(b.client, ctx, "GetAttr", classRepeatable, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.GetAttrReply, error) {
 			return b.client.Fs().GetAttr(ctx, &proto.GetAttrRequest{
@@ -69,7 +79,14 @@ func (b *BackendClient) GetAttrIfChanged(ctx context.Context, path string, known
 	if reply.GetNotModified() {
 		return nil, true, proto.FsError_FS_OK
 	}
-	return attrFromProto(reply.GetAttrs()), false, proto.FsError_FS_OK
+	a := attrFromProto(reply.GetAttrs())
+	if stale, st := b.drainLinked(ctx, a); st != proto.FsError_FS_OK {
+		return nil, false, st
+	} else if stale {
+		a, st = b.stat(ctx, path)
+		return a, false, st
+	}
+	return a, false, proto.FsError_FS_OK
 }
 
 // Lookup resolves a child by name under parent. The server exposes no
@@ -530,6 +547,16 @@ func (b *BackendClient) DeferredRename(oldPath, newPath string) {
 // path detach, like Unlink's.
 func (b *BackendClient) DeferredUnlink(path string) { b.open.Unlink(path) }
 
+// ObserveRemoteChange implements backend.RemoteChangeObserver.
+func (b *BackendClient) ObserveRemoteChange(c backend.RemoteChange) {
+	if c.Kind == backend.RemoteMutated {
+		b.resetReadaheadAt(c.Path, c.File)
+	}
+	if b.open.Remote(c) > 0 {
+		b.rekeyWriters()
+	}
+}
+
 // DrainWrites implements backend.WriteDrainer.
 func (b *BackendClient) DrainWrites(ctx context.Context, path string) {
 	_ = b.drainPathWriters(ctx, path) // the op that follows drains, and fails, itself
@@ -561,7 +588,7 @@ func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.Set
 	// ftruncate/futimens/chmod must not be overtaken by buffered writes that
 	// were acked earlier (a later flush would resurrect truncated bytes or
 	// bump mtime past the requested value).
-	if st := b.drainPathWriters(ctx, path); st != proto.FsError_FS_OK {
+	if st, _ := b.drainWriters(ctx, b.writersTo(path, in.File, nil)); st != proto.FsError_FS_OK {
 		return nil, st
 	}
 	res, st := mutateAs(b, ctx, "SetAttr", classRepeatable,
@@ -591,7 +618,7 @@ func (b *BackendClient) SetAttr(ctx context.Context, path string, in backend.Set
 		return nil, st
 	}
 	if in.Valid&backend.FATTR_SIZE != 0 {
-		b.resetReadaheadAt(path)
+		b.resetReadaheadAt(path, backend.FileID{Ino: res.GetAttributes().GetIno(), Gen: res.GetAttributes().GetGeneration()})
 	}
 	b.applyGrant(res.GetGrant())
 	return attrFromProto(res.GetAttributes()), proto.FsError_FS_OK
