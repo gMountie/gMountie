@@ -848,6 +848,26 @@ func (s *BackendClientTestSuite) TestOpenReturnsHandle() {
 	s.Assert().Equal("/test", fh.Path())
 }
 
+// TestOpenAttrsUnlessWritesAreBuffered: the server does not know the size yet
+// while this client still holds writes to the file.
+func (s *BackendClientTestSuite) TestOpenAttrsUnlessWritesAreBuffered() {
+	s.fileClient.EXPECT().Open(mock.Anything, mock.Anything, mock.Anything).Return(&proto.OpenReply{
+		Status: proto.FsError_FS_OK, Fd: 1, Ino: 7, Attributes: &proto.Attr{Ino: 7, Size: 3},
+	}, nil)
+	fh, st := s.backend.Open(context.Background(), "/f", 0)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Require().NotNil(backend.OpenedAttr(fh))
+	s.Equal(uint64(3), backend.OpenedAttr(fh).Size)
+
+	w := s.backend.newFileHandle(s.client, "testVolume", "/other-name", 3, backend.FileID{Ino: 7}, 0, nil, 30*time.Second,
+		"test-session", "epoch-1", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
+	_, st = s.backend.Write(context.Background(), w, 0, []byte("longer"))
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	fh, st = s.backend.Open(context.Background(), "/f", 0)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Nil(backend.OpenedAttr(fh))
+}
+
 func (s *BackendClientTestSuite) TestOpen_Error() {
 	s.fileClient.EXPECT().Open(mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, context.DeadlineExceeded)

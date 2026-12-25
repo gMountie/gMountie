@@ -114,6 +114,12 @@ records none. Inode number and generation together are the `backend.FileID`:
   `fstat` asks the open handle and not the path. Otherwise the new content would
   be cut at the old file's size.
   Other kernels do not retry, so there the check is off.
+- *Size at open:* the kernel cuts every read at the size it was last told, and a
+  read's reply cannot change that. So `OpenReply` carries the file's attributes.
+  The cache stores them, and if the kernel was told another size or mtime, the
+  adapter makes it ask again before the open returns. A file that stays open is
+  brought up to date by the pushed event. The attributes are left out while this
+  client still buffers writes to the file.
 - *Changing attributes:* the kernel does not say whether a chmod came with a
   descriptor. While the inode is open here, `SetAttr` names the file it is meant
   for (`ino`, `generation`), the server refuses with `ESTALE` if the path leads to

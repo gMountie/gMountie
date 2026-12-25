@@ -33,6 +33,9 @@ func (s *RpcFileServerTestSuite) TestReopenFindsTheFile() {
 	s.Require().NoError(os.WriteFile(at("d/f"), []byte("mine"), 0o644))
 	first := open("first", 0, 0)
 	s.Require().Equal(proto.FsError_FS_OK, first.Status)
+	s.Require().NotNil(first.Attributes)
+	s.Equal(uint64(4), first.Attributes.Size)
+	s.Equal(first.Ino, first.Attributes.Ino)
 	ino, gen := first.Ino, uint64(first.Generation)
 	if gen == 0 {
 		s.T().Skip("this file system has no birth times")

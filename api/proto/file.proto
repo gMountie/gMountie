@@ -38,6 +38,7 @@ message OpenReply {
   uint64 ino = 3;        // the opened file, 0 if unknown: ino and generation tell it from a later file of the same name
   uint32 generation = 4; // see Attr.generation
   string path = 5;       // the name the file was opened by: not the request's if it was found elsewhere
+  Attr attributes = 6;   // the opened file's, read after it was opened; unset if unknown
 }
 
 message CreateReply {

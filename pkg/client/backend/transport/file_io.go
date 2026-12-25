@@ -43,11 +43,15 @@ func (b *BackendClient) Open(ctx context.Context, path string, flags uint32) (ba
 	if res.Status != proto.FsError_FS_OK {
 		return nil, res.Status
 	}
-	return b.newFileHandle(
+	fh := b.newFileHandle(
 		b.client, b.volume, path, res.Fd, openedID(res), flags, caller,
 		b.client.IOTimeout(), b.client.SessionID(), b.client.BootEpoch(),
 		b.perFileConfig(),
-	), proto.FsError_FS_OK
+	)
+	if !b.hasPendingWrites(path, openedID(res)) { // else the server does not know the size yet
+		resolveHandle(fh).opened = attrFromProto(res.Attributes)
+	}
+	return fh, proto.FsError_FS_OK
 }
 
 // Create creates a new file. When CreateReply carries an Attributes field the

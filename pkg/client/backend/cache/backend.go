@@ -865,7 +865,22 @@ func (b *cachedBackend) ListXAttr(ctx context.Context, p string) ([]string, prot
 
 // --- Open / Create / file-handle ops ---
 
+// noteOpened caches the attributes an open of p returned, so that whoever opens
+// a file sees it as it is now, even if the news of a change is still on its way.
+// epoch and tok were captured before the open.
+func (b *cachedBackend) noteOpened(p string, a *backend.Attr, epoch uint64, tok genToken) {
+	if a == nil {
+		return
+	}
+	if old, _, pos, trusted := b.attr.lookup(p); pos && trusted == epoch && old.ID() == a.ID() && old.Version == a.Version {
+		return // nothing new, and no write to the disk tier per open
+	}
+	b.attr.putPositiveIf(p, a, epoch, tok)
+}
+
 func (b *cachedBackend) Open(ctx context.Context, p string, flags uint32) (backend.FileHandle, proto.FsError) {
+	epoch := b.validity.currentEpoch()
+	tok := b.attr.token(p)
 	h, st := b.Inner.Open(ctx, p, flags)
 	if st != proto.FsError_FS_OK {
 		return nil, st
@@ -875,6 +890,7 @@ func (b *cachedBackend) Open(ctx context.Context, p string, flags uint32) (backe
 			b.InvalidatePath(p) // the file was replaced; what is cached is the old one's
 		}
 	}
+	b.noteOpened(p, backend.OpenedAttr(h), epoch, tok)
 	return b.track(newCachedHandle(h, p)), proto.FsError_FS_OK
 }
 

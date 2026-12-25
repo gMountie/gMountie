@@ -11,10 +11,6 @@ on:
         description: 'How often each scenario runs, each time with a new seed'
         type: string
         default: '20'
-      strict:
-        description: 'Include the known gap (fails until it is closed)'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -34,7 +30,6 @@ jobs:
         env:
           ROUNDS: ${{ inputs.rounds || '20' }}
           GMOUNTIE_TORTURE_OPS: '400'
-          GMOUNTIE_TORTURE_STRICT: ${{ inputs.strict && '1' || '' }}
         run: |
           go test -count="$ROUNDS" -timeout 85m -run 'TestTortureSuite/TestFaults' ./test/e2e/torture/ > torture.log 2>&1 && exit 0
           grep -a -A40 'seed=[0-9]*: ' torture.log || tail -n 100 torture.log
