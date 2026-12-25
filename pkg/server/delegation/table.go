@@ -36,6 +36,8 @@ type entry struct {
 	// reclaim_wait (from dormantSince) for the WAL identity to come back and
 	// reclaim it, else fences its gen and takes over.
 	dormantSince time.Time
+	// claims counts how often the holder has shown up (see rebind).
+	claims uint64
 }
 
 func (e entry) dormant() bool { return !e.dormantSince.IsZero() }
@@ -171,7 +173,11 @@ func (t *delegationTable) rebind(principal, volume, epoch, owner string) int {
 	n := 0
 	for i := range t.entries {
 		e := &t.entries[i]
-		if e.volume == volume && e.principal == principal && e.epoch == epoch && (e.owner != owner || e.dormant()) {
+		if e.volume != volume || e.principal != principal || e.epoch != epoch {
+			continue
+		}
+		e.claims++
+		if e.owner != owner || e.dormant() {
 			e.owner = owner
 			e.dormantSince = time.Time{}
 			n++

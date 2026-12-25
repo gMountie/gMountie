@@ -101,6 +101,7 @@ func (r *RpcServerImpl) Recall(stream proto.RpcFs_RecallServer) error {
 				if err := send(&proto.RecallMsg{
 					HelloReply: true,
 					HeldGens:   r.arbiter.HeldGens(p, ack.GetVolume(), ack.GetWalEpoch()),
+					DeadGens:   r.arbiter.LostGens(p, ack.GetVolume(), ack.GetWalEpoch()),
 				}); err != nil {
 					return err
 				}

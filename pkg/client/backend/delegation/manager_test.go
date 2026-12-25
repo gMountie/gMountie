@@ -93,7 +93,7 @@ func (s *ManagerSuite) TestConfirmDropsGrantsFencedWhileAway() {
 	m.Apply(&proto.DelegationGrant{GrantedRoot: "kept", Gen: 4})
 	m.Apply(&proto.DelegationGrant{GrantedRoot: "fenced", Gen: 3})
 
-	m.Confirm(m.HeldGens(), []uint64{4})
+	m.Confirm(m.HeldGens(), []uint64{4}, nil)
 	s.True(m.IsDelegated("kept/x"))
 	s.False(m.IsDelegated("fenced/x"), "a fenced grant must not be trusted")
 	s.Equal([]string{"fenced"}, inv.subtrees)
@@ -116,9 +116,46 @@ func (s *ManagerSuite) TestConfirmKeepsGrantsIssuedAfterTheHello() {
 	asked := m.HeldGens() // the hello goes out
 	m.Apply(&proto.DelegationGrant{GrantedRoot: "new", Gen: 7})
 
-	m.Confirm(asked, nil) // the server held nothing when it answered
+	m.Confirm(asked, nil, nil) // the server held nothing when it answered
 	s.True(m.IsDelegated("new/file"), "a grant newer than the hello survives")
 	s.False(m.IsDelegated("old/x"), "a grant the hello asked about and the server lacks is fenced")
+}
+
+// TestLateGrantIsIgnored: a reply can bring a grant after it has ended: it was
+// held up on the way, or sent again after a reconnect. Trusting it, the client
+// deferred writes that the server then refused.
+func (s *ManagerSuite) TestLateGrantIsIgnored() {
+	late := func(gen uint64) *proto.DelegationGrant {
+		return &proto.DelegationGrant{GrantedRoot: WireVolumeRoot, Gen: gen}
+	}
+	m := NewManager(&fakeInv{})
+	defer m.Close()
+	s.Require().NoError(m.OnRecall(context.Background(), WireVolumeRoot, 7)) // not heard of yet
+	m.Apply(late(7))
+	s.False(m.IsDelegated("x"), "recalled before the reply arrived")
+
+	m.Confirm(nil, nil, []uint64{8})
+	m.Apply(late(8))
+	s.False(m.IsDelegated("x"), "lost while away")
+
+	asked := m.HeldGens()
+	m.Apply(late(9)) // between the hello and its answer
+	m.Confirm(asked, nil, []uint64{8, 9})
+	s.False(m.IsDelegated("x"), "lost while away, and the reply came first")
+
+	m.Apply(late(10))
+	s.True(m.IsDelegated("x"), "a later grant counts")
+}
+
+// TestFailedRecallKeepsTheGrant: it did not end, so its gen is not dead.
+func (s *ManagerSuite) TestFailedRecallKeepsTheGrant() {
+	m := NewManager(&fakeInv{})
+	defer m.Close()
+	m.Apply(&proto.DelegationGrant{GrantedRoot: "proj", Gen: 7})
+	m.SetRecallFlusher(recallFlusherFunc(func(context.Context, string) error { return errors.New("no space") }))
+	s.Require().Error(m.OnRecall(context.Background(), "proj", 7))
+	m.Apply(&proto.DelegationGrant{GrantedRoot: "proj", Gen: 7}) // the server's answer to a new request
+	s.True(m.IsDelegated("proj/x"))
 }
 
 func (s *ManagerSuite) TestApplyThenIsDelegated() {

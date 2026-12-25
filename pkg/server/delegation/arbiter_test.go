@@ -21,7 +21,7 @@ type fakeRecaller struct {
 	block      chan struct{}   // if non-nil, Recall blocks on this channel after recording the call
 }
 
-func (f *fakeRecaller) Recall(owner, root string) error {
+func (f *fakeRecaller) Recall(owner, root string, _ ...uint64) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, owner+":"+root)
 	fail := f.failOn[owner]
@@ -55,7 +55,7 @@ func (e errInfo) Error() string { return string(e) }
 // recallerFunc is a Recaller adapter for inline callback functions.
 type recallerFunc func(owner, root string) error
 
-func (f recallerFunc) Recall(owner, root string) error {
+func (f recallerFunc) Recall(owner, root string, _ ...uint64) error {
 	return f(owner, root)
 }
 
@@ -232,6 +232,52 @@ func (s *ArbiterSuite) TestNoStreamRecallFencesAndHandsOff() {
 	_, _, owned := a.table.ownerOf("vol", "proj/file")
 	s.False(owned, "root must be free after handoff")
 }
+
+// TestNoGrantDuringItsRecall: the holder asks again while its grant is being
+// recalled. Giving it that grant, or a wider one, would outlive the recall.
+func (s *ArbiterSuite) TestNoGrantDuringItsRecall() {
+	var a *Arbiter
+	var during []string
+	var named []uint64
+	a = s.newArbiterWithStore(gensRecaller(func(_, _ string, gens []uint64) error {
+		named = gens
+		for _, root := range []string{"proj", "proj/sub", WireVolumeRoot} {
+			during = append(during, a.Request("sessA", root, "alice", "vol", "ep-A").GetGrantedRoot())
+		}
+		s.NotEmpty(a.Request("sessA", "other", "alice", "vol", "ep-A").GetGrantedRoot())
+		return nil
+	}), newFakeStore())
+	g := a.Request("sessA", "proj", "alice", "vol", "ep-A")
+	s.Require().NoError(a.OnMutation("sessB", "vol", "proj/file"))
+	s.Equal([]string{"", "", ""}, during)
+	s.Equal([]uint64{g.Gen}, named, "the recall names the grant that ends")
+	s.Equal([]uint64{g.Gen}, a.LostGens("alice", "vol", "ep-A"))
+}
+
+// TestHolderBackDuringTheRecallIsRecalled: the holder's stream was gone when the
+// recall was sent, but it is back before that counts. It was told that it still
+// has the grant, so it must be recalled, not given up on.
+func (s *ArbiterSuite) TestHolderBackDuringTheRecallIsRecalled() {
+	var a *Arbiter
+	calls := 0
+	a = s.newArbiterWithStore(gensRecaller(func(string, string, []uint64) error {
+		if calls++; calls == 1 {
+			a.Reclaim("sessA", "alice", "vol", "ep-A")
+			return ErrNoStream
+		}
+		return nil
+	}), newFakeStore())
+	a.Request("sessA", "proj", "alice", "vol", "ep-A")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	s.Require().NoError(a.OnMutationCtx(ctx, "sessB", "vol", "proj/file"))
+	s.Equal(2, calls)
+}
+
+// gensRecaller is a Recaller that sees which grants end.
+type gensRecaller func(owner, root string, gens []uint64) error
+
+func (f gensRecaller) Recall(owner, root string, gens ...uint64) error { return f(owner, root, gens) }
 
 // TestUnreachableHolderThatFlushesAndLeavesIsNotFenced: the holder's recall
 // stream closed because it is unmounting; it finishes its final flush and

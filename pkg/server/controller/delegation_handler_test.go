@@ -34,7 +34,7 @@ type fakeRecallRecorder struct {
 	err   error    // returned by Recall when non-nil; simulates a failed/timed-out recall
 }
 
-func (f *fakeRecallRecorder) Recall(owner, root string) error {
+func (f *fakeRecallRecorder) Recall(owner, root string, _ ...uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, owner+":"+root)

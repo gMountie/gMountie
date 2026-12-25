@@ -72,6 +72,9 @@ message RecallMsg {
   uint64          recall_id   = 2;
   bool            hello_reply = 3;
   repeated uint64 held_gens   = 4;
+  // The grants that end with this recall; in a hello reply, those that this
+  // client lost before. A reply that brings one of them is late: ignore it.
+  repeated uint64 dead_gens   = 5;
 }
 
 // RecallAck is the client's confirmation that the recall is complete (cache
