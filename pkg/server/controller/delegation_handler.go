@@ -17,7 +17,8 @@ import (
 // volume: a delegation on another volume never contends. Returns FS_OK when
 // arb is nil (delegation disabled) or when the path is free (or owned by
 // contender). Returns FS_EAGAIN when a recall fails/times out — the contender
-// must back off (use a fresh request_id on retry, where the op has one).
+// must back off. Nothing was done then, so withIdempotency does not save the
+// refusal: the same request_id is tried again.
 func arbitrateContention(ctx context.Context, arb *delegation.Arbiter, sessionID, volume, path string) proto.FsError {
 	if arb == nil {
 		return proto.FsError_FS_OK

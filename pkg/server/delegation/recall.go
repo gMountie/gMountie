@@ -28,6 +28,7 @@ type Recaller interface {
 }
 
 type pending struct {
+	slot *streamSlot // the stream it was sent on
 	// owner is the session the RecallMsg was pushed to — the ONLY session
 	// whose ack may complete this recall. recall_ids are guessable
 	// (sequential), so without this check any session with a Recall stream
@@ -75,6 +76,14 @@ func (r *RecallRegistry) Register(sessionID string, send func(*proto.RecallMsg) 
 		r.mu.Lock()
 		if r.streams[sessionID] == slot {
 			delete(r.streams, sessionID)
+		}
+		// Nobody will answer on this stream any more.
+		for id, p := range r.inflight {
+			if p.slot == slot {
+				delete(r.inflight, id)
+				p.err = fmt.Errorf("%w %s: it ended during the recall", ErrNoStream, sessionID)
+				close(p.ackCh)
+			}
 		}
 		r.mu.Unlock()
 	}
@@ -125,6 +134,7 @@ func (r *RecallRegistry) Recall(ownerSession, root string, gens ...uint64) error
 		r.mu.Unlock()
 		return fmt.Errorf("%w %s", ErrNoStream, ownerSession)
 	}
+	p.slot = slot
 	r.inflight[id] = p
 	r.mu.Unlock()
 
@@ -142,7 +152,7 @@ func (r *RecallRegistry) Recall(ownerSession, root string, gens ...uint64) error
 			r.mu.Lock()
 			delete(r.inflight, id)
 			r.mu.Unlock()
-			return errors.Wrap(err, "recall: send")
+			return fmt.Errorf("%w %s: %w", ErrNoStream, ownerSession, err)
 		}
 	case <-deadline.C:
 		r.mu.Lock()

@@ -91,6 +91,9 @@ const errCoalescedRecallFailed errCoalescedStr = "delegation: coalesced recall f
 // onto one recall instead of stampeding the holder.
 type regionState struct {
 	done chan struct{} // closed when the in-flight recall finishes
+	// again: the holder could not be asked, so whoever waited has to start over
+	// too. Set before done closes.
+	again bool
 }
 
 // regionKey identifies a delegated root being recalled within its volume —
@@ -638,6 +641,9 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 				// dormant: wait for its reclaim (or fence) like the leader.
 				return a.OnMutationCtx(ctx, contender, volume, path)
 			}
+			if rs.again {
+				return a.OnMutationCtx(ctx, contender, volume, path)
+			}
 			return errCoalescedRecallFailed
 		}
 		return nil
@@ -664,7 +670,8 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 	// exactly as a delivered recall does on success — so the unreachable holder's
 	// un-flushed WAL can never clobber the contender if it resurrects and
 	// replays. Skipping the undeliverable RPC is the only difference from a
-	// normal handoff. Any OTHER recall error (timeout, send failure) stays
+	// normal handoff. The same goes for a stream that ends before the holder
+	// answered. Any OTHER recall error (timeout, holder aborted) stays
 	// fail-closed: no release, no revoke, the contender backs off (EAGAIN).
 	//
 	// This is the corruption-safe replacement for releasing the entry on
@@ -688,6 +695,7 @@ func (a *Arbiter) OnMutationCtx(ctx context.Context, contender, volume, path str
 			a.mDormant()
 		}
 		delete(a.regions, rk)
+		rs.again = true
 		close(rs.done)
 		a.mu.Unlock()
 		log.Log.Info("delegation: holder unreachable on contention; waiting reclaim_wait for it before fencing",

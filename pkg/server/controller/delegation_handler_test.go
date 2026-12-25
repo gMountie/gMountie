@@ -385,6 +385,26 @@ func (s *DelegationHandlerSuite) TestCopyFileRangeSourceRecallsForeignDelegation
 		"a foreign delegation covering the SOURCE must be recalled before the copy reads it")
 }
 
+// TestRefusalIsNotSaved: the server could not reach the holder while the
+// contender waited, for example because the contender's own line was cut. It
+// asks again with the same request_id, and the write must then happen.
+func (s *DelegationHandlerSuite) TestRefusalIsNotSaved() {
+	fd := s.registerRawFileFor(s.sidB, "proj/f.txt", []byte("old"))
+	s.grantTo(s.sidA, "proj")
+	write := func() proto.FsError {
+		reply, err := s.fileServer.Write(s.ctxFor(s.sidB), &proto.WriteRequest{RequestId: "req-1",
+			Volume: s.vol, Fd: fd, Data: []byte("new"), SessionId: s.sidB})
+		s.Require().NoError(err)
+		return reply.GetStatus()
+	}
+	s.recaller.err = context.Canceled
+	s.Equal(proto.FsError_FS_EAGAIN, write())
+	s.recaller.err = nil
+	s.Equal(proto.FsError_FS_OK, write())
+	s.Equal(proto.FsError_FS_OK, write())
+	s.Len(s.recaller.Calls(), 2, "the reply of the write itself is saved")
+}
+
 // TestCopyFileRangeSourceRecallFailureReturnsEAGAIN: when the recall of the
 // source-covering delegation fails, the copy must fail closed with FS_EAGAIN
 // in-reply — no bytes may be copied from the potentially-stale source.

@@ -397,7 +397,7 @@ func (r *RpcFileServerImpl) Write(ctx context.Context, request *proto.WriteReque
 		}
 		defer entry.ReleaseRef()
 		// A foreign delegation on this path requires a recall; if it fails the
-		// contender gets FS_EAGAIN and must retry with a fresh request_id.
+		// contender gets FS_EAGAIN (not saved, see withIdempotency).
 		if st := arbitrateContention(ctx, r.arbiter, request.SessionId, request.Volume, entry.Path()); st != proto.FsError_FS_OK {
 			return &proto.WriteReply{Status: st}, nil
 		}

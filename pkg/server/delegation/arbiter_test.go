@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,6 +273,33 @@ func (s *ArbiterSuite) TestHolderBackDuringTheRecallIsRecalled() {
 	defer cancel()
 	s.Require().NoError(a.OnMutationCtx(ctx, "sessB", "vol", "proj/file"))
 	s.Equal(2, calls)
+}
+
+// TestHolderBackDuringTheRecallAlsoForWaiters: the same for a request that
+// waited for that recall. It must not be refused.
+func (s *ArbiterSuite) TestHolderBackDuringTheRecallAlsoForWaiters() {
+	var a *Arbiter
+	var calls atomic.Int32
+	asked, answer := make(chan struct{}), make(chan struct{})
+	a = s.newArbiterWithStore(gensRecaller(func(string, string, []uint64) error {
+		if calls.Add(1) == 1 {
+			close(asked)
+			<-answer
+			a.Reclaim("sessA", "alice", "vol", "ep-A")
+			return ErrNoStream
+		}
+		time.Sleep(100 * time.Millisecond) // the waiter looks while this one runs
+		return nil
+	}), newFakeStore())
+	a.Request("sessA", "proj", "alice", "vol", "ep-A")
+	errs := make(chan error, 2)
+	go func() { errs <- a.OnMutation("sessB", "vol", "proj/file") }()
+	<-asked
+	go func() { errs <- a.OnMutation("sessC", "vol", "proj/other") }()
+	time.Sleep(50 * time.Millisecond) // let it join the recall
+	close(answer)
+	s.NoError(<-errs)
+	s.NoError(<-errs)
 }
 
 // gensRecaller is a Recaller that sees which grants end.
