@@ -135,7 +135,7 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 	if err != nil {
 		return nil, err
 	}
-	fs, _, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
+	fs, id, err := r.fsService.BindIdentity(ctx, request.Volume, CallerFromProto(request.Caller))
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +167,7 @@ func (r *RpcFileServerImpl) Open(ctx context.Context, request *proto.OpenRequest
 			var attr fuse.Attr
 			if file.GetAttr(&attr) == fuse.OK {
 				reply.Ino, reply.Generation = attr.Ino, attr.Flags
+				reply.Attributes = toProtoAttr(&attr, &id)
 			}
 		}
 		return reply, nil

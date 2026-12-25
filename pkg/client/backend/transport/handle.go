@@ -51,6 +51,8 @@ type grpcFileHandle struct {
 	reopenCaller *proto.Caller
 	// locked: a lock was granted through this handle.
 	locked atomic.Bool
+	// opened are the attributes the open's reply carried (nil = unknown).
+	opened *backend.Attr
 	// gone: the server lost the fd and could not find the file again.
 	gone atomic.Bool
 	// reopenMu serializes reclaimIfStale so concurrent fd-ops on this handle
@@ -74,6 +76,9 @@ type grpcFileHandle struct {
 
 // Ino implements backend.InodeHandle.
 func (h *grpcFileHandle) FileID() backend.FileID { return h.state.Load().id }
+
+// OpenedAttr implements backend.OpenedAttrHandle.
+func (h *grpcFileHandle) OpenedAttr() *backend.Attr { return h.opened }
 
 // Path returns the path this handle was opened against.
 func (h *grpcFileHandle) Path() string { return h.path.Get() }

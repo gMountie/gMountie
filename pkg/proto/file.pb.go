@@ -199,6 +199,7 @@ type OpenReply struct {
 	Ino           uint64                 `protobuf:"varint,3,opt,name=ino" json:"ino,omitempty"`               // the opened file, 0 if unknown: ino and generation tell it from a later file of the same name
 	Generation    uint32                 `protobuf:"varint,4,opt,name=generation" json:"generation,omitempty"` // see Attr.generation
 	Path          string                 `protobuf:"bytes,5,opt,name=path" json:"path,omitempty"`              // the name the file was opened by: not the request's if it was found elsewhere
+	Attributes    *Attr                  `protobuf:"bytes,6,opt,name=attributes" json:"attributes,omitempty"`  // the opened file's, read after it was opened; unset if unknown
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -266,6 +267,13 @@ func (x *OpenReply) GetPath() string {
 		return x.Path
 	}
 	return ""
+}
+
+func (x *OpenReply) GetAttributes() *Attr {
+	if x != nil {
+		return x.Attributes
+	}
+	return nil
 }
 
 type CreateReply struct {
@@ -2285,7 +2293,7 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\x03ino\x18\a \x01(\x04R\x03ino\x12\x1e\n" +
 	"\n" +
 	"generation\x18\b \x01(\rR\n" +
-	"generation\"\x8c\x01\n" +
+	"generation\"\xbc\x01\n" +
 	"\tOpenReply\x12\x0e\n" +
 	"\x02fd\x18\x01 \x01(\x04R\x02fd\x12)\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12\x10\n" +
@@ -2293,7 +2301,10 @@ const file_api_proto_file_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x04 \x01(\rR\n" +
 	"generation\x12\x12\n" +
-	"\x04path\x18\x05 \x01(\tR\x04path\"\xa9\x01\n" +
+	"\x04path\x18\x05 \x01(\tR\x04path\x12.\n" +
+	"\n" +
+	"attributes\x18\x06 \x01(\v2\x0e.gmountie.AttrR\n" +
+	"attributes\"\xa9\x01\n" +
 	"\vCreateReply\x12\x0e\n" +
 	"\x02fd\x18\x01 \x01(\x04R\x02fd\x12)\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x11.gmountie.FsErrorR\x06status\x12.\n" +
@@ -2554,78 +2565,79 @@ var file_api_proto_file_proto_depIdxs = []int32{
 	32, // 0: gmountie.FileLock.typ:type_name -> gmountie.LockType
 	33, // 1: gmountie.OpenRequest.caller:type_name -> gmountie.Caller
 	34, // 2: gmountie.OpenReply.status:type_name -> gmountie.FsError
-	34, // 3: gmountie.CreateReply.status:type_name -> gmountie.FsError
-	35, // 4: gmountie.CreateReply.attributes:type_name -> gmountie.Attr
-	36, // 5: gmountie.CreateReply.grant:type_name -> gmountie.DelegationGrant
-	34, // 6: gmountie.ReadFrame.status:type_name -> gmountie.FsError
-	37, // 7: gmountie.WriteRequest.delegation:type_name -> gmountie.DelegationRequest
-	34, // 8: gmountie.WriteReply.status:type_name -> gmountie.FsError
-	36, // 9: gmountie.WriteReply.grant:type_name -> gmountie.DelegationGrant
-	34, // 10: gmountie.FsyncReply.status:type_name -> gmountie.FsError
-	34, // 11: gmountie.FlushReply.status:type_name -> gmountie.FsError
-	34, // 12: gmountie.WriteAndFlushReply.status:type_name -> gmountie.FsError
-	35, // 13: gmountie.WriteAndFlushReply.final_attr:type_name -> gmountie.Attr
-	0,  // 14: gmountie.GetLkRequest.lk:type_name -> gmountie.FileLock
-	34, // 15: gmountie.GetLkReply.status:type_name -> gmountie.FsError
-	0,  // 16: gmountie.GetLkReply.lk:type_name -> gmountie.FileLock
-	0,  // 17: gmountie.SetLkRequest.lk:type_name -> gmountie.FileLock
-	34, // 18: gmountie.SetLkReply.status:type_name -> gmountie.FsError
-	0,  // 19: gmountie.SetLkwRequest.lk:type_name -> gmountie.FileLock
-	34, // 20: gmountie.SetLkwReply.status:type_name -> gmountie.FsError
-	33, // 21: gmountie.AllocateRequest.caller:type_name -> gmountie.Caller
-	37, // 22: gmountie.AllocateRequest.delegation:type_name -> gmountie.DelegationRequest
-	34, // 23: gmountie.AllocateReply.status:type_name -> gmountie.FsError
-	36, // 24: gmountie.AllocateReply.grant:type_name -> gmountie.DelegationGrant
-	33, // 25: gmountie.FGetAttrRequest.caller:type_name -> gmountie.Caller
-	35, // 26: gmountie.FGetAttrReply.attributes:type_name -> gmountie.Attr
-	34, // 27: gmountie.FGetAttrReply.status:type_name -> gmountie.FsError
-	33, // 28: gmountie.FSetAttrRequest.caller:type_name -> gmountie.Caller
-	38, // 29: gmountie.FSetAttrRequest.atime:type_name -> gmountie.FileTime
-	38, // 30: gmountie.FSetAttrRequest.mtime:type_name -> gmountie.FileTime
-	35, // 31: gmountie.FSetAttrReply.attributes:type_name -> gmountie.Attr
-	34, // 32: gmountie.FSetAttrReply.status:type_name -> gmountie.FsError
-	33, // 33: gmountie.CopyFileRangeRequest.caller:type_name -> gmountie.Caller
-	34, // 34: gmountie.CopyFileRangeReply.status:type_name -> gmountie.FsError
-	33, // 35: gmountie.LseekRequest.caller:type_name -> gmountie.Caller
-	39, // 36: gmountie.LseekRequest.whence:type_name -> gmountie.SeekWhence
-	34, // 37: gmountie.LseekReply.status:type_name -> gmountie.FsError
-	1,  // 38: gmountie.RpcFile.Open:input_type -> gmountie.OpenRequest
-	40, // 39: gmountie.RpcFile.Create:input_type -> gmountie.CreateRequest
-	4,  // 40: gmountie.RpcFile.Read:input_type -> gmountie.ReadRequest
-	6,  // 41: gmountie.RpcFile.Write:input_type -> gmountie.WriteRequest
-	10, // 42: gmountie.RpcFile.Release:input_type -> gmountie.ReleaseRequest
-	8,  // 43: gmountie.RpcFile.Fsync:input_type -> gmountie.FsyncRequest
-	12, // 44: gmountie.RpcFile.Flush:input_type -> gmountie.FlushRequest
-	14, // 45: gmountie.RpcFile.WriteAndFlush:input_type -> gmountie.WriteAndFlushRequest
-	16, // 46: gmountie.RpcFile.GetLk:input_type -> gmountie.GetLkRequest
-	18, // 47: gmountie.RpcFile.SetLk:input_type -> gmountie.SetLkRequest
-	20, // 48: gmountie.RpcFile.SetLkw:input_type -> gmountie.SetLkwRequest
-	22, // 49: gmountie.RpcFile.Allocate:input_type -> gmountie.AllocateRequest
-	28, // 50: gmountie.RpcFile.CopyFileRange:input_type -> gmountie.CopyFileRangeRequest
-	30, // 51: gmountie.RpcFile.Lseek:input_type -> gmountie.LseekRequest
-	24, // 52: gmountie.RpcFile.FGetAttr:input_type -> gmountie.FGetAttrRequest
-	26, // 53: gmountie.RpcFile.FSetAttr:input_type -> gmountie.FSetAttrRequest
-	2,  // 54: gmountie.RpcFile.Open:output_type -> gmountie.OpenReply
-	3,  // 55: gmountie.RpcFile.Create:output_type -> gmountie.CreateReply
-	5,  // 56: gmountie.RpcFile.Read:output_type -> gmountie.ReadFrame
-	7,  // 57: gmountie.RpcFile.Write:output_type -> gmountie.WriteReply
-	11, // 58: gmountie.RpcFile.Release:output_type -> gmountie.ReleaseReply
-	9,  // 59: gmountie.RpcFile.Fsync:output_type -> gmountie.FsyncReply
-	13, // 60: gmountie.RpcFile.Flush:output_type -> gmountie.FlushReply
-	15, // 61: gmountie.RpcFile.WriteAndFlush:output_type -> gmountie.WriteAndFlushReply
-	17, // 62: gmountie.RpcFile.GetLk:output_type -> gmountie.GetLkReply
-	19, // 63: gmountie.RpcFile.SetLk:output_type -> gmountie.SetLkReply
-	21, // 64: gmountie.RpcFile.SetLkw:output_type -> gmountie.SetLkwReply
-	23, // 65: gmountie.RpcFile.Allocate:output_type -> gmountie.AllocateReply
-	29, // 66: gmountie.RpcFile.CopyFileRange:output_type -> gmountie.CopyFileRangeReply
-	31, // 67: gmountie.RpcFile.Lseek:output_type -> gmountie.LseekReply
-	25, // 68: gmountie.RpcFile.FGetAttr:output_type -> gmountie.FGetAttrReply
-	27, // 69: gmountie.RpcFile.FSetAttr:output_type -> gmountie.FSetAttrReply
-	54, // [54:70] is the sub-list for method output_type
-	38, // [38:54] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	35, // 3: gmountie.OpenReply.attributes:type_name -> gmountie.Attr
+	34, // 4: gmountie.CreateReply.status:type_name -> gmountie.FsError
+	35, // 5: gmountie.CreateReply.attributes:type_name -> gmountie.Attr
+	36, // 6: gmountie.CreateReply.grant:type_name -> gmountie.DelegationGrant
+	34, // 7: gmountie.ReadFrame.status:type_name -> gmountie.FsError
+	37, // 8: gmountie.WriteRequest.delegation:type_name -> gmountie.DelegationRequest
+	34, // 9: gmountie.WriteReply.status:type_name -> gmountie.FsError
+	36, // 10: gmountie.WriteReply.grant:type_name -> gmountie.DelegationGrant
+	34, // 11: gmountie.FsyncReply.status:type_name -> gmountie.FsError
+	34, // 12: gmountie.FlushReply.status:type_name -> gmountie.FsError
+	34, // 13: gmountie.WriteAndFlushReply.status:type_name -> gmountie.FsError
+	35, // 14: gmountie.WriteAndFlushReply.final_attr:type_name -> gmountie.Attr
+	0,  // 15: gmountie.GetLkRequest.lk:type_name -> gmountie.FileLock
+	34, // 16: gmountie.GetLkReply.status:type_name -> gmountie.FsError
+	0,  // 17: gmountie.GetLkReply.lk:type_name -> gmountie.FileLock
+	0,  // 18: gmountie.SetLkRequest.lk:type_name -> gmountie.FileLock
+	34, // 19: gmountie.SetLkReply.status:type_name -> gmountie.FsError
+	0,  // 20: gmountie.SetLkwRequest.lk:type_name -> gmountie.FileLock
+	34, // 21: gmountie.SetLkwReply.status:type_name -> gmountie.FsError
+	33, // 22: gmountie.AllocateRequest.caller:type_name -> gmountie.Caller
+	37, // 23: gmountie.AllocateRequest.delegation:type_name -> gmountie.DelegationRequest
+	34, // 24: gmountie.AllocateReply.status:type_name -> gmountie.FsError
+	36, // 25: gmountie.AllocateReply.grant:type_name -> gmountie.DelegationGrant
+	33, // 26: gmountie.FGetAttrRequest.caller:type_name -> gmountie.Caller
+	35, // 27: gmountie.FGetAttrReply.attributes:type_name -> gmountie.Attr
+	34, // 28: gmountie.FGetAttrReply.status:type_name -> gmountie.FsError
+	33, // 29: gmountie.FSetAttrRequest.caller:type_name -> gmountie.Caller
+	38, // 30: gmountie.FSetAttrRequest.atime:type_name -> gmountie.FileTime
+	38, // 31: gmountie.FSetAttrRequest.mtime:type_name -> gmountie.FileTime
+	35, // 32: gmountie.FSetAttrReply.attributes:type_name -> gmountie.Attr
+	34, // 33: gmountie.FSetAttrReply.status:type_name -> gmountie.FsError
+	33, // 34: gmountie.CopyFileRangeRequest.caller:type_name -> gmountie.Caller
+	34, // 35: gmountie.CopyFileRangeReply.status:type_name -> gmountie.FsError
+	33, // 36: gmountie.LseekRequest.caller:type_name -> gmountie.Caller
+	39, // 37: gmountie.LseekRequest.whence:type_name -> gmountie.SeekWhence
+	34, // 38: gmountie.LseekReply.status:type_name -> gmountie.FsError
+	1,  // 39: gmountie.RpcFile.Open:input_type -> gmountie.OpenRequest
+	40, // 40: gmountie.RpcFile.Create:input_type -> gmountie.CreateRequest
+	4,  // 41: gmountie.RpcFile.Read:input_type -> gmountie.ReadRequest
+	6,  // 42: gmountie.RpcFile.Write:input_type -> gmountie.WriteRequest
+	10, // 43: gmountie.RpcFile.Release:input_type -> gmountie.ReleaseRequest
+	8,  // 44: gmountie.RpcFile.Fsync:input_type -> gmountie.FsyncRequest
+	12, // 45: gmountie.RpcFile.Flush:input_type -> gmountie.FlushRequest
+	14, // 46: gmountie.RpcFile.WriteAndFlush:input_type -> gmountie.WriteAndFlushRequest
+	16, // 47: gmountie.RpcFile.GetLk:input_type -> gmountie.GetLkRequest
+	18, // 48: gmountie.RpcFile.SetLk:input_type -> gmountie.SetLkRequest
+	20, // 49: gmountie.RpcFile.SetLkw:input_type -> gmountie.SetLkwRequest
+	22, // 50: gmountie.RpcFile.Allocate:input_type -> gmountie.AllocateRequest
+	28, // 51: gmountie.RpcFile.CopyFileRange:input_type -> gmountie.CopyFileRangeRequest
+	30, // 52: gmountie.RpcFile.Lseek:input_type -> gmountie.LseekRequest
+	24, // 53: gmountie.RpcFile.FGetAttr:input_type -> gmountie.FGetAttrRequest
+	26, // 54: gmountie.RpcFile.FSetAttr:input_type -> gmountie.FSetAttrRequest
+	2,  // 55: gmountie.RpcFile.Open:output_type -> gmountie.OpenReply
+	3,  // 56: gmountie.RpcFile.Create:output_type -> gmountie.CreateReply
+	5,  // 57: gmountie.RpcFile.Read:output_type -> gmountie.ReadFrame
+	7,  // 58: gmountie.RpcFile.Write:output_type -> gmountie.WriteReply
+	11, // 59: gmountie.RpcFile.Release:output_type -> gmountie.ReleaseReply
+	9,  // 60: gmountie.RpcFile.Fsync:output_type -> gmountie.FsyncReply
+	13, // 61: gmountie.RpcFile.Flush:output_type -> gmountie.FlushReply
+	15, // 62: gmountie.RpcFile.WriteAndFlush:output_type -> gmountie.WriteAndFlushReply
+	17, // 63: gmountie.RpcFile.GetLk:output_type -> gmountie.GetLkReply
+	19, // 64: gmountie.RpcFile.SetLk:output_type -> gmountie.SetLkReply
+	21, // 65: gmountie.RpcFile.SetLkw:output_type -> gmountie.SetLkwReply
+	23, // 66: gmountie.RpcFile.Allocate:output_type -> gmountie.AllocateReply
+	29, // 67: gmountie.RpcFile.CopyFileRange:output_type -> gmountie.CopyFileRangeReply
+	31, // 68: gmountie.RpcFile.Lseek:output_type -> gmountie.LseekReply
+	25, // 69: gmountie.RpcFile.FGetAttr:output_type -> gmountie.FGetAttrReply
+	27, // 70: gmountie.RpcFile.FSetAttr:output_type -> gmountie.FSetAttrReply
+	55, // [55:71] is the sub-list for method output_type
+	39, // [39:55] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_file_proto_init() }

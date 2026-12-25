@@ -690,6 +690,57 @@ func (s *CachedBackendTestSuite) TestReplacedFileBypassesCache() {
 	s.Equal(uint64(3), a.Size)
 }
 
+// openedHandle also knows the attributes the open's reply carried.
+type openedHandle struct {
+	inodeHandle
+	attr *backend.Attr
+}
+
+func (h openedHandle) Unwrap() backend.FileHandle { return h }
+func (h openedHandle) OpenedAttr() *backend.Attr  { return h.attr }
+
+// TestOpenRefreshesAttrs: an open tells the file's size as it is now. A cached
+// older one would cut the new contents.
+func (s *CachedBackendTestSuite) TestOpenRefreshesAttrs() {
+	ctx := context.Background()
+	open := func(a *backend.Attr, meanwhile func()) {
+		s.inner.EXPECT().Open(mock.Anything, "/f", mock.Anything).
+			RunAndReturn(func(context.Context, string, uint32) (backend.FileHandle, proto.FsError) {
+				meanwhile()
+				return openedHandle{inodeHandle{ino: 1}, a}, proto.FsError_FS_OK
+			}).Once()
+		_, st := s.b.Open(ctx, "/f", 0)
+		s.Require().Equal(proto.FsError_FS_OK, st)
+	}
+	s.b.attr.putPositive("/f", &backend.Attr{Ino: 1, Nlink: 1, Size: 3, Version: 1})
+	open(&backend.Attr{Ino: 1, Nlink: 1, Size: 10, Version: 2}, func() {})
+	a, _, _ := s.b.attr.get("/f")
+	s.Require().NotNil(a)
+	s.Equal(uint64(10), a.Size)
+
+	open(nil, func() {}) // the transport does not know
+	a, _, _ = s.b.attr.get("/f")
+	s.Require().NotNil(a)
+	s.Equal(uint64(10), a.Size)
+
+	// The news of a later change overtook the reply.
+	open(&backend.Attr{Ino: 1, Nlink: 1, Size: 20, Version: 3}, func() { s.b.InvalidatePath("/f") })
+	_, hit, _ := s.b.attr.get("/f")
+	s.False(hit)
+}
+
+// TestOpenOfAReplacedFileDropsTheOldOne: the old file's contents must go too,
+// although the open brings the new file's attributes.
+func (s *CachedBackendTestSuite) TestOpenOfAReplacedFileDropsTheOldOne() {
+	s.b.attr.putPositive("/f", &backend.Attr{Ino: 1, Nlink: 1, Size: 3, Version: 1})
+	s.b.data.put("/f", 0, []byte("old"))
+	h := openedHandle{inodeHandle{ino: 2}, &backend.Attr{Ino: 2, Nlink: 1, Size: 3, Version: 1}}
+	s.inner.EXPECT().Open(mock.Anything, "/f", mock.Anything).Return(h, proto.FsError_FS_OK).Once()
+	_, st := s.b.Open(context.Background(), "/f", 0)
+	s.Require().Equal(proto.FsError_FS_OK, st)
+	s.Nil(s.b.data.get("/f", 0))
+}
+
 // TestFailedWriteDropsCache: part of the data may have reached the server.
 func (s *CachedBackendTestSuite) TestFailedWriteDropsCache() {
 	h, _ := s.openCachedHandle("/f")

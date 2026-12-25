@@ -741,6 +741,14 @@ func (b *BackendClient) writersTo(path string, id backend.FileID, except *walHan
 	return handles
 }
 
+// hasPendingWrites reports whether writes to path or to the file id are still
+// buffered here.
+func (b *BackendClient) hasPendingWrites(path string, id backend.FileID) bool {
+	return slices.ContainsFunc(b.writersTo(path, id, nil), func(wh *walHandle) bool {
+		return wh.coalescer.HasPending()
+	})
+}
+
 // drainOtherWriters is drainFileWriters for the other handles of self's file.
 func (b *BackendClient) drainOtherWriters(ctx context.Context, self *walHandle) proto.FsError {
 	st, _ := b.drainWriters(ctx, b.writersTo(self.leaf.path.Get(), self.leaf.FileID(), self))

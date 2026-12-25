@@ -62,6 +62,8 @@ type gMountieNode struct {
 	// it (fchmod/futimes arrive without a handle) run through one of these.
 	openMu    sync.Mutex
 	openFiles map[*gMountieFile]struct{}
+	// told is what the kernel last heard about this file's contents.
+	told toldAttr
 	// opened are the inodes of this mount with open handles (shared by all).
 	opened *openNodes
 
@@ -231,6 +233,7 @@ func (n *gMountieNode) newChild(ctx context.Context, a *backend.Attr) *fs.Inode 
 		backend:        n.backend,
 		directIOAlways: n.directIOAlways,
 		opened:         n.opened,
+		told:           toldOf(a),
 	}, fs.StableAttr{
 		Mode: a.Mode,
 		Ino:  a.Ino,
@@ -291,6 +294,37 @@ var (
 	_ fs.FileLseeker   = (*gMountieFile)(nil)
 )
 
+// toldAttr is the part of a file's attributes that shows a change of its
+// contents. The kernel cuts every read at the size it was told.
+type toldAttr struct {
+	size, mtime uint64
+	mtimensec   uint32
+	known       bool
+}
+
+func toldOf(a *backend.Attr) toldAttr {
+	return toldAttr{size: a.Size, mtime: a.Mtime, mtimensec: a.Mtimensec, known: true}
+}
+
+// tell fills in the kernel's answer about this inode and remembers it.
+func (n *gMountieNode) tell(dst *fuse.Attr, a *backend.Attr) {
+	setAttrFromBackend(dst, a)
+	n.openMu.Lock()
+	n.told = toldOf(a)
+	n.openMu.Unlock()
+}
+
+// outdated reports whether the kernel was told something else than a, the
+// attributes an open just returned (nil = unknown).
+func (n *gMountieNode) outdated(a *backend.Attr) bool {
+	if a == nil {
+		return false
+	}
+	n.openMu.Lock()
+	defer n.openMu.Unlock()
+	return n.told != toldOf(a)
+}
+
 // setAttrFromBackend populates a fuse.Attr from a backend Attr. It is a plain
 // field copy — the backend (with the identity layer composed outermost) has
 // already rewritten Uid/Gid to local display ids, so no rewrite happens here.
@@ -334,8 +368,14 @@ func (n *gMountieNode) Lookup(ctx context.Context, name string, out *fuse.EntryO
 		return nil, fserr.ToErrno(st)
 	}
 	setAttrFromBackend(&out.Attr, a)
-	if old := n.GetChild(name); old != nil && keepSyntheticChild(old.StableAttr(), a) {
-		return old, 0
+	if old := n.GetChild(name); old != nil {
+		keep := keepSyntheticChild(old.StableAttr(), a)
+		if on, ok := old.Operations().(*gMountieNode); ok && (keep || on.fileID() == a.ID()) {
+			on.tell(&out.Attr, a) // go-fuse keeps this inode, not the new one
+		}
+		if keep {
+			return old, 0
+		}
 	}
 	return n.newChild(ctx, a), 0
 }
@@ -427,12 +467,12 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 		if st != proto.FsError_FS_OK {
 			return fserr.ToErrno(st)
 		}
-		setAttrFromBackend(&out.Attr, a)
+		n.tell(&out.Attr, a)
 		return 0
 	}
 	if f := n.otherHandle(); f != nil {
 		if a, st := n.backend.FGetAttr(ctx, f.fh); st == proto.FsError_FS_OK {
-			setAttrFromBackend(&out.Attr, a)
+			n.tell(&out.Attr, a)
 			return 0
 		}
 	}
@@ -454,12 +494,13 @@ func (n *gMountieNode) Getattr(ctx context.Context, fh fs.FileHandle, out *fuse.
 	// Another file has the name by now, and this one is still open.
 	if want := n.fileID(); a.ID() != want && want.Ino < backend.SyntheticInoBase {
 		if f := n.orphanHandle(fh); f != nil {
-			if own, st := n.backend.FGetAttr(ctx, f.fh); st == proto.FsError_FS_OK {
-				a = own
+			// If that fails, the other file's size must not take its place.
+			if a, st = n.backend.FGetAttr(ctx, f.fh); st != proto.FsError_FS_OK {
+				return fserr.ToErrno(st)
 			}
 		}
 	}
-	setAttrFromBackend(&out.Attr, a)
+	n.tell(&out.Attr, a)
 	return 0
 }
 
@@ -529,7 +570,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 			req.File = want
 			a, st := n.backend.SetAttr(ctx, p, req)
 			if st == proto.FsError_FS_OK && a != nil {
-				setAttrFromBackend(&out.Attr, a)
+				n.tell(&out.Attr, a)
 				return 0
 			}
 			live = !nameFails(st) && st != proto.FsError_FS_ESTALE
@@ -559,7 +600,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 				return fserr.ToErrno(st)
 			}
 		}
-		setAttrFromBackend(&out.Attr, a)
+		n.tell(&out.Attr, a)
 		return 0
 	}
 	if f, ok := fh.(*gMountieFile); ok && req.Valid&backend.FATTR_SIZE != 0 {
@@ -570,7 +611,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 		if st != proto.FsError_FS_OK {
 			return fserr.ToErrno(st)
 		}
-		setAttrFromBackend(&out.Attr, a)
+		n.tell(&out.Attr, a)
 		return 0
 	}
 	if want := n.fileID(); req.Valid&backend.FATTR_SIZE != 0 && want.Ino < backend.SyntheticInoBase && n.orphanHandle(nil) != nil {
@@ -591,7 +632,7 @@ func (n *gMountieNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.S
 			return errno(st)
 		}
 	}
-	setAttrFromBackend(&out.Attr, a)
+	n.tell(&out.Attr, a)
 	return 0
 }
 
@@ -637,8 +678,9 @@ func (n *gMountieNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, u
 	}
 	f := &gMountieFile{backend: n.backend, fh: h, other: other}
 	n.trackOpen(f)
-	if other {
-		// The kernel still has the size of the file it looked up. Attributes
+	if other || n.outdated(backend.OpenedAttr(h)) {
+		// The kernel still has the size of the file it looked up, or of this one
+		// before another client changed it, and would cut reads there. Attributes
 		// only (off < 0): that takes no lock the open could be holding.
 		_ = n.NotifyContent(-1, 0)
 	}

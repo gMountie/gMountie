@@ -814,6 +814,19 @@ func (s *NodeAdapterTestSuite) TestOpenOfReplacedFile() {
 	s.Equal(syscall.ESTALE, errno, "the next open asks for a lookup again")
 }
 
+// TestGetattrOfALostFile: the name leads to something else by now, and the
+// server lost the file that is open here. The other one's attributes would make
+// the program read old contents, cut at a size of something else.
+func (s *NodeAdapterTestSuite) TestGetattrOfALostFile() {
+	child := s.childNode("f", 10)
+	s.openChild(child, 10)
+	s.backend.EXPECT().Stat(mock.Anything, "f").Return(
+		&backend.Attr{Ino: 11, Size: 60, Mode: fuse.S_IFDIR | 0o755}, proto.FsError_FS_OK).Once()
+	s.backend.EXPECT().FGetAttr(mock.Anything, mock.Anything).Return(nil, proto.FsError_FS_ESTALE).Once()
+	var out fuse.AttrOut
+	s.Equal(syscall.ESTALE, child.(fs.NodeGetattrer).Getattr(context.Background(), nil, &out))
+}
+
 // TestOpenOfReusedInodeNumber: the new file may have got the number of the one
 // it replaced; only the generation tells them apart.
 func (s *NodeAdapterTestSuite) TestOpenOfReusedInodeNumber() {

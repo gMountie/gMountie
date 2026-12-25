@@ -155,6 +155,28 @@ func HandleID(fh FileHandle) FileID {
 	return FileID{}
 }
 
+// OpenedAttrHandle is implemented by leaf handles that know the attributes their file had when it
+// was opened.
+type OpenedAttrHandle interface {
+	OpenedAttr() *Attr
+}
+
+// OpenedAttr returns the attributes the server read when it opened fh, or nil if unknown. They are
+// only news right after Open. Ownership is the server's (not rewritten by the identity layer).
+func OpenedAttr(fh FileHandle) *Attr {
+	for fh != nil {
+		if h, ok := fh.(OpenedAttrHandle); ok {
+			return h.OpenedAttr()
+		}
+		next := fh.Unwrap()
+		if next == fh {
+			break
+		}
+		fh = next
+	}
+	return nil
+}
+
 // FileHandle is an opaque per-open-file handle returned by Open/Create and
 // passed to Read/Write/Flush/Fsync/Release. Implementations may hold
 // session+fd, a readahead state, a write coalescer, and a per-handle ctx.

@@ -29,7 +29,7 @@ With the write cache (`wal.enabled`, experimental), W2 and W3 mean "in the clien
 | # | Promise |
 |---|---|
 | C1 | What one client has closed or synced, and every create, rename and delete, shows on the other clients right after the server pushed the news. While a client is cut off, it shows after the reconnect. |
-| C2 | Until then, another client sees the old state of a file or the new one, never a mix. |
+| C2 | Until then, a program on another client that opens a file sees its old state or the new one, never the new contents cut off at the old size. A file that was already open there, or that changes while it is being read, can show a mix until the news arrives. |
 | C3 | Whoever gets a lock sees everything that the previous holder wrote. |
 | C4 | Without locks, the last write wins. |
 | C5 | Changes made on the server itself, past gMountie, show within 30 seconds. |
@@ -54,14 +54,13 @@ With the write cache (`wal.enabled`, experimental), W2 and W3 mean "in the clien
 
 `test/e2e/torture/faults_test.go` runs random operations from two clients, each on a line of its own, and compares every result with a model. Files stay open across operations. At random moments it cuts a line or crashes the server, also in the middle of an operation. It covers W1, W5, C1, C2, O1, O2, F1, F3 and F4, with and without the write cache, on every pull request and for longer every night.
 
-Other tests cover W2 and W3 (`TestLogSurvivesALongOutage`), C3 (`TestLockedCounterLosesNoUpdate`) and F2 (`TestWriteFailsCleanlyOnReap`, `ReclaimStaleSuite`). W4, C4 and C5 have no random test.
+`TestOpenShowsTheWholeFile` checks C2 with news that arrives late. Other tests cover W2 and W3 (`TestLogSurvivesALongOutage`), C3 (`TestLockedCounterLosesNoUpdate`) and F2 (`TestWriteFailsCleanlyOnReap`, `ReclaimStaleSuite`). W4, C4 and C5 have no random test.
 
 A failed run prints its seed. `GMOUNTIE_TORTURE_SEED=<seed>` repeats the same operations, but not the exact timing of the faults, so it can take several tries.
 
 ## Known gaps
 
-gMountie does not keep all of this yet. The random test skips the first one; `GMOUNTIE_TORTURE_STRICT=1` turns it on:
+gMountie does not keep all of this yet:
 
-- **C2: new data at an old size** (`size`). While another client changes a file, a reader can see the new contents cut off at the old length. Size and contents come from separate requests, so this happens without the client cache too, and then more often.
 - **F3 on some volumes:** after a server crash, a file that another client renamed meanwhile has to be searched for. It is not found if the volume has so many files that reading all its directories takes the server more than 5 seconds, or if its file system records no birth times (ext4, XFS, Btrfs and ZFS do). The program then gets `ESTALE`.
 - **F1 with the write cache:** rarely, a client that was cut off for a moment does not notice that the server gave its right to cache writes to another client. It then shows old names for a while, and its unsent changes are set aside instead of applied (`gmountie wal status` lists them).

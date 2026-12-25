@@ -38,7 +38,6 @@ type held struct {
 	n      *node  // the file itself, whatever its name is now
 	opened string // the name it was opened under
 	dirty  bool   // written since the last fsync
-	synced []byte // the contents before the first write since then
 	// crashed: the server crashed while the file was open.
 	crashed bool
 }
@@ -96,9 +95,6 @@ func (s *TortureSuite) newFaultRunner(policy string, crashes bool) (*faultRunner
 	})
 	return fr, unmountB
 }
-
-// strict includes the known gap: new data cut at an old size.
-var strict = os.Getenv("GMOUNTIE_TORTURE_STRICT") == "1"
 
 func (fr *faultRunner) note(format string, a ...any) {
 	fr.log = append(fr.log, fmt.Sprintf(format, a...))
@@ -273,8 +269,7 @@ func (fr *faultRunner) adopt(o op, before *model) {
 }
 
 // converge waits until a mount shows the model's state of paths. Until then it
-// may show the old state of a file, but never anything else (a known gap, so
-// only checked in strict mode).
+// may show the old state of a file, but never anything else.
 func (fr *faultRunner) converge(mt int, paths []string, before *model) {
 	want := fr.m.subset(paths)
 	deadline := time.Now().Add(faultConverge)
@@ -284,7 +279,7 @@ func (fr *faultRunner) converge(mt int, paths []string, before *model) {
 		if d == "" {
 			return
 		}
-		if before != nil && strict { // known gap: new data cut at an old size
+		if before != nil {
 			for _, p := range paths {
 				g, w, b := got.m[p], want.m[p], before.m[p]
 				if g == nil || g.dir || g.link != "" || bytes.HasPrefix(g.data, []byte("unreadable: ")) || w == nil || w.dir || w.link != "" {
@@ -334,7 +329,7 @@ func (fr *faultRunner) handleStep(i int) {
 		fr.closeSynced(h)
 	case 1:
 		fr.note("#%d %s: read %s", i, who, h)
-		fr.checkHandle(h)
+		fr.syncNode(h.n, h)
 	case 2:
 		size := int64(fr.r.IntN(len(h.n.data) + 4097))
 		fr.note("#%d %s: ftruncate %s %d", i, who, h, size)
@@ -374,11 +369,9 @@ func (fr *faultRunner) handleStep(i int) {
 	}
 }
 
-// touch marks h as written, keeping the contents from before.
+// touch marks h as written.
 func (h *held) touch() {
-	if !h.dirty {
-		h.dirty, h.synced = true, bytes.Clone(h.n.data)
-	}
+	h.dirty = true
 }
 
 // readBack: a program sees its own write at once, so there is no waiting here.
@@ -408,7 +401,7 @@ func (fr *faultRunner) syncNode(n *node, except *held) {
 			fr.syncHandle(h)
 		}
 	}
-	if except != nil { // and what they wrote must have reached this client
+	if except != nil && slices.Contains(fr.handles, except) { // and what they wrote must have reached this client
 		fr.checkHandle(except)
 	}
 }
@@ -469,8 +462,17 @@ func (fr *faultRunner) lost(h *held, err error) bool {
 			h, fr.mounts[h.mt].name, err, named, h.crashed)
 	}
 	fr.note("    %s lost: %v", h, err)
+	dirty := h.dirty
 	h.dirty = false
 	_ = fr.closeHandle(h) // the program knows already
+	if dirty {            // nobody can say how much of its last writes the others see
+		for _, o := range append([]*held(nil), fr.handles...) {
+			if o.n == h.n {
+				fr.note("    %s given up with it", o)
+				_ = fr.closeHandle(o)
+			}
+		}
+	}
 	return true
 }
 
