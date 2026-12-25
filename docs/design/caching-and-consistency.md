@@ -113,6 +113,9 @@ records none. Inode number and generation together are the `backend.FileID`:
   meanwhile, the open succeeds without the page cache (`FOPEN_DIRECT_IO`), and
   `fstat` asks the open handle and not the path. Otherwise the new content would
   be cut at the old file's size.
+  If another program has the old file itself open, `fstat` answers for that one,
+  whose reads go through the page cache. If nothing is open and the path leads to
+  another file by now, `fstat` answers `ESTALE` too.
   Other kernels do not retry, so there the check is off.
 - *Size at open:* the kernel cuts every read at the size it was last told, and a
   read's reply cannot change that. So `OpenReply` carries the file's attributes.

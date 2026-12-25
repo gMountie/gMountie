@@ -810,8 +810,32 @@ func (s *NodeAdapterTestSuite) TestOpenOfReplacedFile() {
 	s.Equal(syscall.Errno(0), child.(fs.NodeGetattrer).Getattr(context.Background(), nil, &out))
 	s.EqualValues(1234, out.Size)
 
+	// Another program has the inode's own file open too: its reads are cut at
+	// the size the kernel knows.
+	_, errno, _ = s.openChild(child, 10)
+	s.Equal(syscall.Errno(0), errno)
+	s.backend.EXPECT().FGetAttr(mock.Anything, mock.MatchedBy(func(h backend.FileHandle) bool {
+		return backend.HandleID(h).Ino == 10
+	})).Return(&backend.Attr{Ino: 10, Size: 7, Mode: fuse.S_IFREG | 0o644}, proto.FsError_FS_OK).Once()
+	s.Equal(syscall.Errno(0), child.(fs.NodeGetattrer).Getattr(context.Background(), nil, &out))
+	s.EqualValues(7, out.Size)
+
 	_, errno, _ = s.openChild(child, 13)
 	s.Equal(syscall.ESTALE, errno, "the next open asks for a lookup again")
+}
+
+// TestGetattrOfAReplacedFile: the name leads to another file by now, and nothing
+// is open here. With the other one's size, a program that opens the old file at
+// this moment would read it cut or padded. The kernel looks the name up again.
+func (s *NodeAdapterTestSuite) TestGetattrOfAReplacedFile() {
+	if runtime.GOOS != "linux" {
+		s.T().Skip("other kernels do not retry ESTALE")
+	}
+	child := s.childNode("f", 10)
+	s.backend.EXPECT().Stat(mock.Anything, "f").Return(
+		&backend.Attr{Ino: 11, Size: 60, Mode: fuse.S_IFREG | 0o644}, proto.FsError_FS_OK).Once()
+	var out fuse.AttrOut
+	s.Equal(syscall.ESTALE, child.(fs.NodeGetattrer).Getattr(context.Background(), nil, &out))
 }
 
 // TestGetattrOfALostFile: the name leads to something else by now, and the
