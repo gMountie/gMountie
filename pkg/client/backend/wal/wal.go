@@ -101,10 +101,6 @@ type Coordinator struct {
 	// without it.) Innermost: nothing that may drain runs under it.
 	names sync.RWMutex
 
-	// pendingSince is when the log last went from empty to non-empty (unix
-	// nanos; 0 = nothing pending seen yet): how long writes have been waiting
-	// for the server, for `gmountie status` and the stall warning.
-	pendingSince atomic.Int64
 	// flushFailures counts consecutive failed interval flushes.
 	flushFailures atomic.Int64
 	off           atomic.Bool // see SetOff
@@ -318,8 +314,8 @@ func (c *Coordinator) Drain(
 type Stats struct {
 	PendingOps   int64
 	PendingBytes int64
-	// PendingSince is when writes started waiting for the server (zero when
-	// nothing is pending).
+	// PendingSince is since when the oldest pending write waits for the server
+	// (zero when nothing is pending).
 	PendingSince time.Time
 	// FlushFailures counts consecutive failed background flushes.
 	FlushFailures int64
@@ -341,6 +337,7 @@ func (c *Coordinator) Stats() Stats {
 	st := Stats{
 		PendingOps:        c.log.PendingOps(),
 		PendingBytes:      c.log.PendingBytes(),
+		PendingSince:      c.log.PendingSince(),
 		FlushFailures:     c.flushFailures.Load(),
 		Quarantined:       c.quarantine.Len(),
 		QuarantinedBefore: c.quarantine.before(),
@@ -348,11 +345,6 @@ func (c *Coordinator) Stats() Stats {
 	}
 	if c.quarantine != nil {
 		st.Dir = filepath.Dir(c.quarantine.path)
-	}
-	if st.PendingOps == 0 {
-		c.pendingSince.Store(0)
-	} else if ns := c.pendingSince.Load(); ns != 0 {
-		st.PendingSince = time.Unix(0, ns)
 	}
 	return st
 }
@@ -431,7 +423,6 @@ func (c *Coordinator) RecordOp(op Op) error {
 		return errors.Wrap(err, "wal RecordOp")
 	}
 	c.overlay.Apply(op)
-	c.pendingSince.CompareAndSwap(0, time.Now().UnixNano())
 	return nil
 }
 

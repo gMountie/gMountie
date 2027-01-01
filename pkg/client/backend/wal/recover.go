@@ -36,7 +36,7 @@ func ReadPending(path string) ([]Op, error) {
 		return nil, errors.Wrap(err, "open the write log")
 	}
 	defer func() { _ = db.Close() }()
-	l := &BboltLog{db: db, sizes: map[uint64]int{}, gone: map[uint64]struct{}{}}
+	l := &BboltLog{db: db, pending: map[uint64]pendingOp{}, gone: map[uint64]struct{}{}}
 	return l.Replay(0)
 }
 

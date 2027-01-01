@@ -387,6 +387,14 @@ func (s *WalE2ESuite) TestRYOW() {
 	acquireGrant(s.T(), cs, "ryow", 5*time.Second)
 	r.True(cs.mgr.IsDelegated("ryow"))
 
+	// The server does not have this folder yet, but its free space is known.
+	mst, sub := cs.MkdirFresh(ctx, "ryow")
+	r.Equal(proto.FsError_FS_OK, mst)
+	r.NoDirExists(filepath.Join(srcDir, sub))
+	fs, sst := cs.be.StatFs(ctx, sub)
+	r.Equal(proto.FsError_FS_OK, sst)
+	r.NotZero(fs.Blocks)
+
 	// Create a new file under the delegation.
 	fh, _, fst := cs.be.Create(ctx, "ryow", "hello.txt", uint32(os.O_RDWR|os.O_CREATE), 0o644)
 	r.Equal(proto.FsError_FS_OK, fst, "Create must succeed on delegated path")

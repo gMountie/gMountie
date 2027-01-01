@@ -119,6 +119,12 @@ var (
 	keyEpoch   = []byte("wal_epoch")
 )
 
+// pendingOp is what the log keeps in memory about an op the server does not have.
+type pendingOp struct {
+	bytes int // write payload
+	since time.Time
+}
+
 // BboltLog is a bbolt-backed WAL Log. Open creates or reopens one.
 // BboltLog is safe for concurrent use; bbolt's single-writer serialization
 // guarantees gap-free monotone seqs without an additional mutex.
@@ -130,7 +136,7 @@ type BboltLog struct {
 	// learn how much is pending (per fsync / tick / cap check): seeded by one
 	// scan at Open, maintained by Append and Truncate.
 	statMu  sync.Mutex
-	sizes   map[uint64]int // seq → write payload bytes, for ops still in the log
+	pending map[uint64]pendingOp // by seq: the ops still in the log
 	bytes   int64
 	lastSeq uint64 // highest seq ever appended
 
@@ -236,7 +242,7 @@ func (l *BboltLog) appendBuffered(op Op) (uint64, error) {
 	l.buf = append(l.buf, op)
 	l.bufBytes += len(op.Data)
 	l.statMu.Lock()
-	l.sizes[op.Seq] = len(op.Data)
+	l.pending[op.Seq] = pendingOp{bytes: len(op.Data), since: time.Now()}
 	l.bytes += int64(len(op.Data))
 	l.lastSeq = max(l.lastSeq, op.Seq)
 	l.statMu.Unlock()
@@ -256,7 +262,21 @@ func (l *BboltLog) appendBuffered(op Op) (uint64, error) {
 func (l *BboltLog) PendingOps() int64 {
 	l.statMu.Lock()
 	defer l.statMu.Unlock()
-	return int64(len(l.sizes))
+	return int64(len(l.pending))
+}
+
+// PendingSince is when the oldest op in the log was recorded, or when the log was
+// opened for one left by an earlier mount. Zero when the log is empty.
+func (l *BboltLog) PendingSince() time.Time {
+	l.statMu.Lock()
+	defer l.statMu.Unlock()
+	var oldest time.Time
+	for _, op := range l.pending {
+		if oldest.IsZero() || op.since.Before(oldest) {
+			oldest = op.since
+		}
+	}
+	return oldest
 }
 
 // PendingBytes is the write payload held by the ops in the log.
@@ -310,14 +330,15 @@ func Open(path string) (*BboltLog, error) {
 		_ = db.Close()
 		return nil, errors.Wrap(err, "create wal buckets")
 	}
-	l := &BboltLog{db: db, epoch: epoch, sizes: map[uint64]int{}, gone: map[uint64]struct{}{}}
+	opened := time.Now()
+	l := &BboltLog{db: db, epoch: epoch, pending: map[uint64]pendingOp{}, gone: map[uint64]struct{}{}}
 	ops, err := l.Replay(0)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	for _, op := range ops {
-		l.sizes[op.Seq] = len(op.Data)
+		l.pending[op.Seq] = pendingOp{bytes: len(op.Data), since: opened}
 		l.bytes += int64(len(op.Data))
 		l.lastSeq = max(l.lastSeq, op.Seq)
 	}
@@ -386,7 +407,7 @@ func (l *BboltLog) Append(op Op) (uint64, error) {
 		return 0, errors.Wrap(err, "wal Append")
 	}
 	l.statMu.Lock()
-	l.sizes[assigned] = len(op.Data)
+	l.pending[assigned] = pendingOp{bytes: len(op.Data), since: time.Now()}
 	l.bytes += int64(len(op.Data))
 	l.lastSeq = max(l.lastSeq, assigned)
 	l.statMu.Unlock()
@@ -504,10 +525,10 @@ func (l *BboltLog) remove(match func(seq uint64) bool) error {
 
 	l.statMu.Lock()
 	defer l.statMu.Unlock()
-	for seq, n := range l.sizes {
+	for seq, op := range l.pending {
 		if match(seq) {
-			l.bytes -= int64(n)
-			delete(l.sizes, seq)
+			l.bytes -= int64(op.bytes)
+			delete(l.pending, seq)
 			l.gone[seq] = struct{}{}
 		}
 	}
