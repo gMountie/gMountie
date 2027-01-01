@@ -245,6 +245,34 @@ func (s *LayerSuite) TestDelegatedMkdir_VisibleViaOverlay_InnerUntouched() {
 	s.Equal(proto.FsError_FS_ENOENT, innerErr)
 }
 
+// TestStatFsOfANameTheServerDoesNotHave: the server is asked about the closest
+// directory it has.
+func (s *LayerSuite) TestStatFsOfANameTheServerDoesNotHave() {
+	_, ferr := s.fs.Mkdir(s.ctx, "repo", 0o40755)
+	s.Require().Equal(proto.FsError_FS_OK, ferr)
+	inner := &statFsRecorder{FileSystemBackend: s.fs}
+	s.layer = wal.NewLayer(inner, s.mgr, s.coord)
+	s.grant("repo")
+	for _, d := range []string{"repo/new", "repo/new/sub"} {
+		_, ferr = s.layer.Mkdir(s.ctx, d, 0o40755)
+		s.Require().Equal(proto.FsError_FS_OK, ferr)
+	}
+	for _, p := range []string{"repo", "repo/new", "repo/new/sub", "repo/new/sub/gone", "other", ""} {
+		_, _ = s.layer.StatFs(s.ctx, p)
+	}
+	s.Equal([]string{"repo", "repo", "repo", "repo", "other", ""}, inner.paths)
+}
+
+type statFsRecorder struct {
+	backend.FileSystemBackend
+	paths []string
+}
+
+func (r *statFsRecorder) StatFs(ctx context.Context, path string) (*backend.StatFs, proto.FsError) {
+	r.paths = append(r.paths, path)
+	return r.FileSystemBackend.StatFs(ctx, path)
+}
+
 // ── Test 3: delegated Unlink → ListDir omits the unlinked entry ───────────────
 
 func (s *LayerSuite) TestDelegatedUnlink_ListDirOmitsEntry() {

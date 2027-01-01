@@ -1044,6 +1044,21 @@ func (s *FlushSuite) TestStatsReportsPendingAndQuarantine() {
 	s.True(st.PendingSince.IsZero(), "nothing pending: no age")
 }
 
+// TestPendingSinceIsTheOldestPendingWrite: under steady writing the log is never
+// empty. The age must not count from when it last was.
+func (s *FlushSuite) TestPendingSinceIsTheOldestPendingWrite() {
+	s.mgr.Apply(&proto.DelegationGrant{GrantedRoot: "dir"})
+	s.Require().NoError(s.coord.RecordOp(Op{Kind: OpCreate, Path: "dir/a", Mode: 0o644}))
+	first := s.log.LastSeq()
+	time.Sleep(20 * time.Millisecond)
+	second := time.Now()
+	s.Require().NoError(s.coord.RecordOp(Op{Kind: OpCreate, Path: "dir/b", Mode: 0o644}))
+	s.True(s.coord.Stats().PendingSince.Before(second))
+	s.coord.commitFlushed(first)
+	s.Equal(int64(1), s.coord.Stats().PendingOps)
+	s.False(s.coord.Stats().PendingSince.Before(second))
+}
+
 // TestNoteFlushResultWarnsOnStallOnly: the stall warning needs 3 consecutive
 // failures and is rate-limited; a success resets the count.
 func (s *FlushSuite) TestNoteFlushResultWarnsOnStallOnly() {
