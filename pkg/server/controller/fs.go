@@ -29,6 +29,7 @@ type RpcServerImpl struct {
 	arbiter   *delegation.Arbiter
 	recalls   *delegation.RecallRegistry
 	watermark watermark.Store
+	finder
 	proto.UnimplementedRpcFsServer
 }
 
@@ -49,6 +50,7 @@ func NewGrpcServer(fsService service.VolumeService, sessions service.SessionMana
 		arbiter:   arbiter,
 		recalls:   recalls,
 		watermark: wm,
+		finder:    newFinder(),
 	}
 }
 

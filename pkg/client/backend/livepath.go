@@ -32,6 +32,9 @@ func (l *LivePath) Of(file FileID) *LivePath {
 	return l
 }
 
+// File returns the open file, zero if unknown.
+func (l *LivePath) File() FileID { return l.file }
+
 // Get returns the current path. That of a detached LivePath is a guess.
 func (l *LivePath) Get() string { return *l.p.Load() }
 

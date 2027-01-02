@@ -25,14 +25,16 @@ func (b *BackendClient) Open(ctx context.Context, path string, flags uint32) (ba
 	// against the server's Open idempotency cache. Path-level timeout (MetaTimeout).
 	caller := callerFromCtx(ctx)
 	requestID := uuid.NewString()
+	var in session // the one the answered attempt was sent in
 	res, err := retryOp(b.client, ctx, "Open", classFdOp, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.OpenReply, error) {
+			in = currentSession(b.client)
 			return b.client.File().Open(ctx, &proto.OpenRequest{
 				Volume:    b.volume,
 				Caller:    caller,
 				Path:      path,
 				Flags:     flags,
-				SessionId: b.client.SessionID(),
+				SessionId: in.id,
 				RequestId: requestID,
 			}, grpc.WaitForReady(true))
 		})
@@ -45,7 +47,7 @@ func (b *BackendClient) Open(ctx context.Context, path string, flags uint32) (ba
 	}
 	fh := b.newFileHandle(
 		b.client, b.volume, path, res.Fd, openedID(res), flags, caller,
-		b.client.IOTimeout(), b.client.SessionID(), b.client.BootEpoch(),
+		b.client.IOTimeout(), in.id, in.epoch,
 		b.perFileConfig(),
 	)
 	if !b.hasPendingWrites(path, openedID(res)) { // else the server does not know the size yet
@@ -67,15 +69,17 @@ func (b *BackendClient) Create(ctx context.Context, parent, name string, flags, 
 	// (like mutatePath). Path-level timeout (MetaTimeout).
 	caller := callerFromCtx(ctx)
 	requestID := uuid.NewString()
+	var in session // the one the answered attempt was sent in
 	res, err := retryOp(b.client, ctx, "Create", classPathMutation, b.client.MetaTimeout(),
 		func(ctx context.Context) (*proto.CreateReply, error) {
+			in = currentSession(b.client)
 			return b.client.File().Create(ctx, &proto.CreateRequest{
 				Volume:     b.volume,
 				Caller:     caller,
 				Path:       path,
 				Flags:      flags,
 				Mode:       mode,
-				SessionId:  b.client.SessionID(),
+				SessionId:  in.id,
 				RequestId:  requestID,
 				Delegation: b.delegationReq(),
 			}, grpc.WaitForReady(true))
@@ -90,7 +94,7 @@ func (b *BackendClient) Create(ctx context.Context, parent, name string, flags, 
 	b.applyGrant(res.GetGrant())
 	fh := b.newFileHandle(
 		b.client, b.volume, path, res.Fd, backend.FileID{Ino: res.GetAttributes().GetIno(), Gen: res.GetAttributes().GetGeneration()}, flags, caller,
-		b.client.IOTimeout(), b.client.SessionID(), b.client.BootEpoch(),
+		b.client.IOTimeout(), in.id, in.epoch,
 		b.perFileConfig(),
 	)
 	return fh, attrFromProto(res.Attributes), proto.FsError_FS_OK

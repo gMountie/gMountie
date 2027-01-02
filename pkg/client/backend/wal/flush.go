@@ -650,10 +650,15 @@ func (c *Coordinator) FlushForRecall(ctx context.Context, root string) error {
 	through := c.log.LastSeq()
 	pending := c.log.PendingOps()
 	c.recordMu.Unlock()
-	if pending == 0 {
-		return nil
+	if pending != 0 {
+		if err := c.Flush(ctx, through); err != nil {
+			return err
+		}
 	}
-	return c.Flush(ctx, through)
+	if c.onRecalled != nil {
+		c.onRecalled(ctx, root)
+	}
+	return nil
 }
 
 // ── Replay ────────────────────────────────────────────────────────────────────
@@ -691,6 +696,7 @@ func opToWalOp(op Op, volume string, caller *proto.Caller, walEpoch string) *pro
 			Path:   op.Path,
 			Offset: op.Offset,
 			Data:   op.Data,
+			Ino:    op.File.Ino, Generation: op.File.Gen,
 		}}
 
 	case OpCreate:

@@ -84,6 +84,13 @@ type FileID struct {
 // Known reports whether id identifies a file.
 func (id FileID) Known() bool { return id.Ino != 0 && id.Generation != 0 }
 
+// Is reports whether a is the file id, as far as both tell.
+func (id FileID) Is(a *fuse.Attr) bool {
+	got := IDOf(a)
+	return id.Ino != 0 && id.Ino == got.Ino &&
+		(id.Generation == got.Generation || id.Generation == 0 || got.Generation == 0)
+}
+
 // IDOf is the identity a's file has; the zero FileID for a nil a.
 func IDOf(a *fuse.Attr) FileID {
 	if a == nil {

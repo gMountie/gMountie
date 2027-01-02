@@ -15,6 +15,7 @@ import (
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 
 	"github.com/google/uuid"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/pkg/errors"
 	"github.com/puzpuzpuz/xsync/v4"
@@ -124,6 +125,8 @@ type Session interface {
 	// client-supplied volume that doesn't match the fd's volume.
 	RegisterFile(volume, path string, file vfs.File) uint64
 	GetFile(fd uint64) (*FileEntry, bool)
+	// FilesOf returns the open files of volume that are the file id.
+	FilesOf(volume string, id vfs.FileID) []*FileEntry
 	ReleaseFile(fd uint64)
 	// ReleaseAll releases every fd in the session, returning the number of
 	// fds released. Called by the manager when the session is reaped.
@@ -394,6 +397,25 @@ func (s *sessionImpl) RegisterFile(volume, path string, file vfs.File) uint64 {
 
 func (s *sessionImpl) GetFile(fd uint64) (*FileEntry, bool) {
 	return s.files.Load(fd)
+}
+
+// FilesOf asks every open file who it is, so it is only for when a name has led
+// to the wrong one. Each entry is returned with a ref that the caller drops.
+func (s *sessionImpl) FilesOf(volume string, id vfs.FileID) []*FileEntry {
+	var found []*FileEntry
+	s.files.Range(func(_ uint64, e *FileEntry) bool {
+		if e.Volume != volume || e.File == nil || !e.Acquire() {
+			return true
+		}
+		var attr fuse.Attr
+		if e.File.GetAttr(&attr) == fuse.OK && id.Is(&attr) {
+			found = append(found, e)
+		} else {
+			e.ReleaseRef()
+		}
+		return true
+	})
+	return found
 }
 
 func (s *sessionImpl) ReleaseFile(fd uint64) {

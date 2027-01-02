@@ -204,3 +204,49 @@ func (s *WriterDrainSuite) TestNewSessionDuringBackoffStopsAnAmbiguousMutation()
 	s.Require().Error(err)
 	s.Equal(1, calls)
 }
+
+// TestAFileBelongsToTheSessionThatOpenedIt: the server restarts between its reply
+// to an open and the client reading it. The fd is of the old session; in the new
+// one the number is free, or another file's.
+func (s *ReapSuite) TestAFileBelongsToTheSessionThatOpenedIt() {
+	for name, open := range map[string]func(b *BackendClient) (backend.FileHandle, proto.FsError){
+		"open": func(b *BackendClient) (backend.FileHandle, proto.FsError) {
+			return b.Open(context.Background(), "f", syscall.O_RDWR)
+		},
+		"create": func(b *BackendClient) (backend.FileHandle, proto.FsError) {
+			fh, _, st := b.Create(context.Background(), "", "f", syscall.O_RDWR, 0o644)
+			return fh, st
+		},
+	} {
+		s.Run(name, func() {
+			client := grpcmocks.NewMockClient(s.T())
+			files := mockProto.NewMockRpcFileClient(s.T())
+			now := session{id: "A", epoch: "epoch-1"}
+			client.EXPECT().SessionID().RunAndReturn(func() string { return now.id })
+			client.EXPECT().BootEpoch().RunAndReturn(func() string { return now.epoch })
+			client.EXPECT().File().Return(files)
+			client.EXPECT().Lifetime().Return(context.Background()).Maybe()
+			client.EXPECT().Metrics().Return(nil).Maybe()
+			client.EXPECT().MetaTimeout().Return(time.Second).Maybe()
+			client.EXPECT().IOTimeout().Return(time.Second).Maybe()
+			client.EXPECT().RetryWindow().Return(time.Second).Maybe()
+			client.EXPECT().PerFileConfig().Return(grpcclient.PerFileConfig{}).Maybe()
+			restart := func() { now = session{id: "B", epoch: "epoch-2"} }
+			files.EXPECT().Open(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+				func(context.Context, *proto.OpenRequest, ...grpc.CallOption) (*proto.OpenReply, error) {
+					restart()
+					return &proto.OpenReply{Fd: 7}, nil
+				}).Maybe()
+			files.EXPECT().Create(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+				func(context.Context, *proto.CreateRequest, ...grpc.CallOption) (*proto.CreateReply, error) {
+					restart()
+					return &proto.CreateReply{Fd: 7, Attributes: &proto.Attr{}}, nil
+				}).Maybe()
+
+			fh, st := open(NewBackendClient(client, "vol"))
+			s.Require().Equal(proto.FsError_FS_OK, st)
+			h := fh.(*walHandle).leaf.state.Load()
+			s.Equal(session{id: "A", epoch: "epoch-1"}, session{id: h.sessionID, epoch: h.epoch})
+		})
+	}
+}

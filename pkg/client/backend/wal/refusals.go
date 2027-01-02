@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/proto"
 )
 
@@ -16,7 +17,8 @@ type refusals struct {
 }
 
 type refusal struct {
-	st proto.FsError
+	st   proto.FsError
+	file backend.FileID // zero if unknown
 	// toldAbove: the fsync of a directory above has reported it. The file itself
 	// has not.
 	toldAbove bool
@@ -31,7 +33,7 @@ func (r *refusals) add(entries []QuarantinedOp, st proto.FsError) {
 	for _, e := range entries {
 		for _, p := range []string{e.Op.Path, e.Op.NewPath} {
 			if p != "" {
-				r.byPath[p] = &refusal{st: st}
+				r.byPath[p] = &refusal{st: st, file: e.Op.File}
 			}
 		}
 	}
@@ -47,6 +49,21 @@ func (r *refusals) take(path string) proto.FsError {
 	}
 	delete(r.byPath, path)
 	return ref.st
+}
+
+// takeFile is take for an open file that has lost its name since.
+func (r *refusals) takeFile(file backend.FileID) proto.FsError {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if file.Ino != 0 {
+		for p, ref := range r.byPath {
+			if ref.file == file {
+				delete(r.byPath, p)
+				return ref.st
+			}
+		}
+	}
+	return proto.FsError_FS_OK
 }
 
 // takeTree is take for path, or else for something beneath it that no takeTree has

@@ -368,7 +368,7 @@ func (wh *walHandle) startDrain(ctx context.Context) *writerDrain {
 // was not reached, or its reply was lost.
 func (wh *walHandle) send(ctx context.Context, data []byte, off int64, requestID string) (n uint32, st proto.FsError, unanswered bool) {
 	if g, ok := wh.drain.(WireGate); ok {
-		if st := g.BeforeWire(withSending(detached(ctx)), wh.leaf.path.Get()); st != proto.FsError_FS_OK {
+		if st := g.BeforeWire(withSending(detached(ctx)), wh.leaf.path); st != proto.FsError_FS_OK {
 			return 0, st, true
 		}
 	}
@@ -386,9 +386,9 @@ func withSending(ctx context.Context) context.Context {
 
 // WireGate is an optional WriteDrain capability: BeforeWire runs before a
 // handle sends bytes straight to the server, and applies any pending
-// deferred state of path first so the direct write lands after it.
+// deferred state of the file first so the direct write lands after it.
 type WireGate interface {
-	BeforeWire(ctx context.Context, path string) proto.FsError
+	BeforeWire(ctx context.Context, path *backend.LivePath) proto.FsError
 }
 
 // sendPending puts every buffered byte on the wire, oldest first: the batch an
@@ -442,15 +442,7 @@ func (wh *walHandle) sendFused(ctx context.Context, p *CoalescedWrite) (st proto
 		st, unanswered = wh.b.writeAndFlushImpl(ctx, wh.leaf, data, off, reqID)
 		return st
 	}
-	if wh.leaf.path.Detached() {
-		// The handle's file was unlinked or replaced (possibly by an op the
-		// write cache deferred): its name now means nothing or another file,
-		// so nothing may be recorded under it. Write to the handle's own
-		// server fd — the file it actually has open (#279).
-		st = leafFlush(ctx, p.Data, p.Offset, p.RequestID)
-	} else {
-		st = wh.drain.Drain(withSending(ctx), wh.leaf.path, p.Data, p.Offset, p.RequestID, leafFlush)
-	}
+	st = wh.drain.Drain(withSending(ctx), wh.leaf.path, p.Data, p.Offset, p.RequestID, leafFlush)
 	return st, unanswered
 }
 

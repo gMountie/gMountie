@@ -46,8 +46,8 @@ type RpcFileServerImpl struct {
 	streamer  *service.ReadStreamer
 	bus       serverio.EventBus
 	arbiter   *delegation.Arbiter
-	reopenMu  sync.Mutex    // see reopenOwn
-	finding   chan struct{} // see find
+	reopenMu  sync.Mutex // see reopenOwn
+	finder
 	proto.UnimplementedRpcFileServer
 }
 
@@ -69,7 +69,7 @@ func NewRpcFileServer(fsService service.VolumeService, sessions service.SessionM
 		streamer:  service.NewReadStreamer(frameSize),
 		bus:       bus,
 		arbiter:   arbiter,
-		finding:   make(chan struct{}, 1),
+		finder:    newFinder(),
 	}
 }
 
@@ -209,9 +209,13 @@ func (r *RpcFileServerImpl) openAgain(ctx context.Context, fs vfs.FileSystem, re
 // has to read from a disk may not make it.
 const findTimeout = 5 * time.Second
 
-// find is fs.Find, one at a time: a search reads the volume's directories, and
+// finder is fs.Find, one at a time: a search reads the volume's directories, and
 // a restart can make many clients look for a file at once.
-func (r *RpcFileServerImpl) find(ctx context.Context, fs vfs.FileSystem, want vfs.FileID, hint string, caller *fuse.Caller) (string, syscall.Errno) {
+type finder struct{ finding chan struct{} }
+
+func newFinder() finder { return finder{finding: make(chan struct{}, 1)} }
+
+func (r finder) find(ctx context.Context, fs vfs.FileSystem, want vfs.FileID, hint string, caller *fuse.Caller) (string, syscall.Errno) {
 	select {
 	case r.finding <- struct{}{}:
 	case <-ctx.Done():

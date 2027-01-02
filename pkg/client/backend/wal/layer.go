@@ -88,6 +88,7 @@ package wal
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -126,12 +127,15 @@ type syntheticHandle struct {
 	path   *backend.LivePath
 	orphan atomic.Pointer[orphanFile]
 
-	locksMu sync.Mutex
-	locks   backend.FileHandle
+	locksMu  sync.Mutex
+	released bool
+	locks    backend.FileHandle
+	writable bool // locks is open for reading and writing
 
-	// real is set when the file is on the server already and its name is
-	// unlinked or replaced while this handle is open: the server's handle on it,
-	// which every op uses from then on (see Layer.live).
+	// real is set when the file is on the server already, and its name is
+	// unlinked or replaced while this handle is open, or the grant on it ends, so
+	// that other clients can do that: the server's handle on it, which every op
+	// uses from then on (see Layer.live).
 	real atomic.Pointer[backend.FileHandle]
 }
 
@@ -249,6 +253,45 @@ func (l *Layer) orphanOpenAt(ctx context.Context, path string) (undo func()) {
 	}
 }
 
+// openOnServer gives the synthetic handles under root a handle on the server. The
+// files are there by now, and while the grant lasts the names still lead to them.
+// Afterwards another client can rename or replace one, and a handle that only
+// knows the name would go on with the wrong file.
+//
+// A handle that cannot be opened for writing (the file is read-only by now) keeps
+// working by name. The caller is a recall: whoever records under root waits for
+// it, perhaps holding nsMu or locksMu, so neither is waited for here. The names
+// cannot change meanwhile, for the same reason.
+func (l *Layer) openOnServer(ctx context.Context, root string) {
+	l.synthMu.Lock()
+	var hs []*syntheticHandle
+	for sh := range l.synth {
+		if sh.orphan.Load() == nil && sh.real.Load() == nil && !sh.path.Detached() && covers(root, sh.path.Get()) {
+			hs = append(hs, sh)
+		}
+	}
+	l.synthMu.Unlock()
+	for _, sh := range hs {
+		if !sh.locksMu.TryLock() {
+			continue
+		}
+		if sh.locks == nil && !sh.released {
+			if ih, st := l.Inner.Open(ctx, sh.path.Get(), syscall.O_RDWR); st == proto.FsError_FS_OK {
+				sh.locks, sh.writable = ih, true
+			}
+		}
+		if ih := sh.locks; ih != nil && sh.writable {
+			sh.real.Store(&ih)
+		}
+		sh.locksMu.Unlock()
+	}
+}
+
+// covers reports whether p is root or below it; "" is the whole volume.
+func covers(root, p string) bool {
+	return root == "" || p == root || strings.HasPrefix(p, root+"/")
+}
+
 // NewLayer constructs the WAL backend layer.
 //
 // inner is the next backend inward (typically the cache or the transport
@@ -258,6 +301,7 @@ func NewLayer(inner backend.FileSystemBackend, mgr *delegation.Manager, coord *C
 	l := &Layer{mgr: mgr, coord: coord}
 	l.Inner = inner
 	coord.writeThrough = l.multiLinked
+	coord.onRecalled = l.openOnServer
 	// On each flush, invalidate the inner cache for the flushed paths so a
 	// post-flush read falls through to the authoritative server instead of a
 	// stale cache hit (see Coordinator.onFlushed / cache.InvalidatePath).
@@ -416,6 +460,9 @@ func (l *Layer) Read(ctx context.Context, fh backend.FileHandle, off int64, dest
 	}
 
 	if backend.Detached(fh) {
+		if st := l.coord.settleFile(ctx, backend.HandleID(fh)); st != proto.FsError_FS_OK {
+			return 0, st
+		}
 		return l.Inner.Read(ctx, fh, off, dest) // what is pending under its name is another file's
 	}
 	if l.mgr.IsDelegated(path) {
@@ -485,7 +532,10 @@ func (l *Layer) Write(ctx context.Context, fh backend.FileHandle, off int64, dat
 		case stderrors.Is(err, ErrNotDelegated):
 			// Orphaned synthetic handle: its delegation was recalled while
 			// open. The recall flush materialised the file on the server;
-			// write through a transient inner handle.
+			// write through the handle it opened there, or a transient one.
+			if ih := live(fh); ih != fh {
+				return l.Inner.Write(ctx, ih, off, data)
+			}
 			return l.writeThrough(ctx, spath, off, data)
 		default:
 			return 0, proto.FsError_FS_EIO
@@ -566,8 +616,11 @@ func (l *Layer) Flush(ctx context.Context, fh backend.FileHandle) proto.FsError 
 		}
 		return l.coord.refusals.take(sh.path.Get())
 	}
-	if st := l.Inner.Flush(ctx, fh); st != proto.FsError_FS_OK || backend.Detached(fh) {
+	if st := l.Inner.Flush(ctx, fh); st != proto.FsError_FS_OK {
 		return st
+	}
+	if backend.Detached(fh) {
+		return l.coord.refusals.takeFile(backend.HandleID(fh))
 	}
 	return l.coord.refusals.take(fh.Path())
 }
@@ -611,7 +664,13 @@ func (l *Layer) Fsync(ctx context.Context, fh backend.FileHandle, flags int64) p
 		return st
 	}
 	if backend.Detached(fh) {
-		return l.Inner.Fsync(ctx, fh, flags)
+		if st := l.coord.settleFile(ctx, backend.HandleID(fh)); st != proto.FsError_FS_OK {
+			return st
+		}
+		if st := l.Inner.Fsync(ctx, fh, flags); st != proto.FsError_FS_OK {
+			return st
+		}
+		return l.coord.refusals.takeFile(backend.HandleID(fh))
 	}
 	backend.DrainWrites(ctx, l.Inner, fh.Path())
 	if l.coord.Has(fh.Path()) {
@@ -650,6 +709,7 @@ func (l *Layer) Release(ctx context.Context, fh backend.FileHandle) proto.FsErro
 		l.synthMu.Unlock()
 		sh.locksMu.Lock()
 		defer sh.locksMu.Unlock()
+		sh.released = true
 		if sh.locks != nil {
 			return l.Inner.Release(ctx, sh.locks)
 		}
@@ -754,10 +814,12 @@ func (l *Layer) innerFor(ctx context.Context, fh backend.FileHandle, flags uint3
 		if st := l.Inner.Flush(ctx, fh); st != proto.FsError_FS_OK {
 			return nil, nil, st
 		}
-		if !backend.Detached(fh) {
-			if st := l.settle(ctx, fh.Path()); st != proto.FsError_FS_OK {
-				return nil, nil, st
-			}
+		settle := func() proto.FsError { return l.settle(ctx, fh.Path()) }
+		if backend.Detached(fh) {
+			settle = func() proto.FsError { return l.coord.settleFile(ctx, backend.HandleID(fh)) }
+		}
+		if st := settle(); st != proto.FsError_FS_OK {
+			return nil, nil, st
 		}
 		return fh, func() {}, proto.FsError_FS_OK
 	}
@@ -799,7 +861,7 @@ func (l *Layer) keepInner(ctx context.Context, sh *syntheticHandle) (backend.Fil
 	for _, flags := range []uint32{syscall.O_RDWR, syscall.O_RDONLY, syscall.O_WRONLY} {
 		var ih backend.FileHandle
 		if ih, _, st = l.innerFor(ctx, sh, flags); st == proto.FsError_FS_OK {
-			sh.locks = ih
+			sh.locks, sh.writable = ih, flags == syscall.O_RDWR
 			break
 		}
 		if st != proto.FsError_FS_EACCES {

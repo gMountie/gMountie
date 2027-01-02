@@ -2390,8 +2390,8 @@ type gateRecorder struct {
 	order *[]string
 }
 
-func (g gateRecorder) BeforeWire(_ context.Context, path string) proto.FsError {
-	*g.order = append(*g.order, "gate:"+path)
+func (g gateRecorder) BeforeWire(_ context.Context, path *backend.LivePath) proto.FsError {
+	*g.order = append(*g.order, "gate:"+path.Get())
 	return proto.FsError_FS_OK
 }
 

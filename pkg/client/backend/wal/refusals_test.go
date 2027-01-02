@@ -148,3 +148,17 @@ func (s *RefusalSuite) TestLocksOfANewFileAreOnOneServerHandle() {
 	s.Require().Equal(proto.FsError_FS_OK, s.layer.Release(ctx, fh))
 	s.Contains(inner.released, inner.locked[0])
 }
+
+// TestARefusalIsFoundByFile: the file has lost its name since the write.
+func (s *RefusalSuite) TestARefusalIsFoundByFile() {
+	file := backend.FileID{Ino: 5, Gen: 1}
+	live := backend.NewLivePath("a").Of(file)
+	s.Require().NoError(s.coord.RecordOp(Op{Kind: OpWrite, Path: "a", File: file, Data: []byte("data")}))
+	s.True(s.coord.log.PendingFor(file))
+	s.False(s.coord.log.PendingFor(backend.FileID{Ino: 6, Gen: 1}))
+	live.RelocateDetached("b")
+	ctx := context.Background()
+	s.Equal(proto.FsError_FS_ENOSPC, s.coord.BeforeWire(ctx, live))
+	s.False(s.coord.log.PendingFor(file))
+	s.Equal(proto.FsError_FS_OK, s.coord.BeforeWire(ctx, live), "told once")
+}
