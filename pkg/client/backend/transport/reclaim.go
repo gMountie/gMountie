@@ -5,6 +5,7 @@ import (
 	"syscall"
 
 	"go.gmountie.dev/gmountie/pkg/client/backend"
+	grpcclient "go.gmountie.dev/gmountie/pkg/client/grpc"
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
@@ -13,6 +14,22 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 )
+
+// session is a session and the boot epoch of the server process it belongs to.
+type session struct{ id, epoch string }
+
+// currentSession reads both as one. A file belongs to the session that the
+// request named which opened it, so read it before the request is sent: by the
+// time the reply is here, there can be another one, whose fds have the same
+// numbers.
+func currentSession(c grpcclient.Client) session {
+	for {
+		s := session{id: c.SessionID(), epoch: c.BootEpoch()}
+		if c.SessionID() == s.id {
+			return s
+		}
+	}
+}
 
 // reclaimIfStale reopens this handle's server-side fd when the server has
 // restarted (boot epoch changed). It gates reclaim on the server's boot epoch
@@ -36,16 +53,12 @@ import (
 // the new fd, session id, and epoch is atomically swapped in via h.state.
 func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 	cur := h.state.Load()
-	// IMPORTANT: read SessionID() BEFORE BootEpoch(). The handshake sets the
-	// new epoch before the new session id under its mutex, so observing a
-	// changed session id guarantees the matching (new) epoch is already
-	// visible. Reading in this order makes the restart/reap classification
-	// race-free.
 	if cur.sessionID == h.client.SessionID() {
 		return nil // fresh: same session, nothing to do
 	}
+	now := currentSession(h.client)
 	// Session changed (Resume failed → Create). Restart or same-process reap?
-	if h.client.BootEpoch() == cur.epoch {
+	if now.epoch == cur.epoch {
 		// Same server process reaped our idle session. The server-side fd is
 		// dead and the file may have been mutated by another client while we
 		// were gone, so we must NOT silently reopen. Fail the fd-op cleanly
@@ -68,8 +81,8 @@ func (h *grpcFileHandle) reclaimIfStale(ctx context.Context) error {
 	h.reopenMu.Lock()
 	defer h.reopenMu.Unlock()
 	cur = h.state.Load()
-	live := h.client.SessionID()
-	liveEpoch := h.client.BootEpoch()
+	now = currentSession(h.client)
+	live, liveEpoch := now.id, now.epoch
 	if cur.sessionID == live {
 		return nil // a racing caller already reclaimed
 	}

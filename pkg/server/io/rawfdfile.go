@@ -46,6 +46,17 @@ func NewRawFdFile(f *os.File) *RawFdFile {
 	return &RawFdFile{Raw: f}
 }
 
+// OpenFlags returns the flags f is open with (access mode and O_APPEND), ok=false
+// if f has no descriptor.
+func OpenFlags(f vfs.File) (flags int, ok bool) {
+	rf, isFd := f.(*RawFdFile)
+	if !isFd {
+		return 0, false
+	}
+	flags, err := unix.FcntlInt(rf.Raw.Fd(), unix.F_GETFL, 0)
+	return flags, err == nil
+}
+
 func (r *RawFdFile) String() string {
 	return fmt.Sprintf("RawFdFile(%s)", r.Raw.Name())
 }

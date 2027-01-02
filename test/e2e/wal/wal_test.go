@@ -156,6 +156,7 @@ type walClientStack struct {
 	coord        *wal.Coordinator
 	walLog       *wal.BboltLog
 	be           backend.FileSystemBackend
+	wire         backend.FileSystemBackend // the innermost layer
 	cancelRecall context.CancelFunc
 
 	mkdirSeq atomic.Uint64
@@ -202,6 +203,7 @@ func newWALStack(t *testing.T, tc *utils.AppTestingContext, user, pass, volName 
 		coord:        coord,
 		walLog:       walLog,
 		be:           walBe,
+		wire:         transportBe,
 		cancelRecall: cancelRecall,
 	}
 	go runRecallPump(recallCtx, cl, mgr)

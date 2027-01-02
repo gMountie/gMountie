@@ -3642,6 +3642,10 @@ func (x *CreateRequest) GetDelegation() *DelegationRequest {
 
 // WriteOp is a path-based write (the deferred form of WriteAndFlush): no fd,
 // the server opens/writes/closes internally during Apply.
+// ino and generation (see Attr.generation) name the file that the client had
+// open, 0 if it does not know them. Another client may have renamed, replaced or
+// deleted it before this one heard of that: the write goes to the file, and path
+// is only where the server looks first.
 type WriteOp struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Volume        string                 `protobuf:"bytes,1,opt,name=volume" json:"volume,omitempty"`
@@ -3650,6 +3654,8 @@ type WriteOp struct {
 	Offset        int64                  `protobuf:"varint,4,opt,name=offset" json:"offset,omitempty"`
 	Data          []byte                 `protobuf:"bytes,5,opt,name=data" json:"data,omitempty"`
 	RequestId     string                 `protobuf:"bytes,6,opt,name=request_id,json=requestId" json:"request_id,omitempty"`
+	Ino           uint64                 `protobuf:"varint,7,opt,name=ino" json:"ino,omitempty"`
+	Generation    uint32                 `protobuf:"varint,8,opt,name=generation" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3724,6 +3730,20 @@ func (x *WriteOp) GetRequestId() string {
 		return x.RequestId
 	}
 	return ""
+}
+
+func (x *WriteOp) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
+}
+
+func (x *WriteOp) GetGeneration() uint32 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
 }
 
 // ReleaseOp marks a deferred close — flushes any final state for path. Mostly a
@@ -4482,7 +4502,7 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"request_id\x18\a \x01(\tR\trequestId\x12;\n" +
 	"\n" +
 	"delegation\x18\b \x01(\v2\x1b.gmountie.DelegationRequestR\n" +
-	"delegation\"\xaa\x01\n" +
+	"delegation\"\xdc\x01\n" +
 	"\aWriteOp\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
 	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x12\n" +
@@ -4490,7 +4510,11 @@ const file_api_proto_fs_proto_rawDesc = "" +
 	"\x06offset\x18\x04 \x01(\x03R\x06offset\x12\x12\n" +
 	"\x04data\x18\x05 \x01(\fR\x04data\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x06 \x01(\tR\trequestId\"\x80\x01\n" +
+	"request_id\x18\x06 \x01(\tR\trequestId\x12\x10\n" +
+	"\x03ino\x18\a \x01(\x04R\x03ino\x12\x1e\n" +
+	"\n" +
+	"generation\x18\b \x01(\rR\n" +
+	"generation\"\x80\x01\n" +
 	"\tReleaseOp\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12(\n" +
 	"\x06caller\x18\x02 \x01(\v2\x10.gmountie.CallerR\x06caller\x12\x12\n" +

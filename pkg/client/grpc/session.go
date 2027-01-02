@@ -136,10 +136,12 @@ func (h *SessionHandshake) setSessionID(id string) {
 	h.sessionID = id
 }
 
-func (h *SessionHandshake) setBootEpoch(e string) {
+// setSession changes both at once: whoever reads the same session id before and
+// after the boot epoch has the epoch of that session.
+func (h *SessionHandshake) setSession(id, bootEpoch string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.bootEpoch = e
+	h.sessionID, h.bootEpoch = id, bootEpoch
 }
 
 // Establish calls Create and opens the initial Keepalive stream, then
@@ -156,8 +158,7 @@ func (h *SessionHandshake) Establish(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(err, "session create")
 	}
-	h.setBootEpoch(reply.BootEpoch)
-	h.setSessionID(reply.SessionId)
+	h.setSession(reply.SessionId, reply.BootEpoch)
 
 	streamCtx, cancel := context.WithCancel(context.Background())
 	// Open the initial Keepalive on the long-lived streamCtx. A streaming
@@ -319,8 +320,7 @@ func (h *SessionHandshake) tryReattach() (proto.SessionService_KeepaliveClient, 
 	if err != nil {
 		return nil, errors.Wrap(err, "create after resume failure")
 	}
-	h.setBootEpoch(resp.BootEpoch)
-	h.setSessionID(resp.SessionId)
+	h.setSession(resp.SessionId, resp.BootEpoch)
 	log.Log.Info("session re-created after resume failure (open fds are now invalid)",
 		zap.String("old_session_fp", common.FingerprintID(currentID)),
 		zap.String("new_session_fp", common.FingerprintID(resp.SessionId)))

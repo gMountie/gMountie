@@ -120,6 +120,9 @@ type Coordinator struct {
 	// writeThrough, when set, reports a path whose writes must not be
 	// deferred (a hard-linked file, #267); the Layer installs it.
 	writeThrough func(ctx context.Context, path string) bool
+	// onRecalled, when set, runs once everything a recall of root covers is on
+	// the server, and before the grant is given back.
+	onRecalled func(ctx context.Context, root string)
 	// onCleanClose, when set, runs at the end of a Close whose final flush
 	// succeeded (nothing left pending): the WAL identity is leaving cleanly.
 	onCleanClose func()
@@ -251,7 +254,11 @@ func (c *Coordinator) Drain(
 	for {
 		if live.Detached() {
 			// Unlinked or replaced meanwhile: the name is not this file's any
-			// more. The handle's own server fd still is.
+			// more. The handle's own server fd still is. What was recorded before
+			// goes first: it is older.
+			if st := c.settleFile(ctx, live.File()); st != proto.FsError_FS_OK {
+				return st
+			}
 			return wireFlush(ctx, pendingData, pendingOff, requestID)
 		}
 		path := live.Get()
@@ -274,7 +281,7 @@ func (c *Coordinator) Drain(
 			}
 			return wireFlush(ctx, pendingData, pendingOff, requestID)
 		}
-		op := Op{Kind: OpWrite, Path: path, Offset: pendingOff, Data: pendingData}
+		op := Op{Kind: OpWrite, Path: path, File: live.File(), Offset: pendingOff, Data: pendingData}
 		c.names.RLock()
 		if live.Detached() || live.Get() != path {
 			c.names.RUnlock()
@@ -350,14 +357,30 @@ func (c *Coordinator) Stats() Stats {
 }
 
 // BeforeWire implements transport.WireGate: a handle is about to stream bytes
-// for path straight to the server (a big write, a coalescer overflow or
-// drain). When the WAL holds pending ops for path, they are applied first —
+// for live straight to the server (a big write, a coalescer overflow or
+// drain). When the WAL holds pending ops for it, they are applied first —
 // the direct write must land after, not under, e.g. a deferred O_TRUNC.
-func (c *Coordinator) BeforeWire(ctx context.Context, path string) proto.FsError {
+func (c *Coordinator) BeforeWire(ctx context.Context, live *backend.LivePath) proto.FsError {
+	if live.Detached() {
+		if st := c.settleFile(ctx, live.File()); st != proto.FsError_FS_OK {
+			return st
+		}
+		return c.refusals.takeFile(live.File())
+	}
+	path := live.Get()
 	if !c.Has(path) {
 		return c.refusals.take(path)
 	}
 	return c.FsyncOf(ctx, path)
+}
+
+// settleFile puts the pending writes of file on the server. It is for a file that
+// has lost its name since they were recorded under it: nobody finds them by name.
+func (c *Coordinator) settleFile(ctx context.Context, file backend.FileID) proto.FsError {
+	if file.Ino != 0 && c.log.PendingFor(file) {
+		return c.Fsync(ctx)
+	}
+	return proto.FsError_FS_OK
 }
 
 // RecordOp admits, gen-stamps, and durably appends op, then applies it to the

@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	bolt "go.etcd.io/bbolt"
+	"go.gmountie.dev/gmountie/pkg/client/backend"
 	"go.gmountie.dev/gmountie/pkg/utils/log"
 	"go.uber.org/zap"
 )
@@ -91,10 +92,13 @@ type Op struct {
 	Kind    OpKind
 	Path    string
 	NewPath string
-	Offset  int64
-	Data    []byte
-	Mode    uint32
-	Flags   uint32 // open-flags for OpCreate; NOT the FATTR_* mask
+	// File is the file a write was made on, zero if unknown: another client may
+	// have given Path to another one by the time the server applies it.
+	File   backend.FileID `json:",omitzero"`
+	Offset int64
+	Data   []byte
+	Mode   uint32
+	Flags  uint32 // open-flags for OpCreate; NOT the FATTR_* mask
 
 	// SetAttr valid-bitmask and per-field values (FATTR_* bits from backend).
 	Valid     uint32
@@ -122,6 +126,7 @@ var (
 // pendingOp is what the log keeps in memory about an op the server does not have.
 type pendingOp struct {
 	bytes int // write payload
+	file  backend.FileID
 	since time.Time
 }
 
@@ -242,7 +247,7 @@ func (l *BboltLog) appendBuffered(op Op) (uint64, error) {
 	l.buf = append(l.buf, op)
 	l.bufBytes += len(op.Data)
 	l.statMu.Lock()
-	l.pending[op.Seq] = pendingOp{bytes: len(op.Data), since: time.Now()}
+	l.pending[op.Seq] = pendingOp{bytes: len(op.Data), file: op.File, since: time.Now()}
 	l.bytes += int64(len(op.Data))
 	l.lastSeq = max(l.lastSeq, op.Seq)
 	l.statMu.Unlock()
@@ -277,6 +282,18 @@ func (l *BboltLog) PendingSince() time.Time {
 		}
 	}
 	return oldest
+}
+
+// PendingFor reports whether the log has a write on file.
+func (l *BboltLog) PendingFor(file backend.FileID) bool {
+	l.statMu.Lock()
+	defer l.statMu.Unlock()
+	for _, op := range l.pending {
+		if op.file == file {
+			return true
+		}
+	}
+	return false
 }
 
 // PendingBytes is the write payload held by the ops in the log.
@@ -338,7 +355,7 @@ func Open(path string) (*BboltLog, error) {
 		return nil, err
 	}
 	for _, op := range ops {
-		l.pending[op.Seq] = pendingOp{bytes: len(op.Data), since: opened}
+		l.pending[op.Seq] = pendingOp{bytes: len(op.Data), file: op.File, since: opened}
 		l.bytes += int64(len(op.Data))
 		l.lastSeq = max(l.lastSeq, op.Seq)
 	}
@@ -407,7 +424,7 @@ func (l *BboltLog) Append(op Op) (uint64, error) {
 		return 0, errors.Wrap(err, "wal Append")
 	}
 	l.statMu.Lock()
-	l.pending[assigned] = pendingOp{bytes: len(op.Data), since: time.Now()}
+	l.pending[assigned] = pendingOp{bytes: len(op.Data), file: op.File, since: time.Now()}
 	l.bytes += int64(len(op.Data))
 	l.lastSeq = max(l.lastSeq, assigned)
 	l.statMu.Unlock()

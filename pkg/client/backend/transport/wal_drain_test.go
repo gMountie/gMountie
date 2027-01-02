@@ -30,6 +30,7 @@ import (
 // arguments and delegates to the wireFlush callback (pass-through by default).
 type captureWriteDrain struct {
 	called    bool
+	detached  int // calls for a handle whose name is not its file's any more
 	captPath  string
 	captData  []byte
 	captOff   int64
@@ -45,6 +46,9 @@ func (d *captureWriteDrain) Drain(
 	wireFlush func(ctx context.Context, data []byte, off int64, reqID string) proto.FsError,
 ) proto.FsError {
 	d.called = true
+	if path.Detached() {
+		d.detached++
+	}
 	d.captPath = path.Get()
 	d.captData = append([]byte(nil), pendingData...)
 	d.captOff = pendingOff
@@ -200,8 +204,8 @@ func (s *WriteDrainWiringSuite) TestDeferredRenameMovesOpenHandles() {
 }
 
 // TestDeferredUnlinkDetachesOpenHandles (#279): after a deferred unlink, or a
-// deferred rename onto the name, an open handle's writes go to its own server
-// fd and are never recorded under a name that now means another file.
+// deferred rename onto the name, the drain can tell that an open handle's writes
+// must not be recorded under a name that now means another file.
 func (s *WriteDrainWiringSuite) TestDeferredUnlinkDetachesOpenHandles() {
 	unlinked := s.newHandle("f", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
 	replaced := s.newHandle("g", grpcclient.PerFileConfig{WriteCoalesceBytes: 4096})
@@ -212,5 +216,5 @@ func (s *WriteDrainWiringSuite) TestDeferredUnlinkDetachesOpenHandles() {
 
 	s.Require().Equal(proto.FsError_FS_OK, s.flushPending(unlinked, "1"))
 	s.Require().Equal(proto.FsError_FS_OK, s.flushPending(replaced, "2"))
-	s.False(s.drain.called, "a detached handle's write is never recorded by path")
+	s.Equal(2, s.drain.detached)
 }

@@ -65,6 +65,7 @@ import (
 	fserr "go.gmountie.dev/gmountie/pkg/common/fserr"
 	"go.gmountie.dev/gmountie/pkg/proto"
 	"go.gmountie.dev/gmountie/pkg/server/delegation"
+	serverio "go.gmountie.dev/gmountie/pkg/server/io"
 	"go.gmountie.dev/gmountie/pkg/server/service"
 	"go.gmountie.dev/gmountie/pkg/server/vfs"
 	"go.gmountie.dev/gmountie/pkg/server/watermark"
@@ -306,7 +307,7 @@ func (r *RpcServerImpl) Apply(stream proto.RpcFs_ApplyServer) error {
 		}
 
 		// Dispatch the op.
-		st := r.applyWalOp(ctx, fs, &id, wmKey.Volume, op)
+		st := r.applyWalOp(ctx, fs, &id, sess, wmKey.Volume, op)
 		if st != fuse.OK && op.GetMaybeApplied() {
 			st = r.repeatedOp(ctx, fs, wmKey.Volume, op, st)
 		}
@@ -376,6 +377,7 @@ func (r *RpcServerImpl) applyWalOp(
 	ctx context.Context,
 	fs vfs.FileSystem,
 	id *service.Identity,
+	sess service.Session,
 	volume string,
 	op *proto.WalOp,
 ) syscall.Errno {
@@ -385,7 +387,7 @@ func (r *RpcServerImpl) applyWalOp(
 		return r.applyCreate(ctx, fs, id, volume, v.Create)
 
 	case *proto.WalOp_Write:
-		return r.applyWrite(ctx, fs, id, volume, v.Write)
+		return r.applyWrite(ctx, fs, sess, volume, v.Write, op.GetSuperseded())
 
 	case *proto.WalOp_Release:
 		// ReleaseOp is a no-op marker: the bytes were already written by
@@ -567,7 +569,7 @@ func (r *RpcServerImpl) repeatedOp(ctx context.Context, fs vfs.FileSystem, volum
 // emptyFile truncates the file that a repeated create finds.
 func (r *RpcServerImpl) emptyFile(ctx context.Context, fs vfs.FileSystem, volume string, req *proto.CreateRequest) syscall.Errno {
 	fctx := createCaller(req.Caller)
-	file, st := openForDeferredWrite(ctx, fs, req.Path, fctx)
+	file, st := openForDeferredWrite(ctx, fs, req.Path, vfs.FileID{}, fctx)
 	if st != fuse.OK {
 		return st
 	}
@@ -684,13 +686,8 @@ func (r *RpcServerImpl) applyCreate(
 	return fuse.OK
 }
 
-// applyWrite applies a path-based write (the deferred form of WriteAndFlush).
-// It opens the file O_WRONLY (no O_CREAT — a preceding Create op must have
-// materialised it; absent file → ENOENT → ordered halt is correct), writes
-// the payload at the given offset, then Flush+Release.
-//
-// The open flag is O_WRONLY (syscall.O_WRONLY = 1). No O_TRUNC: WAL writes
-// are positioned and the Create op already set the file to zero length.
+// applyWrite applies a path-based write (the deferred form of WriteAndFlush) to
+// the file it was made on (see openDeferred), then Flush+Release.
 //
 // A cache-invalidation event is emitted after a successful write (same policy
 // as applyCreate and applyPathOp): any subscriber holding the file read-only
@@ -698,20 +695,16 @@ func (r *RpcServerImpl) applyCreate(
 func (r *RpcServerImpl) applyWrite(
 	ctx context.Context,
 	fs vfs.FileSystem,
-	id *service.Identity,
+	sess service.Session,
 	volume string,
 	req *proto.WriteOp,
+	superseded bool,
 ) syscall.Errno {
-	fctx := createCaller(req.Caller)
-	file, st := openForDeferredWrite(ctx, fs, req.Path, fctx)
+	file, path, done, st := r.openDeferred(ctx, fs, sess, volume, req, superseded)
 	if st != fuse.OK {
 		return st
 	}
-	defer func() {
-		_ = file.Flush()
-		file.Release()
-	}()
-
+	defer done()
 	n, wst := file.Write(req.Data, req.Offset)
 	if wst != fuse.OK {
 		return wst
@@ -720,15 +713,102 @@ func (r *RpcServerImpl) applyWrite(
 		// Short write — treat as EIO; the caller will retry the whole batch.
 		return fuse.EIO
 	}
-
-	// Emit cache-invalidation so subscribers see the updated content.
-	if attr, gst := fs.GetAttr(ctx, req.Path, fctx); gst == fuse.OK {
-		r.emitMutatedAttr(ctx, volume, req.Path, attr)
-		_ = toProtoAttr(attr, id)
-	} else {
-		r.emitMutatedAttr(ctx, volume, req.Path, nil)
+	_ = file.Flush()
+	if r.bus.HasSubscribers(volume) {
+		r.emitMutatedAttr(ctx, volume, path, fileAttr(file))
 	}
 	return fuse.OK
+}
+
+// openDeferred opens the file a deferred write was made on: by the name the
+// client knew, if that still leads to it. Otherwise another client has renamed,
+// replaced or deleted the file, and the write goes through a handle the client
+// still has on it, or to wherever the file is now — never into the file that has
+// the name instead. ENOENT means that it is gone. done closes the file.
+//
+// There is no O_CREAT (a preceding Create op must have made the file) and no
+// O_TRUNC (the writes are positioned).
+func (r *RpcServerImpl) openDeferred(
+	ctx context.Context, fs vfs.FileSystem, sess service.Session, volume string, req *proto.WriteOp, superseded bool,
+) (file vfs.File, path string, done func(), st syscall.Errno) {
+	want := vfs.FileID{Ino: req.Ino, Generation: req.Generation}
+	file, st = openThat(ctx, fs, req.Path, want, createCaller(req.Caller))
+	if st == fuse.OK || want.Ino == 0 {
+		return file, req.Path, func() { file.Release() }, st
+	}
+	if superseded {
+		return nil, "", nil, syscall.ENOENT // it was there when this was first applied
+	}
+	held, appends := heldForWriting(sess, volume, want)
+	if held == nil || appends {
+		file, path, st = r.findDeferred(ctx, fs, sess, volume, req, want, st)
+		if st == fuse.OK || held == nil {
+			if held != nil {
+				held.ReleaseRef()
+			}
+			return file, path, func() { file.Release() }, st
+		}
+	}
+	if st := arbitrateContention(ctx, r.arbiter, sess.ID(), volume, held.Path()); st != proto.FsError_FS_OK {
+		held.ReleaseRef()
+		return nil, "", nil, fserr.ToErrno(st)
+	}
+	return held.File, held.Path(), held.ReleaseRef, fuse.OK
+}
+
+// findDeferred is openDeferred for a file that the client has no handle on, or
+// none that writes where it is told to. opened is why the name did not do.
+func (r *RpcServerImpl) findDeferred(
+	ctx context.Context, fs vfs.FileSystem, sess service.Session, volume string, req *proto.WriteOp, want vfs.FileID, opened syscall.Errno,
+) (vfs.File, string, syscall.Errno) {
+	caller := createCaller(req.Caller)
+	if attr, st := fs.GetAttr(ctx, req.Path, caller); st == fuse.OK && want.Is(attr) {
+		return nil, "", opened // the name is right, so the error is the file's own
+	}
+	if !want.Known() {
+		return nil, "", syscall.ENOENT
+	}
+	name, st := r.find(ctx, fs, want, req.Path, caller)
+	if st != fuse.OK {
+		return nil, "", syscall.ENOENT
+	}
+	if st := arbitrateContention(ctx, r.arbiter, sess.ID(), volume, name); st != proto.FsError_FS_OK {
+		return nil, "", fserr.ToErrno(st)
+	}
+	file, st := openThat(ctx, fs, name, want, caller)
+	if st == syscall.ESTALE {
+		st = syscall.ENOENT
+	}
+	return file, name, st
+}
+
+// openThat opens name for a deferred write, ESTALE if it is not the file want.
+func openThat(ctx context.Context, fs vfs.FileSystem, name string, want vfs.FileID, caller *fuse.Caller) (vfs.File, syscall.Errno) {
+	f, st := openForDeferredWrite(ctx, fs, name, want, caller)
+	if st == fuse.OK && want.Ino != 0 && !want.Is(fileAttr(f)) {
+		f.Release()
+		return nil, syscall.ESTALE
+	}
+	return f, st
+}
+
+// heldForWriting returns an open file of the client's that is want and can be
+// written, with a ref for the caller, or nil. appends: it writes at the end of the
+// file, whatever the offset; there is no better one.
+func heldForWriting(sess service.Session, volume string, want vfs.FileID) (best *service.FileEntry, appends bool) {
+	for _, e := range sess.FilesOf(volume, want) {
+		flags, ok := serverio.OpenFlags(e.File)
+		app := flags&syscall.O_APPEND != 0
+		if !ok || flags&syscall.O_ACCMODE == syscall.O_RDONLY || best != nil && (app || !appends) {
+			e.ReleaseRef()
+			continue
+		}
+		if best != nil {
+			best.ReleaseRef()
+		}
+		best, appends = e, app
+	}
+	return best, appends
 }
 
 // openForDeferredWrite opens path O_WRONLY for a deferred write, with an
@@ -742,7 +822,7 @@ func (r *RpcServerImpl) applyWrite(
 // runs with the caller's credentials, so the kernel allows it only for the
 // owner (or CAP_FOWNER), who could grant themselves write anyway: no new
 // right, and group/other bits never change.
-func openForDeferredWrite(ctx context.Context, fs vfs.FileSystem, path string, fctx *fuse.Caller) (vfs.File, syscall.Errno) {
+func openForDeferredWrite(ctx context.Context, fs vfs.FileSystem, path string, want vfs.FileID, fctx *fuse.Caller) (vfs.File, syscall.Errno) {
 	file, st := fs.Open(ctx, path, syscall.O_WRONLY, fctx)
 	if st != fuse.EACCES {
 		return file, st
@@ -750,6 +830,9 @@ func openForDeferredWrite(ctx context.Context, fs vfs.FileSystem, path string, f
 	attr, gst := fs.GetAttr(ctx, path, fctx)
 	if gst != fuse.OK || attr.Mode&syscall.S_IFMT != syscall.S_IFREG || attr.Mode&syscall.S_IWUSR != 0 {
 		return nil, st // not a mode-bits refusal the owner override can lift
+	}
+	if want.Ino != 0 && !want.Is(attr) {
+		return nil, st // another file's permissions are not touched
 	}
 	perm := attr.Mode &^ syscall.S_IFMT
 	if _, cst := fs.SetAttr(ctx, path, &vfs.SetAttrIn{Valid: fuse.FATTR_MODE, Mode: perm | syscall.S_IWUSR}, fctx); cst != fuse.OK {
